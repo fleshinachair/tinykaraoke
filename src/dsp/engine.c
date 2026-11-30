@@ -1,0 +1,712 @@
+/* Copyright (c) 2026 Mathew Taylor — Licensed under GPL-3.0-only */
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE            /* sched_setaffinity, CPU_SET */
+#endif
+#include "engine.h"
+#include "kar_mp3.h"
+#include "resample.h"
+#include "dsp.h"               /* vt_scale */
+
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <sched.h>
+#include <time.h>
+#endif
+
+#define DECODE_CHUNK   4096            /* source frames per dr_mp3 read */
+#define DECODE_STEP    (KAR_SR)        /* source frames decoded per worker step (~1 s) */
+#define MAX_RETIRED    16
+#define FADE_FRAMES    441             /* 10 ms play / pause fade */
+
+/* ---------------------------------------------------------------- presets
+ *               polish tune  harmony            echo  reverb shift form follow tight echoL echoR fb */
+const kar_preset kar_presets[KAR_PRESETS] = {
+    { "Clean Studio",     0.50f, 0.20f, KAR_HARM_OFF,      0.10f, 0.25f,  0, 0, 0, 0,    110, 165, 0.15f },
+    { "Classic Pub K",    0.40f, 0.00f, KAR_HARM_OFF,      0.45f, 0.35f,  0, 0, 0, 0,    230, 340, 0.35f },
+    { "Arena Ballad",     0.60f, 0.30f, KAR_HARM_OFF,      0.25f, 0.70f,  0, 0, 0, 0,    320, 470, 0.35f },
+    { "Pop Polish",       0.75f, 0.50f, KAR_HARM_OFF,      0.15f, 0.30f,  0, 0, 0, 0,    95,  140, 0.15f },
+    { "90s Hard Tune",    0.60f, 1.00f, KAR_HARM_OFF,      0.15f, 0.25f,  0, 0, 0, 0.6f, 120, 180, 0.20f },
+    { "Octave Duet",      0.50f, 0.40f, KAR_HARM_OCT_DOWN, 0.10f, 0.30f,  0, 0, 0, 0,    110, 165, 0.15f },
+    /* Vocoder: a robotic stand-in (hard snap, buzzy grains, a fifth) until TinyVoice's vocoder is wired in */
+    { "Vocoder",          0.60f, 1.00f, KAR_HARM_FIFTH,    0.10f, 0.20f,  0, -2, 0, 1.0f, 110, 165, 0.10f },
+    /* Monster by default; turn Harmony/Formant to "Formant +" for Chipmunk */
+    { "Monster/Chipmunk", 0.50f, 0.30f, KAR_HARM_OFF,      0.10f, 0.25f,  0, 0, 7, 0,    110, 165, 0.15f },
+};
+
+const char *const kar_harmony_names[KAR_HARM_COUNT] = { "Off", "-1 Oct", "+3rd", "+5th", "Formant -", "Formant +" };
+static const char *const k_root_names[12] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+static const char *const k_scale_names[5] = { "Chromatic", "Major", "Minor", "Pentatonic", "Dorian" };
+
+struct kar {
+    float sr;
+    char  dirs[KAR_DIRS][KAR_PATH_MAX];
+
+    /* ---- RT-owned */
+    vocal_params vp;
+    int   preset;
+    int   key_shift;                 /* -6..+6: applied by the key shifter (milestone 3) */
+    float mix;                       /* 0 = track only, 0.5 = both full, 1 = mic only */
+    int   mic_mute;
+    vocal_t vocal;
+    limiter_t lim;
+    float mic[KAR_MAX_BLOCK], vl[KAR_MAX_BLOCK], vr[KAR_MAX_BLOCK], ol[KAR_MAX_BLOCK], orr[KAR_MAX_BLOCK];
+    kar_song *cur;
+    kar_library *lib;
+    uint32_t pos;
+    int   playing, stop_pending, ended, buffering;
+    float play_gain;
+    float vgain, tgain;              /* smoothed mix gains */
+    float track_env;                 /* track level follower (beat pulse) */
+    uint32_t rev;                    /* bumps on every user-visible change */
+    char  status_copy[96];
+    int   status_loading;
+
+    /* ---- shared */
+    _Atomic(kar_song *) pub_song;
+    _Atomic(kar_library *) pub_lib;
+    _Atomic uint64_t rt_calls;
+    kar_cmd cmds[KAR_CMD_RING];
+    _Atomic uint32_t cmd_w, cmd_r;
+    kar_status status;
+
+    /* ---- worker-owned */
+    pthread_t th;
+    int   th_on;
+    _Atomic int quit;
+    struct { void *p; int is_lib; uint64_t stamp; } retired[MAX_RETIRED];
+    int   nretired;
+    kar_library *w_lib;              /* the library the worker published last */
+    kar_song *w_song;                /* the song the worker published last */
+    int   dec_active;
+    drmp3 mp3;
+    uint8_t *mp3_buf;
+    resampler_t rs;
+    int16_t dec_in[DECODE_CHUNK * 2];
+    int16_t *dec_out;                /* rs_max_out(DECODE_CHUNK) frames */
+    int   dec_out_cap;
+};
+
+/* ================================================================ helpers */
+static void sleep_ms(int ms)
+{
+#ifdef _WIN32
+    Sleep((DWORD)ms);
+#else
+    struct timespec ts = { 0, (long)ms * 1000000L };
+    nanosleep(&ts, NULL);
+#endif
+}
+
+static void set_status(kar_t *k, int loading, const char *fmt, const char *arg)
+{
+    atomic_fetch_add_explicit(&k->status.seq, 1, memory_order_acq_rel);     /* odd: writing */
+    k->status.loading = loading;
+    snprintf(k->status.msg, sizeof(k->status.msg), fmt, arg ? arg : "");
+    atomic_fetch_add_explicit(&k->status.seq, 1, memory_order_release);     /* even: stable */
+}
+
+static void read_status(kar_t *k)
+{
+    uint32_t s0 = atomic_load_explicit(&k->status.seq, memory_order_acquire);
+    if (s0 & 1u) return;
+    char tmp[96];
+    memcpy(tmp, k->status.msg, sizeof(tmp));
+    int loading = k->status.loading;
+    atomic_thread_fence(memory_order_acquire);
+    if (atomic_load_explicit(&k->status.seq, memory_order_relaxed) != s0) return;   /* torn: keep the old copy */
+    tmp[sizeof(tmp) - 1] = '\0';
+    if (strcmp(tmp, k->status_copy) != 0 || loading != k->status_loading) k->rev++;
+    memcpy(k->status_copy, tmp, sizeof(tmp));
+    k->status_loading = loading;
+}
+
+static void song_free(kar_song *s)
+{
+    if (!s) return;
+    free(s->pcm);
+    free(s->cdg);
+    free(s);
+}
+
+/* ================================================================ RT side */
+static void rt_sync(kar_t *k)
+{
+    kar_library *lib = atomic_load_explicit(&k->pub_lib, memory_order_acquire);
+    if (lib != k->lib) { k->lib = lib; k->rev++; }
+    kar_song *s = atomic_load_explicit(&k->pub_song, memory_order_acquire);
+    if (s != k->cur) {
+        k->cur = s;
+        k->pos = 0;
+        k->playing = s ? s->autoplay : 0;
+        k->play_gain = 0.0f;
+        k->stop_pending = 0;
+        k->ended = 0;
+        k->rev++;
+    }
+    read_status(k);
+}
+
+static void rt_end(kar_t *k)
+{
+    atomic_fetch_add_explicit(&k->rt_calls, 1, memory_order_release);
+}
+
+static void send_cmd(kar_t *k, int op, int arg, int flag)
+{
+    uint32_t w = atomic_load_explicit(&k->cmd_w, memory_order_relaxed);
+    uint32_t r = atomic_load_explicit(&k->cmd_r, memory_order_acquire);
+    if (w - r >= KAR_CMD_RING) return;                     /* full: drop (the user can press again) */
+    k->cmds[w % KAR_CMD_RING] = (kar_cmd){ op, arg, flag };
+    atomic_store_explicit(&k->cmd_w, w + 1, memory_order_release);
+}
+
+static void apply_preset(kar_t *k, int i)
+{
+    if (i < 0 || i >= KAR_PRESETS) return;
+    const kar_preset *p = &kar_presets[i];
+    k->preset = i;
+    k->vp.polish = p->polish;
+    k->vp.tune = p->tune;
+    k->vp.harmony = p->harmony;
+    k->vp.echo = p->echo;
+    k->vp.reverb = p->reverb;
+    k->vp.shift_st = p->shift_st;
+    k->vp.formant_st = p->formant_st;
+    k->vp.follow_st = p->follow_st;
+    k->vp.tight = p->tight;
+    k->vp.echo_ms_l = p->echo_ms_l;
+    k->vp.echo_ms_r = p->echo_ms_r;
+    k->vp.echo_fb = p->echo_fb;
+}
+
+static uint32_t song_total(const kar_song *s)
+{
+    return atomic_load_explicit(&s->frames_total, memory_order_acquire);
+}
+
+void kar_render(kar_t *k, const int16_t *mic_in, int16_t *out, int frames)
+{
+    rt_sync(k);
+    vocal_set(&k->vocal, &k->vp);
+    const float vg_goal = k->mic_mute ? 0.0f : (k->mix < 0.5f ? 2.0f * k->mix : 1.0f);
+    const float tg_goal = k->mix > 0.5f ? 2.0f * (1.0f - k->mix) : 1.0f;
+    const float gsm = kar_onepole_coef(20.0f, k->sr);
+    const float env_a = kar_onepole_coef(5.0f, k->sr), env_r = kar_onepole_coef(120.0f, k->sr);
+
+    int done = 0;
+    while (done < frames) {
+        int n = frames - done;
+        if (n > KAR_MAX_BLOCK) n = KAR_MAX_BLOCK;
+        const int16_t *mi = mic_in ? mic_in + 2 * done : NULL;
+        for (int i = 0; i < n; i++)
+            k->mic[i] = mi ? (mi[2 * i] + mi[2 * i + 1]) * (0.5f / 32768.0f) : 0.0f;
+        vocal_process(&k->vocal, k->mic, k->vl, k->vr, n);
+
+        kar_song *s = k->cur;
+        uint32_t ready = s ? atomic_load_explicit(&s->frames_ready, memory_order_acquire) : 0;
+        int sdone = s ? atomic_load_explicit(&s->done, memory_order_acquire) : 0;
+        uint32_t total = s ? song_total(s) : 0;
+        k->buffering = 0;
+        for (int i = 0; i < n; i++) {
+            float tl = 0.0f, tr = 0.0f;
+            float goal = k->playing ? 1.0f : 0.0f;
+            if (k->play_gain < goal) { k->play_gain += 1.0f / FADE_FRAMES; if (k->play_gain > goal) k->play_gain = goal; }
+            else if (k->play_gain > goal) { k->play_gain -= 1.0f / FADE_FRAMES; if (k->play_gain < goal) k->play_gain = goal; }
+            if (s && (k->playing || k->play_gain > 0.0f)) {
+                if (sdone && k->pos >= total) {
+                    if (k->playing) { k->playing = 0; k->ended = 1; k->rev++; }
+                    k->play_gain = 0.0f;
+                } else if (k->pos < ready) {
+                    tl = s->pcm[2 * (size_t)k->pos] * (1.0f / 32768.0f) * k->play_gain;
+                    tr = s->pcm[2 * (size_t)k->pos + 1] * (1.0f / 32768.0f) * k->play_gain;
+                    k->pos++;
+                } else {
+                    k->buffering = 1;                          /* decode hasn't got here yet */
+                }
+            }
+            if (!k->playing && k->play_gain <= 0.0f && k->stop_pending) { k->pos = 0; k->stop_pending = 0; }
+            float a = fabsf(tl) + fabsf(tr);
+            k->track_env += (a > k->track_env ? env_a : env_r) * (a - k->track_env);
+            k->vgain += gsm * (vg_goal - k->vgain);
+            k->tgain += gsm * (tg_goal - k->tgain);
+            k->ol[i] = k->vl[i] * k->vgain + tl * k->tgain;
+            k->orr[i] = k->vr[i] * k->vgain + tr * k->tgain;
+        }
+        lim_process(&k->lim, k->ol, k->orr, n);
+        for (int i = 0; i < n; i++) {
+            out[2 * (done + i)] = (int16_t)lrintf(k->ol[i] * 32767.0f);
+            out[2 * (done + i) + 1] = (int16_t)lrintf(k->orr[i] * 32767.0f);
+        }
+        done += n;
+    }
+    rt_end(k);
+}
+
+/* ---------------------------------------------------------------- params */
+static int parse_enum(const char *val, const char *const *names, int n)
+{
+    for (int i = 0; i < n; i++) if (kar_strcasecmp(val, names[i]) == 0) return i;
+    char *end;
+    long v = strtol(val, &end, 10);
+    if (end != val && *end == '\0' && v >= 0 && v < n) return (int)v;
+    return -1;
+}
+
+static int parse_num(const char *val, float *out)
+{
+    char *end;
+    double v = strtod(val, &end);
+    if (end == val) return -1;
+    *out = (float)v;
+    return 0;
+}
+
+static int set_pct(float *dst, const char *val)
+{
+    float v;
+    if (parse_num(val, &v) != 0) return -1;
+    *dst = kar_clampf(v / 100.0f, 0.0f, 1.0f);
+    return 0;
+}
+
+static int set_param_rt(kar_t *k, const char *key, const char *val)
+{
+    float f;
+    int i;
+    if (!strcmp(key, "key")) {
+        if (parse_num(val, &f) != 0) return -1;
+        k->key_shift = (int)lrintf(kar_clampf(f, -6.0f, 6.0f));
+    } else if (!strcmp(key, "preset")) {
+        const char *names[KAR_PRESETS];
+        for (int j = 0; j < KAR_PRESETS; j++) names[j] = kar_presets[j].name;
+        if ((i = parse_enum(val, names, KAR_PRESETS)) < 0) return -1;
+        apply_preset(k, i);
+    } else if (!strcmp(key, "polish")) { if (set_pct(&k->vp.polish, val)) return -1; }
+    else if (!strcmp(key, "tune"))     { if (set_pct(&k->vp.tune, val)) return -1; }
+    else if (!strcmp(key, "echo"))     { if (set_pct(&k->vp.echo, val)) return -1; }
+    else if (!strcmp(key, "reverb"))   { if (set_pct(&k->vp.reverb, val)) return -1; }
+    else if (!strcmp(key, "mix"))      { if (set_pct(&k->mix, val)) return -1; }
+    else if (!strcmp(key, "harmony")) {
+        if ((i = parse_enum(val, kar_harmony_names, KAR_HARM_COUNT)) < 0) return -1;
+        k->vp.harmony = i;
+    } else if (!strcmp(key, "mic_mute")) {
+        k->mic_mute = (atoi(val) != 0 || !kar_strcasecmp(val, "on"));
+    } else if (!strcmp(key, "mic_gain")) {
+        if (parse_num(val, &f) != 0) return -1;
+        k->vp.mic_gain_db = kar_clampf(f, -12.0f, 24.0f);
+    } else if (!strcmp(key, "vkey")) {
+        if ((i = parse_enum(val, k_root_names, 12)) < 0) return -1;
+        k->vp.root = i;
+    } else if (!strcmp(key, "vscale")) {
+        if ((i = parse_enum(val, k_scale_names, 5)) < 0) return -1;
+        k->vp.scale = i;
+    } else if (!strcmp(key, "transport")) {
+        if (!strcmp(val, "play")) k->playing = k->cur != NULL;
+        else if (!strcmp(val, "pause")) k->playing = 0;
+        else if (!strcmp(val, "toggle")) k->playing = k->cur ? !k->playing : 0;
+        else if (!strcmp(val, "stop")) { k->playing = 0; k->stop_pending = 1; }
+        else if (!strcmp(val, "restart")) { k->pos = 0; k->play_gain = 0.0f; k->playing = k->cur != NULL; }
+        else return -1;
+        if (k->playing && k->ended) { k->ended = 0; k->pos = 0; }
+    } else if (!strcmp(key, "seek")) {
+        if (parse_num(val, &f) != 0 || !k->cur) return -1;
+        double fr = (double)f * KAR_SR;
+        uint32_t tot = song_total(k->cur);
+        k->pos = fr <= 0.0 ? 0u : fr >= tot ? tot : (uint32_t)fr;
+        k->play_gain = 0.0f;
+        k->ended = 0;
+    } else if (!strcmp(key, "load") || !strcmp(key, "cue")) {
+        int idx = atoi(val);
+        if (!k->lib || idx < 0 || idx >= k->lib->count) return -1;
+        send_cmd(k, KAR_CMD_LOAD, idx, key[0] == 'l');
+    } else if (!strcmp(key, "reset")) {
+        /* Move's knobs don't push: Shift + touch sends this. Key and Mix go to centre, the rest to the preset's value. */
+        const kar_preset *p = &kar_presets[k->preset];
+        if (!strcmp(val, "key")) k->key_shift = 0;
+        else if (!strcmp(val, "mix")) k->mix = 0.5f;
+        else if (!strcmp(val, "polish")) k->vp.polish = p->polish;
+        else if (!strcmp(val, "tune")) k->vp.tune = p->tune;
+        else if (!strcmp(val, "harmony")) k->vp.harmony = p->harmony;
+        else if (!strcmp(val, "echo")) k->vp.echo = p->echo;
+        else if (!strcmp(val, "reverb")) k->vp.reverb = p->reverb;
+        else if (!strcmp(val, "preset")) apply_preset(k, k->preset);
+        else if (!strcmp(val, "mic_gain")) k->vp.mic_gain_db = 0.0f;
+        else return -1;
+    } else if (!strcmp(key, "rescan")) {
+        send_cmd(k, KAR_CMD_RESCAN, 0, 0);
+    } else if (!strcmp(key, "state")) {
+        /* restore: a flat JSON object of the keys above */
+        const char *p = val;
+        while ((p = strchr(p, '"')) != NULL) {
+            char kk[32], vv[64];
+            const char *ke = strchr(p + 1, '"');
+            if (!ke || ke - p - 1 >= (long)sizeof(kk)) break;
+            memcpy(kk, p + 1, (size_t)(ke - p - 1));
+            kk[ke - p - 1] = '\0';
+            const char *c = ke + 1;
+            while (*c == ' ' || *c == ':') c++;
+            const char *ve;
+            if (*c == '"') { c++; ve = strchr(c, '"'); } else { ve = c; while (*ve && *ve != ',' && *ve != '}') ve++; }
+            if (!ve || ve - c >= (long)sizeof(vv)) break;
+            memcpy(vv, c, (size_t)(ve - c));
+            vv[ve - c] = '\0';
+            if (strcmp(kk, "preset") == 0) set_param_rt(k, kk, vv);    /* first, so later keys override it */
+            p = (*ve == '"') ? ve + 1 : ve;
+        }
+        p = val;
+        while ((p = strchr(p, '"')) != NULL) {
+            char kk[32], vv[64];
+            const char *ke = strchr(p + 1, '"');
+            if (!ke || ke - p - 1 >= (long)sizeof(kk)) break;
+            memcpy(kk, p + 1, (size_t)(ke - p - 1));
+            kk[ke - p - 1] = '\0';
+            const char *c = ke + 1;
+            while (*c == ' ' || *c == ':') c++;
+            const char *ve;
+            if (*c == '"') { c++; ve = strchr(c, '"'); } else { ve = c; while (*ve && *ve != ',' && *ve != '}') ve++; }
+            if (!ve || ve - c >= (long)sizeof(vv)) break;
+            memcpy(vv, c, (size_t)(ve - c));
+            vv[ve - c] = '\0';
+            static const char *const restorable[] = { "key", "polish", "tune", "harmony", "echo", "reverb", "mix",
+                                                      "mic_mute", "mic_gain", "vkey", "vscale" };
+            for (size_t j = 0; j < sizeof(restorable) / sizeof(restorable[0]); j++)
+                if (strcmp(kk, restorable[j]) == 0) set_param_rt(k, kk, vv);
+            p = (*ve == '"') ? ve + 1 : ve;
+        }
+    } else {
+        return -1;
+    }
+    k->rev++;
+    return 0;
+}
+
+int kar_set_param(kar_t *k, const char *key, const char *val)
+{
+    rt_sync(k);
+    int rc = (key && val) ? set_param_rt(k, key, val) : -1;
+    rt_end(k);
+    return rc;
+}
+
+static int pct(float v) { return (int)lrintf(v * 100.0f); }
+
+static int get_param_rt(kar_t *k, const char *key, char *buf, int len)
+{
+    kar_song *s = k->cur;
+    float pos_s = (float)k->pos / KAR_SR;
+    float dur_s = s ? (float)song_total(s) / KAR_SR : 0.0f;
+    int n;
+    if (!strcmp(key, "module_id")) n = snprintf(buf, (size_t)len, "tinykaraoke");
+    else if (!strcmp(key, "status")) {
+        /* compact line for ui.js, polled often */
+        n = snprintf(buf, (size_t)len, "%u|%d|%.3f|%.3f|%d|%d|%d|%d|%d|%s",
+                     k->rev, k->playing, pos_s, dur_s, k->buffering, k->status_loading,
+                     s ? s->lib_index : -1, k->lib ? k->lib->count : 0, k->ended, k->status_copy);
+    } else if (!strcmp(key, "song_count")) n = snprintf(buf, (size_t)len, "%d", k->lib ? k->lib->count : 0);
+    else if (!strncmp(key, "song:", 5)) {
+        int i = atoi(key + 5);
+        if (!k->lib || i < 0 || i >= k->lib->count) return -1;
+        n = snprintf(buf, (size_t)len, "%s", k->lib->e[i].name);
+    } else if (!strcmp(key, "song_name")) n = snprintf(buf, (size_t)len, "%s", s ? s->name : "");
+    else if (!strcmp(key, "meters")) {
+        vocal_t *v = &k->vocal;
+        n = snprintf(buf, (size_t)len, "%.1f|%d|%.0f|%.2f|%.3f|%.3f",
+                     kar_lin_to_db(sqrtf(v->meter_in_rms)), v->meter_voiced, v->meter_cents, v->meter_midi,
+                     k->track_env * 0.5f, v->meter_out_peak);
+        v->meter_out_peak = 0.0f;
+    } else if (!strcmp(key, "key")) n = snprintf(buf, (size_t)len, "%d", k->key_shift);
+    else if (!strcmp(key, "preset")) n = snprintf(buf, (size_t)len, "%s", kar_presets[k->preset].name);
+    else if (!strcmp(key, "polish")) n = snprintf(buf, (size_t)len, "%d", pct(k->vp.polish));
+    else if (!strcmp(key, "tune")) n = snprintf(buf, (size_t)len, "%d", pct(k->vp.tune));
+    else if (!strcmp(key, "harmony")) n = snprintf(buf, (size_t)len, "%s", kar_harmony_names[k->vp.harmony]);
+    else if (!strcmp(key, "echo")) n = snprintf(buf, (size_t)len, "%d", pct(k->vp.echo));
+    else if (!strcmp(key, "reverb")) n = snprintf(buf, (size_t)len, "%d", pct(k->vp.reverb));
+    else if (!strcmp(key, "mix")) n = snprintf(buf, (size_t)len, "%d", pct(k->mix));
+    else if (!strcmp(key, "mic_mute")) n = snprintf(buf, (size_t)len, "%d", k->mic_mute);
+    else if (!strcmp(key, "mic_gain")) n = snprintf(buf, (size_t)len, "%.0f", k->vp.mic_gain_db);
+    else if (!strcmp(key, "vkey")) n = snprintf(buf, (size_t)len, "%s", k_root_names[k->vp.root]);
+    else if (!strcmp(key, "vscale")) n = snprintf(buf, (size_t)len, "%s", k_scale_names[k->vp.scale]);
+    else if (!strcmp(key, "state")) {
+        /* flat object of string values: what the Remote UI and the saved state read */
+        n = snprintf(buf, (size_t)len,
+                     "{\"rev\":\"%u\",\"key\":\"%d\",\"preset\":\"%s\",\"polish\":\"%d\",\"tune\":\"%d\","
+                     "\"harmony\":\"%s\",\"echo\":\"%d\",\"reverb\":\"%d\",\"mix\":\"%d\",\"mic_mute\":\"%d\","
+                     "\"mic_gain\":\"%.0f\",\"vkey\":\"%s\",\"vscale\":\"%s\",\"playing\":\"%d\",\"pos\":\"%.2f\","
+                     "\"dur\":\"%.2f\",\"song\":\"%d\",\"songs\":\"%d\",\"loading\":\"%d\"}",
+                     k->rev, k->key_shift, kar_presets[k->preset].name, pct(k->vp.polish), pct(k->vp.tune),
+                     kar_harmony_names[k->vp.harmony], pct(k->vp.echo), pct(k->vp.reverb), pct(k->mix), k->mic_mute,
+                     k->vp.mic_gain_db, k_root_names[k->vp.root], k_scale_names[k->vp.scale], k->playing, pos_s,
+                     dur_s, s ? s->lib_index : -1, k->lib ? k->lib->count : 0, k->status_loading);
+    } else return -1;
+    if (n < 0 || n >= len) return -1;
+    return n;
+}
+
+int kar_get_param(kar_t *k, const char *key, char *buf, int buf_len)
+{
+    rt_sync(k);
+    int rc = (key && buf && buf_len > 0) ? get_param_rt(k, key, buf, buf_len) : -1;
+    rt_end(k);
+    return rc;
+}
+
+/* ================================================================ worker */
+static void retire(kar_t *k, void *p, int is_lib)
+{
+    if (!p) return;
+    /* stamp after the new pointer is visible: any RT call that could still hold p ends before rt_calls passes it */
+    uint64_t stamp = atomic_load_explicit(&k->rt_calls, memory_order_acquire);
+    if (k->nretired == MAX_RETIRED) {
+        /* full: wait for the audio thread (bounded; it runs every 2.9 ms) */
+        for (int t = 0; t < 200 && atomic_load_explicit(&k->rt_calls, memory_order_acquire) <= k->retired[0].stamp; t++)
+            sleep_ms(5);
+        if (atomic_load_explicit(&k->rt_calls, memory_order_acquire) <= k->retired[0].stamp) {
+            k->retired[0].p = NULL;                         /* audio thread stalled: leak rather than risk it */
+        }
+        if (k->retired[0].p) { if (k->retired[0].is_lib) kar_library_free(k->retired[0].p); else song_free(k->retired[0].p); }
+        memmove(&k->retired[0], &k->retired[1], sizeof(k->retired[0]) * (MAX_RETIRED - 1));
+        k->nretired--;
+    }
+    k->retired[k->nretired].p = p;
+    k->retired[k->nretired].is_lib = is_lib;
+    k->retired[k->nretired].stamp = stamp;
+    k->nretired++;
+}
+
+static int free_retired(kar_t *k)
+{
+    uint64_t now = atomic_load_explicit(&k->rt_calls, memory_order_acquire);
+    int did = 0, j = 0;
+    for (int i = 0; i < k->nretired; i++) {
+        if (now > k->retired[i].stamp) {
+            if (k->retired[i].is_lib) kar_library_free(k->retired[i].p); else song_free(k->retired[i].p);
+            did = 1;
+        } else {
+            k->retired[j++] = k->retired[i];
+        }
+    }
+    k->nretired = j;
+    return did;
+}
+
+static void dec_stop(kar_t *k)
+{
+    if (!k->dec_active) return;
+    drmp3_uninit(&k->mp3);
+    free(k->mp3_buf);
+    k->mp3_buf = NULL;
+    k->dec_active = 0;
+}
+
+static void do_rescan(kar_t *k)
+{
+    const char *dirs[KAR_DIRS];
+    for (int i = 0; i < KAR_DIRS; i++) dirs[i] = k->dirs[i];
+    set_status(k, 1, "Scanning songs%s", "");
+    kar_library *lib = kar_library_scan(dirs, KAR_DIRS);
+    if (!lib) { set_status(k, 0, "Scan failed (out of memory)%s", ""); return; }
+    kar_library *old = k->w_lib;
+    k->w_lib = lib;
+    atomic_store_explicit(&k->pub_lib, lib, memory_order_release);
+    retire(k, old, 1);
+    char msg[48];
+    snprintf(msg, sizeof(msg), "%d song%s", lib->count, lib->count == 1 ? "" : "s");
+    set_status(k, 0, "%s", lib->count ? msg : "No songs: add MP3+G files");
+}
+
+static void do_load(kar_t *k, int idx, int autoplay)
+{
+    dec_stop(k);
+    if (!k->w_lib || idx < 0 || idx >= k->w_lib->count) return;
+    const kar_entry *e = &k->w_lib->e[idx];
+    set_status(k, 1, "Loading %s", e->name);
+    uint8_t *mp3 = NULL, *cdg = NULL;
+    size_t mp3_len = 0, cdg_len = 0;
+    char err[80];
+    if (kar_song_files(e, &mp3, &mp3_len, &cdg, &cdg_len, err, sizeof(err)) != 0) {
+        set_status(k, 0, "%s", err);
+        return;
+    }
+    if (!drmp3_init_memory(&k->mp3, mp3, mp3_len, NULL)) {
+        free(mp3);
+        free(cdg);
+        set_status(k, 0, "Can't decode %s", e->name);
+        return;
+    }
+    if (k->mp3.channels < 1 || k->mp3.channels > 2 || k->mp3.sampleRate < 8000 || k->mp3.sampleRate > 96000) {
+        drmp3_uninit(&k->mp3);
+        free(mp3);
+        free(cdg);
+        set_status(k, 0, "Unsupported MP3 %s", e->name);
+        return;
+    }
+    drmp3_uint64 src_frames = drmp3_get_pcm_frame_count(&k->mp3);
+    double est = (double)src_frames * KAR_SR / (double)k->mp3.sampleRate;
+    if (est < 1.0 || est > 3.0 * 3600.0 * KAR_SR) {
+        drmp3_uninit(&k->mp3);
+        free(mp3);
+        free(cdg);
+        set_status(k, 0, "Bad MP3 length %s", e->name);
+        return;
+    }
+    kar_song *s = calloc(1, sizeof(*s));
+    uint32_t cap = (uint32_t)est + RS_TAPS + 8192;
+    if (s) s->pcm = malloc((size_t)cap * 2 * sizeof(int16_t));
+    if (!s || !s->pcm) {
+        if (s) free(s);
+        drmp3_uninit(&k->mp3);
+        free(mp3);
+        free(cdg);
+        set_status(k, 0, "Out of memory for %s", e->name);
+        return;
+    }
+    s->cap = cap;
+    s->cdg = cdg;
+    s->cdg_len = (uint32_t)cdg_len;
+    s->lib_index = idx;
+    s->autoplay = autoplay;
+    s->src_rate = (int)k->mp3.sampleRate;
+    s->src_channels = (int)k->mp3.channels;
+    snprintf(s->name, sizeof(s->name), "%s", e->name);
+    atomic_store_explicit(&s->frames_total, (uint32_t)est, memory_order_relaxed);
+    rs_init(&k->rs, s->src_rate, KAR_SR);
+    k->mp3_buf = mp3;
+    k->dec_active = 1;
+
+    kar_song *old = k->w_song;
+    k->w_song = s;
+    atomic_store_explicit(&k->pub_song, s, memory_order_release);
+    retire(k, old, 0);
+    set_status(k, 0, "%s", e->name);
+}
+
+static void dec_finish(kar_t *k, kar_song *s, uint32_t ready)
+{
+    atomic_store_explicit(&s->frames_total, ready, memory_order_release);
+    atomic_store_explicit(&s->frames_ready, ready, memory_order_release);
+    atomic_store_explicit(&s->done, 1, memory_order_release);
+    dec_stop(k);
+}
+
+static void dec_step(kar_t *k)
+{
+    kar_song *s = k->w_song;
+    uint32_t ready = atomic_load_explicit(&s->frames_ready, memory_order_relaxed);
+    int budget = DECODE_STEP;
+    while (budget > 0) {
+        drmp3_uint64 got = drmp3_read_pcm_frames_s16(&k->mp3, DECODE_CHUNK, k->dec_in);
+        int n = (int)got;
+        if (n <= 0) {
+            int w = rs_finish(&k->rs, k->dec_out, k->dec_out_cap);
+            if ((uint32_t)w > s->cap - ready) w = (int)(s->cap - ready);
+            memcpy(s->pcm + 2 * (size_t)ready, k->dec_out, (size_t)w * 2 * sizeof(int16_t));
+            ready += (uint32_t)w;
+            dec_finish(k, s, ready);
+            return;
+        }
+        if (s->src_channels == 1)
+            for (int i = n - 1; i >= 0; i--) { k->dec_in[2 * i] = k->dec_in[i]; k->dec_in[2 * i + 1] = k->dec_in[i]; }
+        int w = rs_push(&k->rs, k->dec_in, n, k->dec_out, k->dec_out_cap);
+        if ((uint32_t)w > s->cap - ready) {                      /* longer than the estimate: keep what fits */
+            w = (int)(s->cap - ready);
+            memcpy(s->pcm + 2 * (size_t)ready, k->dec_out, (size_t)w * 2 * sizeof(int16_t));
+            dec_finish(k, s, ready + (uint32_t)w);
+            return;
+        }
+        memcpy(s->pcm + 2 * (size_t)ready, k->dec_out, (size_t)w * 2 * sizeof(int16_t));
+        ready += (uint32_t)w;
+        atomic_store_explicit(&s->frames_ready, ready, memory_order_release);
+        budget -= n;
+    }
+}
+
+int kar_worker_step(kar_t *k)
+{
+    int did = free_retired(k);
+    uint32_t r = atomic_load_explicit(&k->cmd_r, memory_order_relaxed);
+    uint32_t w = atomic_load_explicit(&k->cmd_w, memory_order_acquire);
+    if (r != w) {
+        kar_cmd c = k->cmds[r % KAR_CMD_RING];
+        atomic_store_explicit(&k->cmd_r, r + 1, memory_order_release);
+        if (c.op == KAR_CMD_RESCAN) do_rescan(k);
+        else if (c.op == KAR_CMD_LOAD) do_load(k, c.arg, c.flag);
+        return 1;
+    }
+    if (k->dec_active) { dec_step(k); return 1; }
+    return did;
+}
+
+int kar_debug_retired(const kar_t *k) { return k->nretired; }
+
+static void *worker_main(void *arg)
+{
+    kar_t *k = arg;
+#ifdef __linux__
+    /* Off the realtime class and off core 3 (the SPI audio core), first thing. */
+    struct sched_param sp = { .sched_priority = 0 };
+    sched_setscheduler(0, SCHED_OTHER, &sp);
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    CPU_SET(0, &set); CPU_SET(1, &set); CPU_SET(2, &set);
+    sched_setaffinity(0, sizeof(set), &set);
+#endif
+    while (!atomic_load_explicit(&k->quit, memory_order_acquire))
+        if (!kar_worker_step(k)) sleep_ms(5);
+    return NULL;
+}
+
+/* ================================================================ lifecycle */
+kar_t *kar_create(const char *module_dir, const char *extra_dir, int start_thread)
+{
+    kar_t *k = calloc(1, sizeof(*k));
+    if (!k) return NULL;
+    k->sr = KAR_SR;
+    snprintf(k->dirs[0], KAR_PATH_MAX, "%s/songs", module_dir ? module_dir : ".");
+    snprintf(k->dirs[1], KAR_PATH_MAX, "%s", extra_dir ? extra_dir : "");
+    vocal_init(&k->vocal, k->sr);
+    lim_init(&k->lim, k->sr, -1.0f);
+    k->vp = k->vocal.p;
+    k->vp.scale = VT_SCALE_CHROMATIC;
+    apply_preset(k, 0);
+    k->mix = 0.5f;
+    k->vgain = k->tgain = 1.0f;
+    /* output room for one decode chunk at the worst rate we accept (8 kHz -> 44.1 kHz), plus the flush */
+    k->dec_out_cap = (int)((double)(DECODE_CHUNK + 2 * RS_TAPS) * KAR_SR / 8000.0) + 64;
+    k->dec_out = malloc((size_t)k->dec_out_cap * 2 * sizeof(int16_t));
+    if (!k->dec_out) { free(k); return NULL; }
+    set_status(k, 1, "Starting%s", "");
+    send_cmd(k, KAR_CMD_RESCAN, 0, 0);
+    if (start_thread) {
+        if (pthread_create(&k->th, NULL, worker_main, k) == 0) k->th_on = 1;
+        else set_status(k, 0, "Worker thread failed%s", "");
+    }
+    return k;
+}
+
+void kar_destroy(kar_t *k)
+{
+    if (!k) return;
+    atomic_store_explicit(&k->quit, 1, memory_order_release);
+    if (k->th_on) pthread_join(k->th, NULL);
+    dec_stop(k);
+    /* the audio thread is gone: everything can go */
+    void *seen[MAX_RETIRED + 4];
+    int ns = 0;
+    for (int i = 0; i < k->nretired; i++) {
+        if (k->retired[i].is_lib) kar_library_free(k->retired[i].p); else song_free(k->retired[i].p);
+        seen[ns++] = k->retired[i].p;
+    }
+    kar_song *s = atomic_load(&k->pub_song);
+    kar_library *l = atomic_load(&k->pub_lib);
+    int s_seen = 0, l_seen = 0;
+    for (int i = 0; i < ns; i++) { if (seen[i] == s) s_seen = 1; if (seen[i] == l) l_seen = 1; }
+    if (!s_seen) song_free(s);
+    if (!l_seen) kar_library_free(l);
+    free(k->dec_out);
+    free(k);
+}

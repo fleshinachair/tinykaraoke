@@ -1,0 +1,53 @@
+# TinyKaraoke
+
+**A karaoke machine in your Ableton Move.** Load MP3+G karaoke songs, sing into the Move's mic or line input, and shape your voice with eight knobs: polish, pitch tune, harmony, echo and reverb, built on the vocal engine from TinyVoice.
+
+TinyKaraoke is an overtake module for [Schwung](https://github.com/charlesvestal/schwung). **v0.1.0 is an early development build**: songs, playback and the vocal chain work; lyrics on screen, key shift and the browser remote are still to come.
+
+## Songs
+
+TinyKaraoke plays standard **MP3+G** files:
+
+- a `.zip` holding one `.mp3` and one `.cdg`, or
+- an `.mp3` and a `.cdg` with the same name, side by side.
+
+Upload them in Schwung Manager (`http://move.local:7700`, **Modules → TinyKaraoke → Assets**), or copy them into `/data/UserData/schwung/modules/overtake/tinykaraoke/songs/` or `/data/UserData/UserLibrary/Karaoke/`. Sub-folders are fine. Press **Menu** on the Move to rescan. Updating TinyKaraoke keeps your songs; uninstalling it deletes the `songs/` folder inside it.
+
+Any sample rate works (songs are converted to the Move's 44.1 kHz as they load).
+
+## Controls
+
+| Control | Does |
+|---|---|
+| Jog wheel | Turn: browse songs. Click: load the song (it plays) / play-pause |
+| Play | Play / pause. **Shift + Play**: stop and rewind |
+| Back | Close the song list |
+| Menu | Rescan the song folders |
+| Knob 1 **Track Key** | −6 … +6 semitones *(the key shifter arrives in a later version)* |
+| Knob 2 **Vocal Preset** | Clean Studio, Classic Pub K, Arena Ballad, Pop Polish, 90s Hard Tune, Octave Duet, Vocoder, Monster/Chipmunk |
+| Knob 3 **Polish / Comp** | High-pass, compression, de-esser, presence and air |
+| Knob 4 **Pitch Tune** | Off at 0; full-strength natural correction by ~35%; a hard, instant snap at the top |
+| Knob 5 **Harmony / Formant** | Off, −1 Oct, +3rd, +5th, Formant −, Formant + (on Monster/Chipmunk: Formant + is Chipmunk) |
+| Knob 6 **Echo / Delay** | Stereo slapback |
+| Knob 7 **Reverb** | Plate |
+| Knob 8 **Mic / Track Mix** | Centre: both at full level. Left: track only. Right: mic only |
+| Touch a knob | Shows its value. **Shift + touch**: reset it |
+| Shift + Volume + Jog click | Exit (Schwung's own escape) |
+
+Pitch Tune and the +3rd / +5th harmonies are chromatic until you set a key and scale (coming in the browser remote).
+
+**Feedback warning:** the built-in mic next to the Move's speakers will howl. Use headphones or external speakers.
+
+## Building
+
+Needs [zig](https://ziglang.org/download/) and bash (Git Bash works on Windows).
+
+```bash
+bash scripts/test.sh              # native tests + the ui.js test (node)
+bash scripts/build.sh             # cross-compile -> build/TinyKaraoke.tar.gz
+bash scripts/install.sh --build   # sideload to the Move (MOVE_HOST, MOVE_USER to change)
+```
+
+## Licence
+
+GPL-3.0-only, (c) 2026 Mathew Taylor. Third-party code and test material: [CREDITS.md](CREDITS.md).

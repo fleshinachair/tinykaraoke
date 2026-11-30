@@ -1,0 +1,27 @@
+# TinyKaraoke
+
+Schwung **overtake** module for Ableton Move: plays MP3+G karaoke (`.zip` with `.mp3` + `.cdg`, or loose pairs), runs a live vocal chain on the mic (TinyVoice's tracker + PSOLA + reverb, plus our own polish, echo, limiter), and drives the OLED, jog, Play and the 8 encoders from `ui.js`.
+
+Module id `tinykaraoke`, library `tinykaraoke.so`, installs to `/data/UserData/schwung/modules/overtake/tinykaraoke/`, archive `build/TinyKaraoke.tar.gz`, C prefix `kar_`.
+
+## Commands
+- `bash scripts/test.sh` - native tests (`tests/test_main.c`, every alloc on the audio thread is counted) + `tests/ui_test.mjs` (ui.js under node with stubbed host). Must stay green.
+- `bash scripts/build.sh` - zig cross-compile, `aarch64-linux-gnu.2.35`, `-std=c11 -Wall -Wextra -Werror -pedantic`, never `-ffast-math`.
+- `bash scripts/install.sh [--build]` - sideload over SSH; keeps `songs/`.
+- `bash scripts/sync_tinyvoice.sh` - refresh `src/tv/` from `../TinyVoice` (never edit `src/tv/` by hand).
+- Test songs: `.venv/Scripts/python -I tools/ustar2mp3g.py <ultrastar.txt> testdata/songs` (UltraStar -> MP3+G with syllable wipes; `testdata/` is gitignored). `tools/make_fixtures.py` regenerates the committed synthetic fixtures.
+
+## Architecture (read before changing threads)
+- `plugin.c` is the only file with Schwung headers. The overtake shim loads it as a **v2 generator** (`move_plugin_init_v2`); `render_block` output is mixed into the device output; mic = `host->mapped_memory + audio_in_offset`.
+- **Every host entry point runs on the SPI audio thread** (see `src/host/plugin_api_v1.h`): no alloc, locks, I/O, logging. `engine.c` splits work: RT (`kar_render`, `kar_set_param`, `kar_get_param`) and the worker thread (`kar_worker_step`: scan, unzip, dr_mp3 decode, resample to 44.1 kHz into a PCM buffer).
+- Hand-off is lock-free: commands RT->worker via an SPSC ring; songs/libraries worker->RT via atomic pointers. Every RT entry point starts with `rt_sync` and ends with `rt_end` (bumps `rt_calls`); the worker frees a replaced pointer only when `rt_calls` has passed its stamp. Keep that pairing in any new entry point.
+- Songs are fully decoded into RAM (int16 stereo, ~42 MB for 4 min) and published at once; `frames_ready` grows while decoding, so play starts immediately and seeking is free.
+- `ui.js` talks to the DSP only through `host_module_get_param` (`status`, `state`, `song:<i>`, `song_name`, `meters`) and `host_module_set_param`. The flat-JSON `state` is also what the Remote UI (Tool tab) will read.
+
+## Status
+- Milestone 1 (this code): loading, decoding, playback, vocal chain, encoders, OLED HUD + song browser. **Not yet run on a Move.**
+- Milestone 2: CD+G decoder (`300x216`, synced to `pos`), OLED lyric window that follows the wipe.
+- Milestone 3: key shifter on the worker (track is pre-rendered ahead of the playhead), `web_ui.html` with in-browser CD+G decoding synced by `rui_poll` devms, pads.
+- The "Vocoder" preset is a stand-in (hard snap + buzzy grains + fifth) until TinyVoice's `daft` vocoder is wired in.
+- Everything is tuned on synthetic signals. Judge the vocal chain by ear on a real voice.
+- Reference: Schwung source/docs snapshot at `C:/Github/TinyK/schwung` (`docs/MODULES.md` "Overtake Modules", "Remote UI for overtake tools").

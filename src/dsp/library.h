@@ -1,0 +1,50 @@
+/* Copyright (c) 2026 Mathew Taylor — Licensed under GPL-3.0-only */
+/*
+ * Song library and song files. WORKER THREAD ONLY: everything here does file
+ * I/O and allocates.
+ *
+ * A song is either an MP3+G .zip (an .mp3 and a .cdg inside) or a loose
+ * .mp3 with a .cdg of the same name beside it (extension case ignored).
+ * Folders are scanned up to KAR_SCAN_DEPTH levels deep.
+ */
+#ifndef TINYKARAOKE_LIBRARY_H
+#define TINYKARAOKE_LIBRARY_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#define KAR_NAME_MAX   128
+#define KAR_PATH_MAX   400
+#define KAR_SCAN_DEPTH 3
+#define KAR_MAX_SONGS  20000
+#define KAR_MAX_FILE   (64u << 20)   /* largest song file we read (64 MB) */
+
+enum { KAR_KIND_ZIP = 0, KAR_KIND_LOOSE = 1 };
+
+typedef struct {
+    char    name[KAR_NAME_MAX];      /* file name without extension: usually "Artist - Title" */
+    char    path[KAR_PATH_MAX];      /* .zip, or the .mp3 of a loose pair */
+    char    cdg_path[KAR_PATH_MAX];  /* loose pairs only */
+    uint8_t kind;
+} kar_entry;
+
+typedef struct {
+    int        count;
+    int        skipped_mp3;          /* loose .mp3 files without a .cdg */
+    kar_entry *e;
+} kar_library;
+
+/* Scan the given folders (missing ones are skipped). Returns a new library, sorted by name. */
+kar_library *kar_library_scan(const char *const *dirs, int ndirs);
+void         kar_library_free(kar_library *lib);
+
+/* Read a song's two files into heap buffers (free with free()). Returns 0, or -1 with err set. */
+int kar_song_files(const kar_entry *e, uint8_t **mp3, size_t *mp3_len,
+                   uint8_t **cdg, size_t *cdg_len, char *err, int errlen);
+
+/* helpers, exposed for tests */
+int kar_strcasecmp(const char *a, const char *b);
+int kar_has_ext(const char *name, const char *ext);   /* ext with dot, any case */
+int kar_read_file(const char *path, uint8_t **data, size_t *len, size_t max);
+
+#endif

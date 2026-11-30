@@ -1,0 +1,89 @@
+/* Copyright (c) 2026 Mathew Taylor — Licensed under GPL-3.0-only */
+/*
+ * TinyKaraoke engine: everything except the Schwung ABI (plugin.c).
+ *
+ * THREADS
+ *   Audio thread ("RT"): kar_render, kar_set_param, kar_get_param. No
+ *   allocation, locks, I/O or unbounded work. These are the only calls the
+ *   host makes after create.
+ *   Worker thread: scans the song folders, reads and unpacks songs, decodes
+ *   the MP3 (dr_mp3) and resamples it to 44.1 kHz into a PCM buffer.
+ *
+ * HAND-OFF (lock-free)
+ *   RT -> worker: a single-producer ring of commands (load, rescan).
+ *   worker -> RT: the current song and the library are published as atomic
+ *   pointers. Every RT entry point first picks up the published pointers
+ *   (rt_sync) and counts itself done at its end (rt_calls). A replaced
+ *   pointer is freed by the worker only once rt_calls has moved past the
+ *   value it read after publishing, so no RT call can still hold it.
+ *   A song is published as soon as its buffer exists; frames_ready grows as
+ *   the decode runs, so playback starts after the first second or so.
+ */
+#ifndef TINYKARAOKE_ENGINE_H
+#define TINYKARAOKE_ENGINE_H
+
+#include <stdatomic.h>
+#include <stdint.h>
+
+#include "library.h"
+#include "limiter.h"
+#include "vocal.h"
+
+#define KAR_SR          44100
+#define KAR_MAX_BLOCK   512
+#define KAR_CMD_RING    64
+#define KAR_DIRS        2
+#define KAR_PRESETS     8
+#define KAR_MIN_START   (KAR_SR / 2)   /* frames decoded before an autoplay starts */
+
+typedef struct kar_song {
+    int16_t *pcm;                      /* stereo interleaved, 44.1 kHz */
+    uint32_t cap;                      /* frames allocated */
+    _Atomic uint32_t frames_ready;     /* decoded so far (release-stored by the worker) */
+    _Atomic uint32_t frames_total;     /* estimate until done, then exact */
+    _Atomic int done;
+    uint8_t *cdg;
+    uint32_t cdg_len;
+    int  lib_index;
+    int  autoplay;
+    int  src_rate, src_channels;
+    char name[KAR_NAME_MAX];
+} kar_song;
+
+typedef struct {
+    const char *name;
+    float polish, tune;
+    int   harmony;
+    float echo, reverb;
+    float shift_st, formant_st, follow_st, tight;
+    float echo_ms_l, echo_ms_r, echo_fb;
+} kar_preset;
+
+extern const kar_preset kar_presets[KAR_PRESETS];
+extern const char *const kar_harmony_names[KAR_HARM_COUNT];
+
+enum { KAR_CMD_NONE = 0, KAR_CMD_RESCAN, KAR_CMD_LOAD };
+
+typedef struct { int op; int arg; int flag; } kar_cmd;
+
+typedef struct { _Atomic uint32_t seq; char msg[96]; int loading; } kar_status;
+
+typedef struct kar kar_t;
+
+/* create: module_dir holds songs/ ; extra_dir is scanned too (may be NULL).
+ * start_thread 0 = no worker thread: the caller drives kar_worker_step (tests). */
+kar_t *kar_create(const char *module_dir, const char *extra_dir, int start_thread);
+void   kar_destroy(kar_t *k);
+
+/* RT */
+void kar_render(kar_t *k, const int16_t *mic_in, int16_t *out, int frames);
+int  kar_set_param(kar_t *k, const char *key, const char *val);   /* 0 ok, -1 unknown key / bad value */
+int  kar_get_param(kar_t *k, const char *key, char *buf, int buf_len);
+
+/* worker: one unit of work (a command, part of a decode, frees). Returns 1 if it did anything. */
+int  kar_worker_step(kar_t *k);
+
+/* tests: replaced songs / libraries still waiting for the audio thread to move on */
+int  kar_debug_retired(const kar_t *k);
+
+#endif

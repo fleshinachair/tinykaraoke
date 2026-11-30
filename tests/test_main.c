@@ -1,0 +1,511 @@
+/* Copyright (c) 2026 Mathew Taylor — Licensed under GPL-3.0-only */
+/*
+ * Host-native tests (scripts/test.sh). No Schwung headers; the worker is
+ * driven by hand (kar_create(..., 0) + kar_worker_step) so every test is
+ * deterministic. Run from the repo root: fixtures are read from tests/fixtures.
+ */
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#undef malloc
+#undef calloc
+#undef realloc
+#undef free
+
+#include "engine.h"
+#include "library.h"
+#include "limiter.h"
+#include "resample.h"
+#include "vocal.h"
+#include "dsp.h"
+
+/* ---------------------------------------------------------------- alloc hook */
+static _Thread_local int g_in_rt;   /* per thread: the worker may allocate while the audio thread runs */
+static int g_rt_allocs;
+void *tk_malloc(size_t n) { if (g_in_rt) g_rt_allocs++; return malloc(n); }
+void *tk_calloc(size_t a, size_t b) { if (g_in_rt) g_rt_allocs++; return calloc(a, b); }
+void *tk_realloc(void *p, size_t n) { if (g_in_rt) g_rt_allocs++; return realloc(p, n); }
+void  tk_free(void *p) { if (g_in_rt && p) g_rt_allocs++; free(p); }
+
+/* ---------------------------------------------------------------- harness */
+static int g_checks, g_fails;
+#define CHECK(cond, ...) do { g_checks++; if (!(cond)) { g_fails++; printf("  FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
+
+#define SR 44100.0f
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+
+/* RT wrappers: everything the host calls on the audio thread goes through these */
+static void rt_render(kar_t *k, const int16_t *mic, int16_t *out, int n) { g_in_rt = 1; kar_render(k, mic, out, n); g_in_rt = 0; }
+static int rt_set(kar_t *k, const char *key, const char *v) { g_in_rt = 1; int r = kar_set_param(k, key, v); g_in_rt = 0; return r; }
+static int rt_get(kar_t *k, const char *key, char *b, int n) { g_in_rt = 1; int r = kar_get_param(k, key, b, n); g_in_rt = 0; return r; }
+
+#ifdef _WIN32
+#include <windows.h>
+static void nap_ms(int ms) { Sleep((DWORD)ms); }
+#else
+#include <time.h>
+static void nap_ms(int ms) { struct timespec ts = { 0, ms * 1000000L }; nanosleep(&ts, NULL); }
+#endif
+
+static void drain(kar_t *k) { for (int i = 0; i < 100000 && kar_worker_step(k); i++) {} }
+
+/* autocorrelation pitch of x[0..n) in [fmin, fmax] */
+static float pitch_of(const float *x, int n, float sr, float fmin, float fmax)
+{
+    int lo = (int)(sr / fmax), hi = (int)(sr / fmin);
+    double best = -1e30;
+    int bt = lo;
+    for (int t = lo; t <= hi; t++) {
+        double s = 0, e0 = 0, e1 = 0;
+        for (int i = 0; i + t < n; i++) { s += x[i] * x[i + t]; e0 += x[i] * x[i]; e1 += x[i + t] * x[i + t]; }
+        double r = s / sqrt(e0 * e1 + 1e-12);
+        if (r > best) { best = r; bt = t; }
+    }
+    /* parabolic refine */
+    double rm = 0, r0 = 0, rp = 0;
+    for (int d = -1; d <= 1; d++) {
+        int t = bt + d;
+        double s = 0, e0 = 0, e1 = 0;
+        for (int i = 0; i + t < n; i++) { s += x[i] * x[i + t]; e0 += x[i] * x[i]; e1 += x[i + t] * x[i + t]; }
+        double r = s / sqrt(e0 * e1 + 1e-12);
+        if (d < 0) rm = r; else if (d == 0) r0 = r; else rp = r;
+    }
+    double den = rm - 2 * r0 + rp, off = fabs(den) > 1e-12 ? 0.5 * (rm - rp) / den : 0.0;
+    return sr / (float)(bt + off);
+}
+
+/* level of one frequency in dB re a full-scale sine (Goertzel) */
+static double band_db(const float *x, int n, double f)
+{
+    double w = 2 * M_PI * f / SR, c = 2 * cos(w), s1 = 0, s2 = 0;
+    for (int i = 0; i < n; i++) { double s = x[i] + c * s1 - s2; s2 = s1; s1 = s; }
+    return 10 * log10((s1 * s1 + s2 * s2 - c * s1 * s2) / ((double)n * n / 4) + 1e-20);
+}
+
+static double rms(const float *x, int n) { double s = 0; for (int i = 0; i < n; i++) s += x[i] * x[i]; return sqrt(s / (n > 0 ? n : 1)); }
+
+/* ================================================================ resampler */
+static void test_resampler(void)
+{
+    printf("resampler\n");
+    static resampler_t r;
+    const int n_in = 48000;
+    int16_t *in = malloc(sizeof(int16_t) * 2 * n_in);
+    int16_t *out = malloc(sizeof(int16_t) * 2 * 60000);
+    float *f = malloc(sizeof(float) * 60000);
+    /* 1 kHz at 48 k -> 44.1 k: same pitch, same level, right length */
+    for (int i = 0; i < n_in; i++) { in[2 * i] = in[2 * i + 1] = (int16_t)(16000 * sin(2 * M_PI * 1000.0 * i / 48000.0)); }
+    rs_init(&r, 48000, 44100);
+    int w = 0;
+    for (int i = 0; i < n_in; i += 1000) w += rs_push(&r, in + 2 * i, 1000, out + 2 * w, 60000 - w);
+    w += rs_finish(&r, out + 2 * w, 60000 - w);
+    CHECK(abs(w - 44100) < 40, "48k->44.1k: %d frames out for 1 s (want ~44100)", w);
+    for (int i = 0; i < w; i++) f[i] = out[2 * i] / 32768.0f;
+    float p = pitch_of(f + 4000, 4096, 44100, 500, 2000);
+    CHECK(fabsf(p - 1000.0f) < 1.5f, "1 kHz came out at %.2f Hz", p);
+    double lv = rms(f + 4000, 30000) * sqrt(2.0) * 32768.0;
+    CHECK(fabs(lv - 16000) < 300, "level %.0f (want 16000)", lv);
+    /* 23.5 kHz at 48 k is above 44.1 k's Nyquist (22.05): it must be filtered, not folded down to 20.6 kHz */
+    for (int i = 0; i < n_in; i++) { in[2 * i] = in[2 * i + 1] = (int16_t)(16000 * sin(2 * M_PI * 23500.0 * i / 48000.0)); }
+    rs_init(&r, 48000, 44100);
+    w = 0;
+    for (int i = 0; i < n_in; i += 1000) w += rs_push(&r, in + 2 * i, 1000, out + 2 * w, 60000 - w);
+    for (int i = 0; i < w; i++) f[i] = out[2 * i] / 32768.0f;
+    double alias_db = 20 * log10(rms(f + 4000, 30000) / (16000 / 32768.0 / sqrt(2.0)) + 1e-12);
+    CHECK(alias_db < -40.0, "23.5 kHz folds back at %.1f dB", alias_db);
+    /* same rate passes through untouched */
+    rs_init(&r, 44100, 44100);
+    w = rs_push(&r, in, 1000, out, 60000);
+    CHECK(w == 1000 && memcmp(in, out, 4000) == 0, "44.1k passthrough");
+    /* 22.05 k mono-ish source upsampled: length doubles */
+    rs_init(&r, 22050, 44100);
+    w = 0;
+    for (int i = 0; i < 22050; i += 1000) w += rs_push(&r, in + 2 * i, (22050 - i) < 1000 ? 22050 - i : 1000, out + 2 * w, 60000 - w);
+    w += rs_finish(&r, out + 2 * w, 60000 - w);
+    CHECK(abs(w - 44100) < 80, "22.05k->44.1k: %d frames", w);
+    free(in); free(out); free(f);
+}
+
+/* ================================================================ limiter */
+static void test_limiter(void)
+{
+    printf("limiter\n");
+    static limiter_t m;
+    lim_init(&m, SR, -1.0f);
+    const float ceil_ = powf(10.0f, -1.0f / 20.0f);
+    float l[512], r[512], maxo = 0;
+    unsigned seed = 1;
+    for (int b = 0; b < 400; b++) {
+        for (int i = 0; i < 512; i++) {
+            seed = seed * 1664525u + 1013904223u;
+            float n = ((seed >> 8) / 16777216.0f - 0.5f) * 6.0f;          /* up to +-3: hot */
+            l[i] = n; r[i] = -0.5f * n + sinf(i * 0.1f);
+        }
+        lim_process(&m, l, r, 512);
+        for (int i = 0; i < 512; i++) { if (fabsf(l[i]) > maxo) maxo = fabsf(l[i]); if (fabsf(r[i]) > maxo) maxo = fabsf(r[i]); }
+    }
+    CHECK(maxo <= ceil_ + 1e-6f, "peak %.4f over the ceiling %.4f", maxo, ceil_);
+    /* quiet signals pass unchanged (after the lookahead latency) */
+    lim_init(&m, SR, -1.0f);
+    float in[2048];
+    for (int i = 0; i < 2048; i++) { in[i] = 0.3f * sinf(i * 0.05f); l[i % 512] = 0; }
+    float a[2048], b2[2048];
+    memcpy(a, in, sizeof(a)); memcpy(b2, in, sizeof(b2));
+    lim_process(&m, a, b2, 2048);
+    float err = 0;
+    for (int i = LIM_LOOK; i < 2048; i++) { float e = fabsf(a[i] - in[i - (LIM_LOOK - 1)]); if (e > err) err = e; }
+    CHECK(err < 1e-5f, "quiet signal altered by %.6f", err);
+}
+
+/* ================================================================ vocal chain */
+static vocal_t g_v;
+
+static void vocal_run(vocal_params *p, float freq, float amp, int n, float *ol, float *or_)
+{
+    vocal_init(&g_v, SR);
+    vocal_set(&g_v, p);
+    float in[256];
+    for (int i = 0; i < n; i += 256) {
+        int m = n - i < 256 ? n - i : 256;
+        for (int j = 0; j < m; j++) in[j] = amp * sinf(2.0f * (float)M_PI * freq * (float)(i + j) / SR);
+        g_in_rt = 1;
+        vocal_process(&g_v, in, ol + i, or_ + i, m);
+        g_in_rt = 0;
+    }
+}
+
+static void test_vocal(void)
+{
+    printf("vocal chain\n");
+    const int n = 44100;
+    float *l = malloc(sizeof(float) * n), *r = malloc(sizeof(float) * n);
+    vocal_params p;
+    memset(&p, 0, sizeof(p));
+    p.scale = VT_SCALE_CHROMATIC;
+    p.echo_ms_l = 110; p.echo_ms_r = 165; p.echo_fb = 0.2f;
+
+    /* silence in, silence out, no NaN */
+    vocal_run(&p, 0, 0, n, l, r);
+    int bad = 0;
+    for (int i = 0; i < n; i++) if (!isfinite(l[i]) || fabsf(l[i]) > 1e-4f) bad++;
+    CHECK(bad == 0, "silence produced %d bad samples", bad);
+
+    /* everything at 0: the voice passes at its own pitch */
+    vocal_run(&p, 226.0f, 0.3f, n, l, r);
+    float f0 = pitch_of(l + n / 2, 8192, SR, 80, 800);
+    CHECK(fabsf(f0 - 226.0f) < 1.5f, "dry voice at %.1f Hz (want 226)", f0);
+
+    /* Pitch Tune at 100%: 223 Hz (24 cents over A3) snaps to A3 = 220. (Not 226: at 47 cents it is
+     * inside cher's 20-cent note hysteresis, and either neighbour is a correct answer.) */
+    p.tune = 1.0f;
+    vocal_run(&p, 223.0f, 0.3f, n, l, r);
+    {
+        double e220 = band_db(l + n / 2, 16384, 220), e223 = band_db(l + n / 2, 16384, 223);
+        CHECK(e220 - e223 > 15.0, "tuned voice: 220 Hz %.1f dB vs 223 Hz %.1f dB", e220, e223);
+    }
+    CHECK(g_v.meter_voiced == 1, "tracker voiced on a steady tone");
+    CHECK(fabsf(g_v.meter_cents - 23.4f) < 6.0f, "meter says %.1f cents (want ~+23)", g_v.meter_cents);
+
+    /* Pitch Tune at 0 leaves it alone */
+    p.tune = 0.0f;
+    vocal_run(&p, 226.0f, 0.3f, n, l, r);
+    f0 = pitch_of(l + n / 2, 8192, SR, 80, 800);
+    CHECK(fabsf(f0 - 226.0f) < 1.5f, "untuned voice at %.1f Hz", f0);
+
+    /* harmony intervals: chromatic fixed, in a key diatonic */
+    CHECK(vocal_harmony_interval(KAR_HARM_OCT_DOWN, 60, 0, VT_SCALE_MAJOR) == -12, "octave down");
+    CHECK(vocal_harmony_interval(KAR_HARM_THIRD, 60, 0, VT_SCALE_CHROMATIC) == 4, "chromatic third = 4");
+    CHECK(vocal_harmony_interval(KAR_HARM_THIRD, 60, 0, VT_SCALE_MAJOR) == 4, "C major: C -> E = 4");
+    CHECK(vocal_harmony_interval(KAR_HARM_THIRD, 62, 0, VT_SCALE_MAJOR) == 3, "C major: D -> F = 3");
+    CHECK(vocal_harmony_interval(KAR_HARM_FIFTH, 71, 0, VT_SCALE_MAJOR) == 6, "C major: B -> F = 6");
+    CHECK(vocal_harmony_interval(KAR_HARM_FIFTH, 60, 0, VT_SCALE_CHROMATIC) == 7, "chromatic fifth = 7");
+
+    /* Harmony on a 220 Hz tone. PSOLA keeps the spectral envelope, so on a pure sine the octave-down
+     * voice shows as odd multiples of 110 Hz (330 Hz) rather than a strong 110; the fifth sits at 330. */
+    p.tune = 1.0f;
+    vocal_run(&p, 220.0f, 0.3f, n, l, r);
+    double off330 = band_db(r + n / 2, 16384, 330);
+    p.harmony = KAR_HARM_OCT_DOWN;
+    vocal_run(&p, 220.0f, 0.3f, n, l, r);
+    double oct330 = band_db(r + n / 2, 16384, 330);
+    CHECK(oct330 - off330 > 20.0, "-1 Oct adds 110 Hz periodicity: 330 Hz %.1f dB (off: %.1f)", oct330, off330);
+    p.harmony = KAR_HARM_FIFTH;
+    vocal_run(&p, 220.0f, 0.3f, n, l, r);
+    double lead = band_db(r + n / 2, 16384, 220), fifth = band_db(r + n / 2, 16384, 330);
+    CHECK(fifth > lead - 10.0 && fifth < lead + 2.0, "+5th voice at %.1f dB against the lead's %.1f dB", fifth, lead);
+    p.harmony = KAR_HARM_OFF;
+
+    /* echo: an impulse comes back after 110 ms (L) and 165 ms (R) */
+    p.tune = 0.0f;
+    p.echo = 1.0f;
+    vocal_init(&g_v, SR);
+    vocal_set(&g_v, &p);
+    {
+        float in[256] = {0};
+        memset(l, 0, sizeof(float) * n); memset(r, 0, sizeof(float) * n);
+        for (int i = 0; i < 16384; i += 256) {
+            if (i == 0) in[10] = 1.0f; else in[10] = 0.0f;
+            vocal_process(&g_v, in, l + i, r + i, 256);
+        }
+        int pl = 0, pr = 0;
+        for (int i = 2000; i < 16384; i++) { if (fabsf(l[i]) > fabsf(l[pl])) pl = i; if (fabsf(r[i]) > fabsf(r[pr])) pr = i; }
+        CHECK(abs(pl - (10 + 4851)) < 120, "left echo at %d samples (want ~4861)", pl);
+        CHECK(abs(pr - (10 + 7276)) < 120, "right echo at %d samples (want ~7286)", pr);
+    }
+    p.echo = 0.0f;
+
+    /* the whole chain at full settings stays finite and bounded on a loud voice */
+    p.polish = 1; p.tune = 1; p.echo = 1; p.reverb = 1; p.harmony = KAR_HARM_FIFTH; p.mic_gain_db = 24;
+    vocal_run(&p, 180.0f, 0.9f, n, l, r);
+    float mx = 0;
+    bad = 0;
+    for (int i = 0; i < n; i++) { if (!isfinite(l[i]) || !isfinite(r[i])) bad++; if (fabsf(l[i]) > mx) mx = fabsf(l[i]); }
+    CHECK(bad == 0 && mx < 8.0f, "full settings: %d non-finite, peak %.2f", bad, mx);
+    CHECK(g_rt_allocs == 0, "the vocal chain allocated %d times", g_rt_allocs);
+    free(l); free(r);
+}
+
+/* ================================================================ library */
+static void test_library(void)
+{
+    printf("library\n");
+    const char *dirs[] = { "tests/fixtures/songs", "tests/fixtures/does-not-exist" };
+    kar_library *lib = kar_library_scan(dirs, 2);
+    CHECK(lib && lib->count == 2, "found %d songs (want 2)", lib ? lib->count : -1);
+    if (!lib || lib->count != 2) { kar_library_free(lib); return; }
+    CHECK(strcmp(lib->e[0].name, "Loose Test - Pair") == 0, "first is '%s'", lib->e[0].name);
+    CHECK(strcmp(lib->e[1].name, "Tone Test - Sine 440") == 0, "second is '%s'", lib->e[1].name);
+    CHECK(lib->e[0].kind == KAR_KIND_LOOSE && kar_has_ext(lib->e[0].cdg_path, ".cdg"), "loose pair with its .CDG");
+    CHECK(lib->e[1].kind == KAR_KIND_ZIP, "zip entry");
+    CHECK(lib->skipped_mp3 == 1, "skipped %d .mp3 without a .cdg (want 1)", lib->skipped_mp3);
+    uint8_t *mp3, *cdg;
+    size_t ml, cl;
+    char err[80];
+    CHECK(kar_song_files(&lib->e[1], &mp3, &ml, &cdg, &cl, err, sizeof(err)) == 0, "zip unpack: %s", err);
+    CHECK(cl == 600 * 24, "zip .cdg is %zu bytes (want %d)", cl, 600 * 24);
+    CHECK(ml > 1000 && mp3[0] != 0, "zip .mp3 %zu bytes", ml);
+    free(mp3); free(cdg);
+    CHECK(kar_song_files(&lib->e[0], &mp3, &ml, &cdg, &cl, err, sizeof(err)) == 0, "loose read: %s", err);
+    CHECK(cl == 300 * 24, "loose .cdg %zu bytes", cl);
+    free(mp3); free(cdg);
+    kar_entry bad = lib->e[1];
+    snprintf(bad.path, sizeof(bad.path), "tests/fixtures/songs/Orphan.mp3");
+    CHECK(kar_song_files(&bad, &mp3, &ml, &cdg, &cl, err, sizeof(err)) != 0 && strlen(err) > 0, "an mp3 is not a zip");
+    kar_library_free(lib);
+}
+
+/* ================================================================ engine */
+static int status_field(kar_t *k, int field, char *out, int outlen)
+{
+    char b[256];
+    if (rt_get(k, "status", b, sizeof(b)) < 0) return -1;
+    char *p = b;
+    for (int i = 0; i < field; i++) { p = strchr(p, '|'); if (!p) return -1; p++; }
+    char *e = strchr(p, '|');
+    int n = e ? (int)(e - p) : (int)strlen(p);
+    if (n >= outlen) n = outlen - 1;
+    memcpy(out, p, (size_t)n);
+    out[n] = '\0';
+    return 0;
+}
+
+static float status_f(kar_t *k, int field) { char b[64]; return status_field(k, field, b, sizeof(b)) ? -1.0f : (float)atof(b); }
+
+static void test_engine(void)
+{
+    printf("engine\n");
+    kar_t *k = kar_create("tests/fixtures", NULL, 0);
+    CHECK(k != NULL, "create");
+    if (!k) return;
+    drain(k);
+    char b[1024];
+    CHECK(rt_get(k, "song_count", b, sizeof(b)) > 0 && atoi(b) == 2, "song_count %s", b);
+    CHECK(rt_get(k, "song:1", b, sizeof(b)) > 0 && strcmp(b, "Tone Test - Sine 440") == 0, "song:1 = %s", b);
+    CHECK(rt_get(k, "module_id", b, sizeof(b)) > 0 && strcmp(b, "tinykaraoke") == 0, "module_id");
+    CHECK(rt_get(k, "song:9", b, sizeof(b)) < 0, "out of range song");
+
+    /* load the 48 kHz mono tone with autoplay */
+    CHECK(rt_set(k, "load", "1") == 0, "load");
+    drain(k);
+    int16_t out[2 * 128];
+    static float L[44100];
+    int frames = 0;
+    for (int blk = 0; blk < 344; blk++) {                   /* ~1 s */
+        rt_render(k, NULL, out, 128);
+        for (int i = 0; i < 128; i++) L[frames + i] = out[2 * i] / 32768.0f;
+        frames += 128;
+    }
+    float dur = status_f(k, 3), pos = status_f(k, 2);
+    CHECK(fabsf(dur - 2.0f) < 0.08f, "duration %.3f s (want ~2.0; mp3 padding allowed)", dur);
+    CHECK(fabsf(pos - frames / SR) < 0.002f, "position %.4f after %d frames", pos, frames);
+    CHECK(status_f(k, 1) == 1.0f, "playing");
+    float p = pitch_of(L + 22050, 8192, SR, 200, 1000);
+    CHECK(fabsf(p - 440.0f) < 1.5f, "track plays at %.2f Hz (want 440 after 48k->44.1k)", p);
+    double lv = rms(L + 22050, 8192) * sqrt(2.0);
+    CHECK(fabs(lv - 0.5) < 0.05, "track level %.3f (want ~0.5)", lv);
+
+    /* pause: fades to silence, position holds */
+    rt_set(k, "transport", "pause");
+    for (int blk = 0; blk < 10; blk++) rt_render(k, NULL, out, 128);
+    float hold = status_f(k, 2);
+    for (int blk = 0; blk < 10; blk++) rt_render(k, NULL, out, 128);
+    int quiet = 1;
+    for (int i = 0; i < 256; i++) if (abs(out[i]) > 2) quiet = 0;
+    CHECK(quiet, "paused output is silent");
+    CHECK(status_f(k, 2) == hold, "paused position holds");
+
+    /* seek, restart, stop */
+    rt_set(k, "seek", "1.5");
+    CHECK(fabsf(status_f(k, 2) - 1.5f) < 0.001f, "seek to 1.5 s");
+    rt_set(k, "transport", "restart");
+    rt_render(k, NULL, out, 128);
+    CHECK(fabsf(status_f(k, 2) - 128 / SR) < 0.001f, "restart plays from 0");
+    rt_set(k, "transport", "stop");
+    for (int blk = 0; blk < 10; blk++) rt_render(k, NULL, out, 128);
+    CHECK(status_f(k, 2) == 0.0f && status_f(k, 1) == 0.0f, "stop rewinds");
+
+    /* play to the end */
+    rt_set(k, "transport", "play");
+    for (int blk = 0; blk < 800; blk++) rt_render(k, NULL, out, 128);
+    CHECK(status_f(k, 8) == 1.0f && status_f(k, 1) == 0.0f, "ended and stopped at the end");
+
+    /* load another song: the old one is freed once the audio thread has moved on */
+    rt_set(k, "cue", "0");
+    drain(k);
+    CHECK(kar_debug_retired(k) >= 1, "old song waits for the audio thread");
+    rt_render(k, NULL, out, 128);
+    drain(k);
+    CHECK(kar_debug_retired(k) == 0, "old song freed after a render (%d left)", kar_debug_retired(k));
+    CHECK(status_f(k, 1) == 0.0f, "cue doesn't play");
+    CHECK(status_f(k, 6) == 0.0f, "current song index 0");
+    rt_set(k, "transport", "play");
+    for (int blk = 0; blk < 200; blk++) {
+        rt_render(k, NULL, out, 128);
+        for (int i = 0; i < 128; i++) L[blk * 128 + i] = out[2 * i] / 32768.0f;
+    }
+    p = pitch_of(L + 8000, 8192, SR, 600, 2000);
+    CHECK(fabsf(p - 1000.0f) < 2.0f, "loose pair left channel %.1f Hz (want 1000)", p);
+
+    /* mix: 0 = track only, 1 = mic only */
+    rt_set(k, "mix", "100");
+    rt_set(k, "transport", "restart");
+    for (int blk = 0; blk < 300; blk++) rt_render(k, NULL, out, 128);   /* the 20 ms gain glide settles */
+    quiet = 1;
+    for (int i = 0; i < 256; i++) if (abs(out[i]) > 4) quiet = 0;
+    CHECK(quiet, "mix 100%% (mic only) mutes the track");
+    rt_set(k, "mix", "50");
+
+    /* mic through the chain: a tone on the input comes out */
+    {
+        int16_t mic[2 * 128];
+        rt_set(k, "transport", "pause");
+        rt_set(k, "preset", "Classic Pub K");
+        double e = 0;
+        for (int blk = 0; blk < 100; blk++) {
+            for (int i = 0; i < 128; i++) mic[2 * i] = mic[2 * i + 1] = (int16_t)(8000 * sinf(2 * (float)M_PI * 300 * (blk * 128 + i) / SR));
+            rt_render(k, mic, out, 128);
+            if (blk > 50) for (int i = 0; i < 256; i++) e += (double)out[i] * out[i];
+        }
+        CHECK(e > 1e6, "mic reaches the output (energy %.0f)", e);
+        rt_set(k, "mic_mute", "1");
+        for (int blk = 0; blk < 200; blk++) {
+            for (int i = 0; i < 128; i++) mic[2 * i] = mic[2 * i + 1] = (int16_t)(8000 * sinf(2 * (float)M_PI * 300 * (blk * 128 + i) / SR));
+            rt_render(k, mic, out, 128);
+        }
+        quiet = 1;
+        for (int i = 0; i < 256; i++) if (abs(out[i]) > 2) quiet = 0;
+        CHECK(quiet, "Mute Mic silences the vocal (tails included, after 0.6 s)");
+        rt_set(k, "mic_mute", "0");
+    }
+
+    /* params and state round trip */
+    CHECK(rt_set(k, "preset", "Arena Ballad") == 0, "preset by name");
+    CHECK(rt_get(k, "reverb", b, sizeof(b)) > 0 && atoi(b) == 70, "preset sets Reverb 70 (%s)", b);
+    CHECK(rt_set(k, "key", "-3") == 0 && rt_set(k, "harmony", "+3rd") == 0 && rt_set(k, "tune", "64") == 0, "set");
+    CHECK(rt_set(k, "vkey", "G") == 0 && rt_set(k, "vscale", "Minor") == 0, "key/scale");
+    CHECK(rt_set(k, "key", "99") == 0 && rt_get(k, "key", b, sizeof(b)) > 0 && atoi(b) == 6, "key clamps to +6");
+    rt_set(k, "key", "-3");
+    CHECK(rt_set(k, "harmony", "nope") < 0 && rt_set(k, "bogus", "1") < 0, "rejects bad values");
+    char state[1024];
+    CHECK(rt_get(k, "state", state, sizeof(state)) > 0, "state");
+    kar_t *k2 = kar_create("tests/fixtures", NULL, 0);
+    CHECK(rt_set(k2, "state", state) == 0, "restore state");
+    const char *keys[] = { "key", "preset", "polish", "tune", "harmony", "echo", "reverb", "mix", "vkey", "vscale" };
+    for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
+        char a1[64], a2[64];
+        rt_get(k, keys[i], a1, sizeof(a1));
+        rt_get(k2, keys[i], a2, sizeof(a2));
+        CHECK(strcmp(a1, a2) == 0, "state round trip %s: %s vs %s", keys[i], a1, a2);
+    }
+    CHECK(rt_get(k, "state", state, 20) < 0, "state into a too-small buffer fails cleanly");
+    CHECK(rt_get(k, "meters", b, sizeof(b)) > 0 && strchr(b, '|'), "meters %s", b);
+    kar_destroy(k2);
+
+    CHECK(g_rt_allocs == 0, "audio-thread entry points allocated %d times", g_rt_allocs);
+    kar_destroy(k);
+}
+
+/* the worker thread for real, with the audio thread running alongside */
+static void test_threaded(void)
+{
+    printf("engine, threaded\n");
+    kar_t *k = kar_create("tests/fixtures", NULL, 1);
+    int16_t out[256];
+    char b[64];
+    int count = 0;
+    for (int i = 0; i < 2000 && count != 2; i++) {
+        rt_render(k, NULL, out, 128);
+        if (rt_get(k, "song_count", b, sizeof(b)) > 0) count = atoi(b);
+        if (count != 2) nap_ms(1);
+    }
+    CHECK(count == 2, "threaded scan found %d", count);
+    for (int round = 0; round < 6; round++) {
+        rt_set(k, "load", round & 1 ? "0" : "1");
+        for (int i = 0; i < 300; i++) rt_render(k, NULL, out, 128);
+    }
+    CHECK(g_rt_allocs == 0, "threaded: audio thread allocated %d times", g_rt_allocs);
+    kar_destroy(k);
+}
+
+/* the real MP3+G songs from tools/ustar2mp3g.py, when present (not committed) */
+static void test_real_songs(void)
+{
+    kar_t *k = kar_create("testdata", NULL, 0);
+    drain(k);
+    char b[256];
+    int n = rt_get(k, "song_count", b, sizeof(b)) > 0 ? atoi(b) : 0;
+    if (n == 0) { printf("testdata/songs: none (skipped; see tools/ustar2mp3g.py)\n"); kar_destroy(k); return; }
+    printf("testdata/songs: %d\n", n);
+    for (int i = 0; i < n; i++) {
+        char key[16];
+        snprintf(key, sizeof(key), "%d", i);
+        rt_set(k, "cue", key);
+        drain(k);
+        int16_t out[256];
+        rt_render(k, NULL, out, 128);
+        char name[128];
+        snprintf(key, sizeof(key), "song:%d", i);
+        rt_get(k, key, name, sizeof(name));
+        float dur = status_f(k, 3);
+        printf("  %-40s %.1f s\n", name, dur);
+        CHECK(dur > 30.0f, "%s decoded to %.1f s", name, dur);
+    }
+    kar_destroy(k);
+}
+
+int main(void)
+{
+    test_resampler();
+    test_limiter();
+    test_vocal();
+    test_library();
+    test_engine();
+    test_threaded();
+    test_real_songs();
+    printf("%d checks, %d failed\n", g_checks, g_fails);
+    return g_fails ? 1 : 0;
+}

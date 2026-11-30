@@ -1,0 +1,98 @@
+// Smoke test for src/ui/ui.js outside the device: the host functions are
+// stubbed, the shared imports replaced with their values, and the UI driven
+// with real Move MIDI messages. Run by scripts/test.sh when node is present.
+import fs from "node:fs";
+import vm from "node:vm";
+import assert from "node:assert/strict";
+
+const src = fs.readFileSync(new URL("../src/ui/ui.js", import.meta.url), "utf8")
+    .replace(/^import[\s\S]*?;\s*$/gm, "");
+
+const sets = [];
+let screen = [];
+let dspState = { key: "0", preset: "Clean Studio", polish: "50", tune: "20", harmony: "Off", echo: "10", reverb: "25", mix: "50" };
+let status = "1|0|0.000|0.000|0|0|-1|3|0|3 songs";
+const songs = ["A - One", "B - Two", "C - Three"];
+const ctx = {
+    MoveMainKnob: 14, MoveMainButton: 3, MovePlay: 85, MoveShift: 49, MoveBack: 51, MoveMenu: 50,
+    MoveKnob1: 71, MoveKnob1Touch: 0, WhiteLedBright: 124, WhiteLedDim: 16,
+    setButtonLED: () => {},
+    host_module_set_param: (k, v) => sets.push([k, String(v)]),
+    host_module_get_param: k => {
+        if (k === "status") return status;
+        if (k === "state") return JSON.stringify(dspState);
+        if (k === "song_name") return "B - Two";
+        if (k.startsWith("song:")) return songs[+k.slice(5)] ?? null;
+        return null;
+    },
+    clear_screen: () => { screen = []; },
+    print: (x, y, t) => {
+        assert.equal(typeof t, "string");
+        assert.ok(x >= 0 && x < 128 && y >= 0 && y < 64, `print at ${x},${y}`);
+        screen.push(t);
+    },
+    fill_rect: (x, y, w, h) => { assert.ok(w >= 0 && h >= 0 && x >= 0 && y >= 0 && x + w <= 128 && y + h <= 64, `fill_rect ${x},${y},${w},${h}`); },
+    draw_rect: (x, y, w, h) => { assert.ok(x >= 0 && y >= 0 && x + w <= 128 && y + h <= 64, `draw_rect ${x},${y},${w},${h}`); },
+    text_width: t => t.length * 6,
+};
+ctx.globalThis = ctx;
+vm.createContext(ctx);
+vm.runInContext(src, ctx, { filename: "ui.js" });
+
+const g = ctx;
+const tick = n => { for (let i = 0; i < n; i++) g.tick(); };
+const cc = (c, v) => g.onMidiMessageInternal([0xB0, c, v]);
+const note = (n, v) => g.onMidiMessageInternal([0x90, n, v]);
+const last = k => [...sets].reverse().find(s => s[0] === k)?.[1];
+
+g.init();
+tick(70);
+assert.ok(screen.some(t => t.includes("pick a song")), "idle HUD asks for a song: " + screen.join(" / "));
+
+// jog: browse, click loads the highlighted song
+cc(14, 1); cc(14, 1); tick(1);
+assert.ok(screen.some(t => t.startsWith("Songs 3/3")), "browser shows cursor 3/3: " + screen.join(" / "));
+cc(3, 127); tick(1);
+assert.equal(last("load"), "2", "jog click loads song 2");
+
+// once a song is loaded, jog click toggles playback
+status = "2|1|12.000|200.000|0|0|1|3|0|B - Two";
+tick(6);
+cc(3, 127);
+assert.equal(last("transport"), "toggle");
+cc(85, 127); assert.equal(last("transport"), "toggle", "Play toggles");
+cc(49, 127); cc(85, 127); cc(49, 0);
+assert.equal(last("transport"), "stop", "Shift+Play stops");
+
+// encoders: Polish +3 detents, Key needs 3 detents per semitone, Preset 4 per step
+cc(73, 1); cc(73, 1); cc(73, 1); tick(1);
+assert.equal(last("polish"), "53");
+cc(71, 1); cc(71, 1); tick(1);
+assert.equal(last("key"), undefined, "2 detents: no key change yet");
+cc(71, 1); tick(1);
+assert.equal(last("key"), "1");
+for (let i = 0; i < 4; i++) cc(72, 127);           // counter-clockwise from Clean Studio: stays at 0
+tick(1);
+assert.equal(last("preset"), "0");
+for (let i = 0; i < 8; i++) cc(72, 1);
+tick(1);
+assert.equal(last("preset"), "2", "two preset steps");
+for (let i = 0; i < 200; i++) cc(78, 1);
+tick(1);
+assert.equal(last("mix"), "100", "mix clamps at 100");
+
+// touch shows the overlay; Shift + touch resets
+note(6, 127); tick(1);
+assert.ok(screen.includes("Reverb"), "touching knob 7 shows Reverb: " + screen.join(" / "));
+note(6, 0); tick(100);
+assert.ok(!screen.includes("Reverb"), "overlay goes after release");
+cc(49, 127); note(0, 127); cc(49, 0); note(0, 0);
+assert.equal(last("reset"), "key");
+
+// the HUD marquee and time survive a long title
+status = "3|1|61.500|245.000|0|0|1|3|0|x";
+const plainGet = g.host_module_get_param;
+g.host_module_get_param = k => k === "song_name" ? "A Very Long Artist Name - An Even Longer Song Title" : plainGet(k);
+tick(300);
+assert.ok(screen.some(t => t === "-3:03"), "time remaining: " + screen.join(" / "));
+console.log("ui.js: ok (" + sets.length + " writes)");

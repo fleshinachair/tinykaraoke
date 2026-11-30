@@ -1,0 +1,4 @@
+Vendored from TinyVoice (GPL-3.0-only, (c) Mathew Taylor), unmodified.
+commit: 5c60f47 2026-11-26
+files:  cher.c cher.h psola.c psola.h verb.c verb.h vt_floor.h
+Re-run scripts/sync_tinyvoice.sh to update. Do not edit these files here.

@@ -1,0 +1,7 @@
+build/
+.venv/
+__pycache__/
+# downloaded / converted songs for testing: never committed (licences, size)
+testdata/
+*.exe
+*.pdb
