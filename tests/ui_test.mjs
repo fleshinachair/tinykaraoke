@@ -110,6 +110,15 @@ lyrics = "8|0|";
 tick(4);
 assert.ok(screen.some(t => t.includes("Playing")), "no ink: the HUD");
 
+// Shift+Back: speaker mode, with a toast; plain Back still only closes things
+cc(49, 127); cc(51, 127); cc(49, 0); tick(1);
+assert.equal(last("speaker"), "1", "Shift+Back turns speaker mode on");
+assert.ok(screen.some(t => t.includes("Speaker mode on")), "toast: " + screen.join(" / "));
+tick(95);
+assert.ok(!screen.some(t => t.includes("Speaker mode")), "toast goes");
+cc(49, 127); cc(51, 127); cc(49, 0); tick(1);
+assert.equal(last("speaker"), "0", "and off");
+
 // the HUD marquee and time survive a long title
 status = "3|1|61.500|245.000|0|0|1|3|0|x";
 const plainGet = g.host_module_get_param;

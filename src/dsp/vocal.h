@@ -43,6 +43,7 @@ typedef struct {
     float follow_st;       /* >0: the Formant options also shift pitch this far, same direction (Monster / Chipmunk) */
     float tight;           /* 0..1 PSOLA hard-tune character */
     float echo_ms_l, echo_ms_r, echo_fb;
+    int   speaker;         /* speaker mode (speaker.h): higher low cut, less make-up, shorter tails */
 } vocal_params;
 
 #define VOC_ECHO_N 65536   /* power of two: ~1.48 s at 44.1 kHz */

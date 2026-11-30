@@ -62,11 +62,14 @@ void vocal_set(vocal_t *v, const vocal_params *np)
     if (p.echo_ms_r > 1400.0f) p.echo_ms_r = 1400.0f;
     p.echo_fb = kar_clampf(p.echo_fb, 0.0f, 0.7f);
     p.tight = kar_clampf(p.tight, 0.0f, 1.0f);
+    p.speaker = p.speaker ? 1 : 0;
+    if (p.speaker && p.echo_fb > 0.2f) p.echo_fb = 0.2f;      /* repeats feed the room too */
 
     const float sr = v->sr;
-    if (p.polish != v->p.polish) {
+    if (p.polish != v->p.polish || p.speaker != v->p.speaker) {
         float a = p.polish;
         float hpf = 75.0f + 45.0f * a;                         /* rumble and handling noise */
+        if (p.speaker && hpf < 150.0f) hpf = 150.0f;           /* a handheld mic's boom feeds back first */
         kar_bq_highpass(&v->hpf1, hpf, 0.5412f, sr);           /* 4th-order Butterworth pair */
         kar_bq_highpass(&v->hpf2, hpf, 1.3066f, sr);
         kar_bq_peak(&v->pres, 3500.0f, 0.9f, 4.5f * a, sr);    /* presence */
@@ -75,7 +78,8 @@ void vocal_set(vocal_t *v, const vocal_params *np)
         kar_bq_lowpass(&v->ds_lp2, 5500.0f, 1.3066f, sr);
         v->comp_thr_db = -14.0f - 14.0f * a;                   /* -14 .. -28 dBFS */
         v->comp_ratio = 1.0f + 4.0f * a;                       /* 1:1 .. 5:1 */
-        v->comp_makeup = kar_db_to_lin(-v->comp_thr_db * (1.0f - 1.0f / v->comp_ratio) * 0.45f);
+        /* make-up lifts quiet sound, room included: half as much in speaker mode */
+        v->comp_makeup = kar_db_to_lin(-v->comp_thr_db * (1.0f - 1.0f / v->comp_ratio) * (p.speaker ? 0.225f : 0.45f));
     }
     v->in_gain = kar_db_to_lin(p.mic_gain_db);
 
@@ -85,7 +89,7 @@ void vocal_set(vocal_t *v, const vocal_params *np)
     cher_set_params(&v->cher, p.root, p.scale, retune, GATE_DB, -1, 0.0f);
     psola_set_tight(&v->lead, p.tight);
     psola_set_tight(&v->harm, p.tight);
-    verb_set(&v->verb, p.reverb);
+    verb_set(&v->verb, p.speaker ? p.reverb * 0.7f : p.reverb);
     v->p = p;
 }
 

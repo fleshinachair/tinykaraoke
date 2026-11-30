@@ -86,6 +86,7 @@ int main(int argc, char **argv)
         api->set_param(inst, "harmony", "+5th");
         api->set_param(inst, "echo", "60");
         api->set_param(inst, "reverb", "60");
+        api->set_param(inst, "speaker", "1");              /* the most expensive settings: speaker mode too */
         double sum = 0, worst = 0, first_sound = -1, cpu_worst = 0, cpu_sum = 0;
         int worst_block = -1, cpu_worst_block = -1;
         long blocks = 0;

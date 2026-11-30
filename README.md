@@ -29,7 +29,7 @@ If a Schwung slot is also using the mic (for example Line In with effects), you 
 |---|---|
 | Jog wheel | Turn: browse songs. Click: load the song (it plays) / play-pause |
 | Play | Play / pause. **Shift + Play**: stop and rewind |
-| Back | Close the song list |
+| Back | Close the song list. **Shift + Back**: speaker mode on / off |
 | Menu | Lyrics / song info. **Shift + Menu**: rescan the song folders |
 | Knob 1 **Track Key** | −6 … +6 semitones *(the key shifter arrives in a later version)* |
 | Knob 2 **Vocal Preset** | Clean Studio, Classic Pub K, Arena Ballad, Pop Polish, 90s Hard Tune, Octave Duet, Vocoder, Monster/Chipmunk |
@@ -44,7 +44,16 @@ If a Schwung slot is also using the mic (for example Line In with effects), you 
 
 Pitch Tune and the +3rd / +5th harmonies are chromatic until you set a key and scale in the browser remote.
 
-**Feedback warning:** the built-in mic next to the Move's speakers will howl. Use headphones or external speakers.
+## Speaker mode
+
+For singing through loudspeakers instead of headphones. Turn it on with **Shift + Back** or the **Speaker mode** button in the browser remote. Like a karaoke machine's feedback guard, it:
+
+- turns the mic down 18 dB between phrases, so the room can't build up a ring;
+- listens for feedback (one steady tone with no harmonics, unlike a voice) and puts a narrow notch on it, deeper if it keeps ringing; up to 8 notches, each released after 2 quiet minutes;
+- shifts the voice up 3 Hz, so a room resonance can't build in place;
+- raises the low cut to 150 Hz, halves the compressor's make-up gain, and trims reverb and echo repeats.
+
+Placement still matters most: speakers in front of you and facing away, mic held close. Nothing can stop the Move's built-in mic howling next to its own speakers; use a wired mic.
 
 ## Building
 

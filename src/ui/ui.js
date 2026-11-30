@@ -7,7 +7,7 @@
  *   Jog turn ......... browse songs          Jog click ...... load the song (plays) / play-pause
  *   Play ............. play / pause          Shift + Play ... stop (back to the start)
  *   Back ............. close the song list   Menu ........... lyrics / song info
- *   Shift + Menu ..... rescan the song folders
+ *   Shift + Menu ..... rescan the song folders  Shift + Back ... speaker mode on / off
  *   Encoders 1-8 ..... Key, Preset, Polish, Tune, Harmony, Echo, Reverb, Mix
  *   touch an encoder . show its value        Shift + touch .. reset it
  *   Shift+Vol+Jog .... exit (the host's own escape)
@@ -63,6 +63,9 @@ let lyrInk = false;
 let lyrRows = [];
 let showLyrics = true;
 
+let speakerOn = false;
+let toast = "", toastUntil = 0;
+
 /* mic clash: bit i = Schwung slot i */
 const SLOTS = 4;
 const MUTE_NOTE = "/data/UserData/schwung/modules/overtake/tinykaraoke/muted-slots.txt";
@@ -105,6 +108,7 @@ function pollState() {
     try {
         const o = JSON.parse(s);
         for (const e of ENC) if (o[e.key] !== undefined) vals[e.key] = e.kind === "enum" ? o[e.key] : parseInt(o[e.key], 10);
+        if (o.speaker !== undefined) speakerOn = o.speaker === "1";
         if (o.muteReq !== undefined) {
             const n = parseInt(o.muteReq, 10);
             if (muteReqSeen !== null && n !== muteReqSeen) toggleMute();
@@ -266,6 +270,12 @@ globalThis.onMidiMessageInternal = function (data) {
         if (d2 < 64) return;                               /* buttons: act on press only */
         if (d1 === MoveMainButton) jogClick();
         else if (d1 === MovePlay) host_module_set_param("transport", shift ? "stop" : "toggle");
+        else if (d1 === MoveBack && shift) {
+            speakerOn = !speakerOn;
+            setp("speaker", speakerOn ? "1" : "0");
+            lastEdit = tickN;
+            showToast(speakerOn ? "Speaker mode on" : "Speaker mode off");
+        }
         else if (d1 === MoveBack) { if (prompt) dismissPrompt(); browsing = false; overlay = -1; dirty = true; }
         else if (d1 === MoveMenu) {
             if (shift) host_module_set_param("rescan", "1");
@@ -331,6 +341,7 @@ function drawHud() {
     else if (st.ended) line = "Finished";
     else line = st.playing ? "> Playing" : "|| Paused";
     print(0, 28, line, 1);
+    if (speakerOn) print(W - text_width("SPK"), 28, "SPK", 1);
     if (clash) print(0, 36, "! " + trackNames(clash) + " uses mic", 1);
     else if (ours) print(0, 36, trackNames(ours) + " muted", 1);
 
@@ -382,6 +393,16 @@ function drawOverlay() {
     if (e.kind === "int") fill_rect(10 + Math.round((W - 20) / 2), 44, 1, 9, 1);   /* centre mark */
 }
 
+function showToast(t) { toast = t; toastUntil = tickN + 90; dirty = true; }
+
+function drawToast() {
+    const w = text_width(toast) + 12;
+    const x = Math.max(0, (W - w) >> 1);
+    fill_rect(x, 24, w, 16, 0);
+    draw_rect(x, 24, w, 16, 1);
+    print(x + 6, 28, toast, 1);
+}
+
 function drawPrompt() {
     fill_rect(0, 11, W, 52, 0);
     draw_rect(0, 11, W, 52, 1);
@@ -398,6 +419,7 @@ function draw() {
     else if (showLyrics && lyrInk && st.song >= 0) drawLyrics();
     else drawHud();
     if (overlay >= 0) drawOverlay();
+    if (toast) drawToast();
     if (prompt) drawPrompt();
 }
 
@@ -424,6 +446,7 @@ globalThis.tick = function () {
     if (tickN % 60 === 3) pollState();
     if (tickN % 3 === 2 && (st.song >= 0 || lyrInk)) pollLyrics();
     if (overlay >= 0 && touched.size === 0 && tickN > overlayUntil) { overlay = -1; dirty = true; }
+    if (toast && tickN > toastUntil) { toast = ""; dirty = true; }
     if (songName && tickN % 8 === 0) dirty = true;           /* marquee */
     if (dirty) { draw(); dirty = false; }
 };

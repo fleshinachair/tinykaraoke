@@ -70,6 +70,7 @@
   .switches { display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:8px; margin-top:18px; align-items:end; }
   .switches label { display:block; font-size:11px; letter-spacing:.1em; text-transform:uppercase; color:var(--dim); margin-bottom:4px; }
   .switches select, .switches button { width:100%; height:38px; padding:6px 8px; }
+  #speaker.on { background:var(--cyan); border-color:var(--cyan); color:#04161c; font-weight:700; }
   #mute.on { background:var(--pink); border-color:var(--pink); color:#1c0410; font-weight:700; }
   .hint { color:var(--dim); font-size:12px; margin:12px 0 0; }
   details { color:var(--dim); font-size:12px; margin-top:12px; }
@@ -163,11 +164,13 @@
         <select id="vkey"><option>C</option><option>C#</option><option>D</option><option>D#</option><option>E</option><option>F</option><option>F#</option><option>G</option><option>G#</option><option>A</option><option>A#</option><option>B</option></select></div>
       <div><label for="vscale">Scale</label>
         <select id="vscale"><option>Chromatic</option><option>Major</option><option>Minor</option><option>Pentatonic</option><option>Dorian</option></select></div>
+      <div><button id="speaker" type="button" aria-pressed="false" title="For a mic and loudspeakers: stops howling (feedback). Leave off with headphones.">Speaker mode</button></div>
       <div><button id="rescan" type="button">Rescan songs</button></div>
     </div>
     <details>
       <summary>Help and mic test</summary>
       <p>Drag a knob up or down (hold Shift for fine steps), scroll on it, or use the arrow keys. Double-click resets it. Pitch tune and the 3rd / 5th harmonies follow the tuning key and scale.</p>
+      <p>Speaker mode is for a mic and loudspeakers. It cuts the mic between phrases, notches out any tone that starts to howl, shifts the voice up by 3 Hz so the room can't ring, and trims the low end, reverb and echo repeats. Keep the speakers in front of you, facing away. Leave it off with headphones.</p>
       <p>The mic test saves your voice, before and after processing, to debug-capture.wav in TinyKaraoke's folder on the Move. Each test replaces the last.</p>
       <button id="mictest" type="button">Record a 6-second mic test</button>
     </details>
@@ -197,7 +200,7 @@ var SELECTS = ["harmony", "vkey", "vscale"];
 var PRESETS = ["Clean Studio", "Classic Pub K", "Arena Ballad", "Pop Polish", "90s Hard Tune", "Octave Duet", "Vocoder", "Monster/Chipmunk"];
 var $ = function (id) { return document.getElementById(id); };
 
-var song = -1, playing = false, pos = 0, posAt = 0, dur = 0, muted = false;
+var song = -1, playing = false, pos = 0, posAt = 0, dur = 0, muted = false, speakerOn = false;
 var armed = -1;                      /* the song whose Delete is waiting for confirmation */
 var songs = [], listText = null, held = {}, pending = {}, timer = null, knobValue = {};
 
@@ -435,6 +438,13 @@ function onParams(params) {
     $("mute").textContent = muted ? "Mic muted" : "Mute mic";
     $("mute").setAttribute("aria-pressed", String(muted));
   }
+  if (s.speaker !== undefined) {
+    speakerOn = s.speaker === "1";
+    var nn = Number(s.notches || 0);
+    $("speaker").className = speakerOn ? "on" : "";
+    $("speaker").textContent = speakerOn ? "Speaker mode" + (nn ? " · " + nn + " howl" + (nn === 1 ? "" : "s") + " tamed" : " on") : "Speaker mode";
+    $("speaker").setAttribute("aria-pressed", String(speakerOn));
+  }
   if (s.clash !== undefined) { clash = Number(s.clash); clashMuted = Number(s.clashMuted); drawClash(); }
   if (s.msg !== undefined) $("msg").textContent = s.msg === s.name ? "" : s.msg;
 
@@ -490,6 +500,7 @@ $("restart").addEventListener("click", function () { send("transport", "restart"
 $("stop").addEventListener("click", function () { send("transport", "stop"); });
 $("rescan").addEventListener("click", function () { send("rescan", "1"); });
 $("mute").addEventListener("click", function () { send("mic_mute", muted ? "0" : "1"); });
+$("speaker").addEventListener("click", function () { send("speaker", speakerOn ? "0" : "1"); });
 $("seek").addEventListener("input", function () {
   var p = Number($("seek").value);
   hold("seek"); $("pos").textContent = clock(p); drawProgress(p);

@@ -21,6 +21,7 @@
 #include "limiter.h"
 #include "resample.h"
 #include "vocal.h"
+#include "speaker.h"
 #include "dsp.h"
 
 /* ---------------------------------------------------------------- alloc hook */
@@ -89,6 +90,16 @@ static double band_db(const float *x, int n, double f)
 }
 
 static double rms(const float *x, int n) { double s = 0; for (int i = 0; i < n; i++) s += x[i] * x[i]; return sqrt(s / (n > 0 ? n : 1)); }
+
+/* band_db with a Hann window: tones a few Hz apart don't leak into each other */
+static double hann_db(const float *x, int n, double f)
+{
+    float *w = malloc(sizeof(float) * (size_t)n);
+    for (int i = 0; i < n; i++) w[i] = x[i] * (float)(0.5 - 0.5 * cos(2 * M_PI * i / n));
+    double d = band_db(w, n, f) + 6.02;          /* Hann coherent gain 1/2 */
+    free(w);
+    return d;
+}
 
 /* ================================================================ resampler */
 static void test_resampler(void)
@@ -272,6 +283,107 @@ static void test_vocal(void)
 }
 
 /* ================================================================ library */
+static void spk_run(spk_t *s, float *l, float *r, int n)
+{
+    for (int i = 0; i < n; i += 128) spk_process(s, l + i, r + i, n - i < 128 ? n - i : 128);
+}
+
+static void test_speaker(void)
+{
+    printf("speaker mode\n");
+    static spk_t s;
+    const int n = 2 * 44100;
+    float *l = malloc(sizeof(float) * n), *r = malloc(sizeof(float) * n);
+
+    /* the shift: two tones (so nothing looks like feedback) come out 3 Hz higher, no image below */
+    spk_init(&s, SR);
+    spk_set(&s, 1);
+    for (int i = 0; i < n; i++) l[i] = r[i] = 0.2f * sinf(2 * KAR_PI * 1000.0f * i / SR) + 0.2f * sinf(2 * KAR_PI * 1530.0f * i / SR);
+    spk_run(&s, l, r, n);
+    {
+        const float *t = l + n / 2;
+        double up = hann_db(t, n / 2, 1003), dn = hann_db(t, n / 2, 997), orig = hann_db(t, n / 2, 1000);
+        double up2 = hann_db(r + n / 2, n / 2, 1533), dn2 = hann_db(r + n / 2, n / 2, 1527);
+        CHECK(fabs(up - (-14.0)) < 1.0 && up - dn > 30.0 && up - orig > 20.0 && up2 - dn2 > 30.0,
+              "shift +3 Hz: 1003 %.1f, 997 %.1f, 1000 %.1f dB; 1533 %.1f, 1527 %.1f", up, dn, orig, up2, dn2);
+        CHECK(spk_notches(&s) == 0, "two tones: no notch (%d)", spk_notches(&s));
+    }
+
+    /* a voice (many harmonics, vibrato) sung loud never gets notched */
+    spk_init(&s, SR);
+    spk_set(&s, 1);
+    {
+        double ph = 0;
+        for (int i = 0; i < n; i++) {
+            double f0 = 330.0 * (1.0 + 0.01 * sin(2 * M_PI * 5.5 * i / SR));
+            ph += 2 * M_PI * f0 / SR;
+            float v = 0;
+            for (int h = 1; h <= 12; h++) v += (float)(sin(h * ph) / h);
+            l[i] = r[i] = 0.3f * v;
+        }
+    }
+    spk_run(&s, l, r, n);
+    CHECK(spk_notches(&s) == 0 && s.catches == 0, "voice: no notch (%d)", spk_notches(&s));
+
+    /* a steady pure tone is feedback: notched within ~0.2 s, deeper while it stays */
+    spk_init(&s, SR);
+    spk_set(&s, 1);
+    for (int i = 0; i < n; i++) l[i] = r[i] = 0.1f * sinf(2 * KAR_PI * 2000.0f * i / SR);
+    spk_run(&s, l, r, 44100 / 5);
+    CHECK(spk_notches(&s) == 1 && fabsf(s.notch[0].freq - 2000.0f) < 8.0f, "tone: notch at %.1f Hz after 0.2 s (%d)",
+          s.notch[0].freq, spk_notches(&s));
+    spk_run(&s, l + 44100 / 5, r + 44100 / 5, n - 44100 / 5);
+    CHECK(s.notch[0].depth_db <= -18.0f && hann_db(l + n - 16384, 16384, 2003) < -20.0 - 15.0,
+          "tone held: notch %.0f dB, out %.1f dB", s.notch[0].depth_db, hann_db(l + n - 16384, 16384, 2003));
+    spk_set(&s, 0);
+    spk_set(&s, 1);
+    CHECK(spk_notches(&s) == 0, "back on: notches cleared");
+
+    /* the gate: room noise drops 18 dB, singing passes */
+    spk_init(&s, SR);
+    spk_set(&s, 1);
+    for (int i = 0; i < n; i++) l[i] = (i < n / 2 ? 0.0003f : 0.05f) * sinf(2 * KAR_PI * 300.0f * i / SR);
+    for (int i = 0; i < n; i += 128) spk_gate(&s, l + i, n - i < 128 ? n - i : 128, 1.0f);
+    {
+        double q = 20 * log10(rms(l + n / 4, n / 4) / (0.0003 / sqrt(2)));
+        double v = 20 * log10(rms(l + 3 * n / 4, n / 4) / (0.05 / sqrt(2)));
+        CHECK(q < -16.0 && fabs(v) < 0.5, "gate: noise %.1f dB, voice %.1f dB", q, v);
+    }
+
+    /* a room that howls: a 10 ms trip back to the mic, loop gain 1.4 at a 1.7 kHz resonance */
+    for (int on = 0; on < 2; on++) {
+        spk_init(&s, SR);
+        spk_set(&s, on);
+        kar_biquad room;
+        memset(&room, 0, sizeof(room));
+        kar_bq_peak(&room, 1700.0f, 8.0f, 12.0f, SR);
+        enum { D = 441, LEN = 2757 * 128 };          /* ~8 s, whole blocks */
+        float *out = calloc(LEN, sizeof(float));
+        float mic[128], bl[128], br[128];
+        uint32_t rng = 1;
+        for (int t = 0; t < LEN; t += 128) {
+            for (int j = 0; j < 128; j++) {
+                rng = rng * 1664525u + 1013904223u;
+                const float noise = ((float)(rng >> 9) / 8388608.0f - 1.0f) * (t < 44100 ? 0.01f : 0.001f);
+                mic[j] = noise + 0.35f * kar_bq_run(&room, t + j >= D ? out[t + j - D] : 0.0f);
+            }
+            if (on) spk_gate(&s, mic, 128, 1.0f);
+            memcpy(bl, mic, sizeof(bl));
+            memcpy(br, mic, sizeof(br));
+            if (on) spk_process(&s, bl, br, 128);
+            for (int j = 0; j < 128; j++) out[t + j] = tanhf(bl[j]);    /* the speaker clips */
+        }
+        const double end = 20 * log10(rms(out + LEN - 44100, 44100) + 1e-9);
+        if (!on) CHECK(end > -10.0, "speaker mode off: the room howls (%.1f dBFS)", end);
+        else CHECK(end < -40.0 && s.catches > 0, "speaker mode on: quiet (%.1f dBFS, %u catches, %d notches)",
+                   end, s.catches, spk_notches(&s));
+        printf("  room loop, speaker %s: last second %.1f dBFS, %d notches\n", on ? "on " : "off", end, spk_notches(&s));
+        free(out);
+    }
+    free(l);
+    free(r);
+}
+
 static void test_library(void)
 {
     printf("library\n");
@@ -333,6 +445,8 @@ static void copy_file(const char *from, const char *to)
     if (a) fclose(a);
     if (b) fclose(b);
 }
+
+static char state_probe[4096];
 
 static void test_engine(void)
 {
@@ -499,11 +613,20 @@ static void test_engine(void)
         CHECK(rt_get(r, "state", b, sizeof(b)) > 0 && strstr(b, "\"song\":\"0\",\"songs\":\"1\""), "after delete: %s", b);
         kar_destroy(r);
     }
+    {   /* speaker mode: toggles, runs on the audio thread, shows in state */
+        char b[64];
+        CHECK(rt_set(k, "speaker", "toggle") == 0 && rt_get(k, "speaker", b, sizeof(b)) > 0 && b[0] == '1', "speaker on (%s)", b);
+        int16_t mic[256], o[256];
+        for (int i = 0; i < 256; i++) mic[i] = (int16_t)(3000 * sin(i * 0.3));
+        for (int i = 0; i < 40; i++) rt_render(k, mic, o, 128);
+        CHECK(k != NULL && rt_get(k, "state", state_probe, sizeof(state_probe)) > 0 && strstr(state_probe, "\"speaker\":\"1\",\"notches\":\"0\""),
+              "state has speaker mode");
+    }
     char state[1024];
     CHECK(rt_get(k, "state", state, sizeof(state)) > 0, "state");
     kar_t *k2 = kar_create("tests/fixtures", NULL, 0);
     CHECK(rt_set(k2, "state", state) == 0, "restore state");
-    const char *keys[] = { "key", "preset", "polish", "tune", "harmony", "echo", "reverb", "mix", "vkey", "vscale" };
+    const char *keys[] = { "key", "preset", "polish", "tune", "harmony", "echo", "reverb", "mix", "vkey", "vscale", "speaker" };
     for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
         char a1[64], a2[64];
         rt_get(k, keys[i], a1, sizeof(a1));
@@ -713,9 +836,11 @@ static void test_real_songs(void)
 
 int main(void)
 {
+    setvbuf(stdout, NULL, _IONBF, 0);     /* a crash still shows how far it got */
     test_resampler();
     test_limiter();
     test_vocal();
+    test_speaker();
     test_library();
     test_engine();
     test_threaded();
