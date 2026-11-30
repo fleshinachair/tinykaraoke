@@ -51,7 +51,7 @@ While a song plays, the four rows of pads are, from the bottom:
 | Row | Shows |
 |---|---|
 | 1 (bottom) | The 8 vocal presets, in knob 2's order. Tap one to switch; the chosen one is bright |
-| 2 | A tuner. The two middle pads go green when you hold a note in tune (within 10 cents of the nearest note of the voice key, or the nearest semitone on Chromatic). Flat lights a pad to the left (amber to red), sharp to the right (blue to violet). It can't tell you whether it's the *right* note: MP3+G has no melody in it |
+| 2 | A tuner: a needle that glides left when you're flat and right when you're sharp (half a semitone at the edges). Green when you hold a note within 10 cents of the nearest note of the voice key (or the nearest semitone on Chromatic): both middle pads light. Yellow within 25 cents, red further. It can't tell you whether it's the *right* note: MP3+G has no melody in it |
 | 3 | The lyrics count-in. Before the first line, and after any gap of 5 s or more, all 8 light cyan and go out one every half second (the last second in white): sing when the last one goes out. Dark while you sing |
 | 4 (top) | Mic level, green to red. The top pad stays red for a second if the mic clipped. In speaker mode the meter dims while the gate is shut, and the row flashes violet when a howl is caught |
 

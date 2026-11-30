@@ -70,6 +70,8 @@ struct kar {
     uint32_t spk_seen;               /* catches already announced (rev) */
     float mic_lvl;                   /* pads: mic peak after the input gain, falling 300 ms */
     int   mic_clip;                  /* pads: samples left to show a clip */
+    float cents_avg;                 /* pads: sung cents from the nearest in-key note, averaged ~80 ms */
+    int   cents_on;                  /* ... while voiced */
     limiter_t lim;
     float mic[KAR_MAX_BLOCK], vl[KAR_MAX_BLOCK], vr[KAR_MAX_BLOCK], ol[KAR_MAX_BLOCK], orr[KAR_MAX_BLOCK];
     kar_song *cur;
@@ -297,6 +299,12 @@ void kar_render(kar_t *k, const int16_t *mic_in, int16_t *out, int frames)
         }
         if (k->spk.on) spk_gate(&k->spk, k->mic, n, k->vocal.in_gain);
         vocal_process(&k->vocal, k->mic, k->vl, k->vr, n);
+        if (k->vocal.meter_voiced) {      /* the tuner pads: steady, not one block's reading */
+            const float c = k->vocal.meter_cents;
+            if (!k->cents_on || fabsf(c - k->cents_avg) > 50.0f) k->cents_avg = c;   /* a new note, or across the half-step */
+            else k->cents_avg += (1.0f - expf(-(float)n / (0.08f * k->sr))) * (c - k->cents_avg);
+            k->cents_on = 1;
+        } else k->cents_on = 0;
         if (k->spk.on) spk_process(&k->spk, k->vl, k->vr, n);
 
         kar_song *s = k->cur;
@@ -567,7 +575,7 @@ static int get_param_rt(kar_t *k, const char *key, char *buf, int len)
          * voiced | cents from the nearest in-key note | count-in pads | line sung (0..1000, -1 none) */
         const vocal_t *v = &k->vocal;
         n = snprintf(buf, (size_t)len, "%.1f|%d|%d|%u|%d|%.0f|%d|%d", kar_lin_to_db(k->mic_lvl), k->mic_clip > 0,
-                     k->spk.on ? k->spk.gate_g > 0.5f : -1, k->spk.catches, v->meter_voiced, v->meter_cents,
+                     k->spk.on ? k->spk.gate_g > 0.5f : -1, k->spk.catches, v->meter_voiced, k->cents_avg,
                      atomic_load_explicit(&k->pad_cue, memory_order_relaxed),
                      atomic_load_explicit(&k->pad_prog, memory_order_relaxed));
     } else if (!strcmp(key, "key")) n = snprintf(buf, (size_t)len, "%d", k->key_shift);

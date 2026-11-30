@@ -12,9 +12,9 @@
  *   touch an encoder . show its value        Shift + touch .. reset it
  *   Shift+Vol+Jog .... exit (the host's own escape)
  *
- * Pads, bottom row to top: the 8 vocal presets (tap one), a tuner (the two
- * middle pads green = in tune with the nearest note of the voice key; flat
- * lights to the left, sharp to the right), the lyrics count-in (before the
+ * Pads, bottom row to top: the 8 vocal presets (tap one), a tuner (a needle:
+ * left = flat, right = sharp; green = within 10 cents of the nearest note of
+ * the voice key, yellow 25, red further), the lyrics count-in (before the
  * first line and after any gap of 5 s or more; dark while singing), and the mic
  * level (red at the top = the mic clipped; dim = speaker mode's gate is shut;
  * a violet flash = a howl was caught). With the song list open (turn the jog,
@@ -78,9 +78,10 @@ let toast = "", toastUntil = 0;
 /* pads: 68 is bottom left, rows of 8 going up. Colours are Move palette indices:
  * bright hues 1..26, each with a dark (63 + 2n) and a very dark (64 + 2n) shade. */
 const PAD0 = 68;
-const vdark = n => 64 + 2 * n;
-const WHITE = 120, DARK_GREY = 119, RED = 1, ORANGE_RED = 2, ORANGE = 3, YELLOW = 7, GREEN = 11,
-      TEAL = 14, CYAN = 15, AZURE = 16, ROYAL = 17, VIOLET = 19, E_VIOLET = 20, PINK = 23;
+const vdark = n => 64 + 2 * n;   /* (dark is 63 + 2n) */
+const dark = n => 63 + 2 * n;
+const WHITE = 120, DARK_GREY = 119, RED = 1, ORANGE = 3, YELLOW = 7, GREEN = 11,
+      TEAL = 14, CYAN = 15, AZURE = 16, VIOLET = 19, E_VIOLET = 20, PINK = 23;
 const PRESET_HUE = [0, ORANGE, VIOLET, PINK, GREEN, AZURE, TEAL, RED];   /* 0: white */
 const METER_DB = [-48, -42, -36, -30, -24, -18, -12, -6];
 const padWant = new Array(32).fill(0), padSent = new Array(32).fill(-1);
@@ -167,10 +168,9 @@ function pollPads() {
     pad.voiced = f[4] === "1" && pad.db > -50; pad.cents = +f[5]; pad.cue = +f[6]; pad.prog = +f[7];
     /* the tuner holds steady: on after 2 voiced readings, off after 5 without; the needle smoothed */
     if (pad.voiced) {
-        if (tuneOn) {
-            tuneRun = 0;
-            tuneCents = Math.abs(pad.cents - tuneCents) > 50 ? pad.cents : tuneCents + 0.4 * (pad.cents - tuneCents);
-        } else if (++tuneRun >= 2) { tuneOn = true; tuneRun = 0; tuneCents = pad.cents; }
+        tuneCents = pad.cents;                        /* already averaged by the DSP */
+        if (tuneOn) tuneRun = 0;
+        else if (++tuneRun >= 2) { tuneOn = true; tuneRun = 0; }
     } else if (tuneOn) {
         if (++tuneRun >= 5) { tuneOn = false; tuneRun = 0; }
     } else tuneRun = 0;
@@ -185,13 +185,21 @@ function padsPlaying() {
         const h = PRESET_HUE[i];
         setPad(0, i, i === cur ? (h ? h : WHITE) : (h ? vdark(h) : DARK_GREY));
     }
-    /* row 1: the tuner; the middle two stay faintly lit as the mark */
+    /* row 1: the tuner. A needle across the row (-50 cents at the left edge, +50 at the
+     * right), drawn on the two pads it falls between, the nearer brighter, so it glides.
+     * Its colour is how close: green within 10 cents (both middle pads), yellow 25, red.
+     * The middle two stay faintly lit as the mark. */
     for (let i = 0; i < 8; i++) setPad(1, i, i === 3 || i === 4 ? vdark(GREEN) : 0);
     if (tuneOn) {
-        const c = tuneCents;
-        if (Math.abs(c) < 10) { setPad(1, 3, GREEN); setPad(1, 4, GREEN); }
-        else if (c < 0) setPad(1, c <= -35 ? 0 : c <= -22 ? 1 : 2, c <= -35 ? RED : c <= -22 ? ORANGE_RED : ORANGE);
-        else setPad(1, c >= 35 ? 7 : c >= 22 ? 6 : 5, c >= 35 ? VIOLET : c >= 22 ? ROYAL : AZURE);
+        const c = Math.max(-50, Math.min(50, tuneCents)), a = Math.abs(c);
+        const hue = a < 10 ? GREEN : a < 25 ? YELLOW : RED;
+        if (a < 10) { setPad(1, 3, GREEN); setPad(1, 4, GREEN); }
+        else {
+            const p = 3.5 + c / 50 * 3.5, lo = Math.floor(p), f = p - lo;
+            if (f < 0.25 || lo === 7) setPad(1, lo, hue);
+            else if (f > 0.75) setPad(1, lo + 1, hue);
+            else { setPad(1, lo, f < 0.5 ? hue : dark(hue)); setPad(1, lo + 1, f < 0.5 ? dark(hue) : hue); }
+        }
     }
     /* row 2: the count-in to the next line; dark while singing (a per-line sweep
      * is every 1.5-2 s: too busy beside the screen's underline) */

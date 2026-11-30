@@ -187,12 +187,18 @@ assert.equal(slots[3]["slot:muted"], "0", "next start restores a slot left muted
     tick(20);
     assert.deepEqual(row(1), [0, 0, 0, 11, 11, 0, 0, 0], "in tune: middle two green: " + row(1));
     assert.deepEqual(row(3), [11, 11, 11, 11, 11, 0, 0, 0], "-20 dB: five green: " + row(3));
-    padsReading = "-20.0|0|-1|0|1|-45|0|-1";               // very flat: the far left, red
-    tick(40);
-    assert.deepEqual(row(1), [1, 0, 0, 86, 86, 0, 0, 0], "flat: " + row(1));
-    padsReading = "-20.0|0|-1|0|1|28|0|-1";                // a bit sharp
-    tick(40);
-    assert.deepEqual(row(1), [0, 0, 0, 86, 86, 0, 17, 0], "sharp: " + row(1));
+    padsReading = "-20.0|0|-1|0|1|-45|0|-1";               // very flat: at the left, red, between pads 0 and 1
+    tick(10);
+    assert.deepEqual(row(1), [1, 65, 0, 86, 86, 0, 0, 0], "flat: " + row(1));
+    padsReading = "-20.0|0|-1|0|1|-50|0|-1";               // as flat as it shows: the edge pad alone
+    tick(10);
+    assert.deepEqual(row(1), [1, 0, 0, 86, 86, 0, 0, 0], "flattest: " + row(1));
+    padsReading = "-20.0|0|-1|0|1|16|0|-1";                // a bit sharp: yellow, right of the middle
+    tick(10);
+    assert.deepEqual(row(1), [0, 0, 0, 86, 77, 7, 0, 0], "sharp: " + row(1));
+    padsReading = "-20.0|0|-1|0|1|28|0|-1";                // sharper: red, further right
+    tick(10);
+    assert.deepEqual(row(1), [0, 0, 0, 86, 86, 1, 65, 0], "sharper: " + row(1));
     padsReading = "-90.0|0|-1|0|0|0|5|-1";                 // quiet, 2.5 s to the next line
     tick(40);
     assert.deepEqual(row(1), [0, 0, 0, 86, 86, 0, 0, 0], "not singing: needle gone");

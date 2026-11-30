@@ -804,6 +804,20 @@ static void test_pads(void)
     rt_get(k, "pads", pb, sizeof(pb));
     sscanf(pb, "%f|%d", &db, &clip);
     CHECK(clip == 0 && db < -30.0f, "a second later: no clip, meter fallen (300 ms): %s", pb);
+    {   /* the tuner reading: a steady 446 Hz is 23.5 cents sharp of A */
+        const float hz = 446.0f;
+        double ph = 0.0;
+        float cents = 0.0f;
+        int voiced = 0;
+        for (int b = 0; b < 200; b++) {
+            for (int i = 0; i < 128; i++, ph += hz / 44100.0) mic[2 * i] = mic[2 * i + 1] = (int16_t)(8000.0 * sin(2.0 * 3.14159265 * ph));
+            rt_render(k, mic, out, 128);
+        }
+        rt_get(k, "pads", pb, sizeof(pb));
+        sscanf(pb, "%*f|%*d|%*d|%*u|%d|%f", &voiced, &cents);
+        CHECK(voiced == 1 && cents > 19.0f && cents < 28.0f, "tuner: 446 Hz reads %.1f cents (want 23.5): %s", cents, pb);
+        memset(mic, 0, sizeof(mic));
+    }
     rt_set(k, "speaker", "1");
     rt_render(k, mic, out, 128);
     rt_get(k, "pads", pb, sizeof(pb));
