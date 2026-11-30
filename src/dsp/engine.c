@@ -71,6 +71,9 @@ struct kar {
     /* other Schwung slots on the mic: found and muted by ui.js, shown by the web page */
     int   mic_clash, mic_clash_muted;    /* slot bit masks, reported by ui.js */
     unsigned mute_req;                   /* presses of the web page's mute button */
+    /* delete a song: RT fills the paths while del_pending is 0, the worker owns them while 1 */
+    char  del_path[KAR_PATH_MAX], del_cdg[KAR_PATH_MAX];
+    _Atomic int del_pending;
     /* mic test: RT owns these while rec_state is REC_ON, the worker while REC_FULL */
     int16_t *rec;                    /* REC_FRAMES x 4 channels */
     uint32_t rec_pos;
@@ -364,6 +367,17 @@ static int set_param_rt(kar_t *k, const char *key, const char *val)
         else if (!strcmp(val, "preset")) apply_preset(k, k->preset);
         else if (!strcmp(val, "mic_gain")) k->vp.mic_gain_db = 0.0f;
         else return -1;
+    } else if (!strcmp(key, "delete_song")) {
+        /* "index|name": the name must match, so a list that has since changed can't delete another song */
+        char *end;
+        long idx = strtol(val, &end, 10);
+        if (end == val || *end != '|' || !k->lib || idx < 0 || idx >= k->lib->count) return -1;
+        const kar_entry *e = &k->lib->e[idx];
+        if (strcmp(e->name, end + 1) != 0 || atomic_load_explicit(&k->del_pending, memory_order_acquire)) return -1;
+        memcpy(k->del_path, e->path, sizeof(k->del_path));
+        if (e->kind == KAR_KIND_LOOSE) memcpy(k->del_cdg, e->cdg_path, sizeof(k->del_cdg));
+        else k->del_cdg[0] = '\0';
+        atomic_store_explicit(&k->del_pending, 1, memory_order_release);
     } else if (!strcmp(key, "mic_clash")) {
         char *end;
         long c = strtol(val, &end, 10);
@@ -581,6 +595,12 @@ static void do_rescan(kar_t *k)
     if (!lib) { set_status(k, 0, "Scan failed (out of memory)%s", ""); return; }
     kar_library *old = k->w_lib;
     k->w_lib = lib;
+    if (k->w_song) {                                   /* the song's place may have moved */
+        int at = -1;
+        for (int i = 0; i < lib->count && at < 0; i++)
+            if (strcmp(lib->e[i].path, k->w_song->path) == 0) at = i;
+        k->w_song->lib_index = at;
+    }
     atomic_store_explicit(&k->pub_lib, lib, memory_order_release);
     retire(k, old, 1);
     char msg[48];
@@ -638,6 +658,7 @@ static void do_load(kar_t *k, int idx, int autoplay)
     s->cdg = cdg;
     s->cdg_len = (uint32_t)cdg_len;
     s->lib_index = idx;
+    snprintf(s->path, sizeof(s->path), "%s", e->path);
     s->autoplay = autoplay;
     s->src_rate = (int)k->mp3.sampleRate;
     s->src_channels = (int)k->mp3.channels;
@@ -732,10 +753,23 @@ static int save_mic_test(kar_t *k)
     return 1;
 }
 
+/* Worker: remove the files of the song RT asked for, then rescan. */
+static int delete_song(kar_t *k)
+{
+    if (!atomic_load_explicit(&k->del_pending, memory_order_acquire)) return 0;
+    int ok = remove(k->del_path) == 0;
+    if (k->del_cdg[0]) ok = remove(k->del_cdg) == 0 && ok;
+    atomic_store_explicit(&k->del_pending, 0, memory_order_release);
+    do_rescan(k);
+    set_status(k, 0, "%s", ok ? "Song deleted" : "Could not delete the song");
+    return 1;
+}
+
 int kar_worker_step(kar_t *k)
 {
     int did = free_retired(k);
     did |= save_mic_test(k);
+    did |= delete_song(k);
     uint32_t r = atomic_load_explicit(&k->cmd_r, memory_order_relaxed);
     uint32_t w = atomic_load_explicit(&k->cmd_w, memory_order_acquire);
     if (r != w) {

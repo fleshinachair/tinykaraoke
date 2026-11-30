@@ -24,7 +24,7 @@ Module id `tinykaraoke`, library `tinykaraoke.so`, installs to `/data/UserData/s
 ## Status
 - Milestone 1 (this code): loading, decoding, playback, vocal chain, encoders, OLED HUD + song browser. Songs play on a Move.
 - Milestone 2: CD+G decoder (`300x216`, synced to `pos`), OLED lyric window that follows the wipe.
-- Milestone 3: key shifter on the worker (track is pre-rendered ahead of the playhead), pads, and the rest of `web_ui.html` (basic transport / songs / voice controls exist; still to do: in-browser CD+G lyrics synced by `rui_poll` devms, uploader, queue, meters).
+- Milestone 3: key shifter on the worker (track is pre-rendered ahead of the playhead), pads, and the rest of `web_ui.html` (basic transport / songs / voice controls exist; still to do: in-browser CD+G lyrics synced by `rui_poll` devms, queue, meters). Import is done: it posts to the manager's `/modules/tinykaraoke/assets/upload` with the `csrf_token` cookie as `X-CSRF-Token`.
 - The "Vocoder" preset is a stand-in (hard snap + buzzy grains + fifth) until TinyVoice's `daft` vocoder is wired in.
 - Everything is tuned on synthetic signals. Judge the vocal chain by ear on a real voice.
 - Reference: Schwung source/docs snapshot at `C:/Github/TinyK/schwung` (`docs/MODULES.md` "Overtake Modules", "Remote UI for overtake tools").

@@ -44,10 +44,11 @@ typedef struct kar_song {
     _Atomic int done;
     uint8_t *cdg;
     uint32_t cdg_len;
-    int  lib_index;
+    _Atomic int lib_index;             /* place in the library; the worker moves it after a rescan, -1 gone */
     int  autoplay;
     int  src_rate, src_channels;
     char name[KAR_NAME_MAX];
+    char path[KAR_PATH_MAX];           /* which library entry this is */
 } kar_song;
 
 typedef struct {

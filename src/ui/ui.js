@@ -304,7 +304,7 @@ function drawHud() {
 
     let line;
     if (st.loading) line = clip(st.msg || "Loading...", W);
-    else if (st.song < 0) line = st.count ? "Turn the jog: pick a song" : clip(st.msg || "No songs", W);
+    else if (st.song < 0 && !(st.dur > 0)) line = st.count ? "Turn the jog: pick a song" : clip(st.msg || "No songs", W);
     else if (st.buffering) line = "Buffering...";
     else if (st.ended) line = "Finished";
     else line = st.playing ? "> Playing" : "|| Paused";

@@ -11,13 +11,13 @@ TinyKaraoke plays standard **MP3+G** files:
 - a `.zip` holding one `.mp3` and one `.cdg`, or
 - an `.mp3` and a `.cdg` with the same name, side by side.
 
-Upload them in Schwung Manager (`http://move.local:7700`, **Modules → TinyKaraoke → Assets**), or copy them into `/data/UserData/schwung/modules/overtake/tinykaraoke/songs/` or `/data/UserData/UserLibrary/Karaoke/`. Sub-folders are fine. Press **Menu** on the Move to rescan. Updating TinyKaraoke keeps your songs; uninstalling it deletes the `songs/` folder inside it.
+Import them from the browser remote (below), upload them in Schwung Manager (`http://move.local:7700`, **Modules → TinyKaraoke → Assets**), or copy them into `/data/UserData/schwung/modules/overtake/tinykaraoke/songs/` or `/data/UserData/UserLibrary/Karaoke/`. Sub-folders are fine. Press **Menu** on the Move to rescan. Updating TinyKaraoke keeps your songs; uninstalling it deletes the `songs/` folder inside it.
 
 Any sample rate works (songs are converted to the Move's 44.1 kHz as they load).
 
 ## Browser remote
 
-With TinyKaraoke open on the Move, go to `http://move.local:7700`, **Remote UI**, **Tool** tab. It has play / pause / stop and seek, the song list with search, and the voice controls (including mic gain and the tuning key and scale), kept in step with the knobs. It does not show lyrics or upload songs yet.
+With TinyKaraoke open on the Move, go to `http://move.local:7700`, **Remote UI**, **Tool** tab. It has play / pause / stop and seek, the song list with search, and the voice controls (including mic gain and the tuning key and scale), kept in step with the knobs. **Import songs** (or drop files on the song list) takes `.zip` files, and `.mp3` + `.cdg` pairs with the same name picked together; a file with the same name as one already there replaces it. **Delete** beside a song (then **Delete from Move**) removes its files from the Move. It does not show lyrics yet.
 
 ## Another slot on your mic
 

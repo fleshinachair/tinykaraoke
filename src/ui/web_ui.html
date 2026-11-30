@@ -7,94 +7,184 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>TinyKaraoke</title>
 <style>
-  :root { --bg:#14121a; --panel:#1f1c28; --line:#34303f; --ink:#f1eef7; --dim:#9d96ad; --hot:#ff4f9a; --cool:#4fd8ff; }
-  * { box-sizing: border-box; }
-  body { margin:0; padding:16px; background:var(--bg); color:var(--ink); font:15px/1.4 system-ui, sans-serif; }
-  .wrap { max-width:900px; margin:0 auto; display:grid; gap:12px; }
-  .panel { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:14px; min-width:0; }
-  h2 { margin:0 0 10px; font-size:12px; letter-spacing:.1em; text-transform:uppercase; color:var(--dim); }
-  #title { font-size:22px; font-weight:700; overflow-wrap:anywhere; }
-  #msg { color:var(--dim); font-size:13px; min-height:18px; }
-  .time { display:flex; justify-content:space-between; color:var(--dim); font-variant-numeric:tabular-nums; font-size:13px; }
-  input[type=range] { width:100%; accent-color:var(--hot); }
-  input[type=range]:disabled { opacity:.35; }
-  button, select, input[type=search] { font:inherit; color:var(--ink); background:#2a2636; border:1px solid var(--line); border-radius:8px; padding:8px 12px; }
+  :root { --bg:#0b0a10; --body:#15131c; --raise:#201d2a; --line:#2e2a3b; --ink:#f4f1fb; --dim:#8c85a0;
+          --pink:#ff3d94; --cyan:#3fe0ff; --pink-soft:rgba(255,61,148,.35); --cyan-soft:rgba(63,224,255,.28); }
+  * { box-sizing:border-box; }
+  body { margin:0; padding:16px; background:var(--bg); color:var(--ink); font:14px/1.45 system-ui, "Segoe UI", sans-serif; }
+  .machine { max-width:760px; margin:0 auto; background:var(--body); border:1px solid var(--line); border-radius:24px;
+             padding:18px; display:grid; gap:18px; box-shadow:0 20px 60px rgba(0,0,0,.5), inset 0 1px 0 rgba(255,255,255,.05); }
+  .machine > * { min-width:0; }
+  header { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+  .brand { font-weight:800; font-size:15px; letter-spacing:.32em; text-transform:uppercase; }
+  .brand b { color:var(--pink); text-shadow:0 0 12px var(--pink-soft); }
+  .lamp { display:flex; align-items:center; gap:8px; font-size:11px; letter-spacing:.2em; text-transform:uppercase; color:var(--dim); }
+  .lamp::after { content:""; width:9px; height:9px; border-radius:50%; background:#3a3548; }
+  .lamp.on { color:var(--pink); }
+  .lamp.on::after { background:var(--pink); box-shadow:0 0 10px 2px var(--pink-soft); }
+
+  .screen { background:radial-gradient(120% 100% at 50% 0%, #231a3d 0%, #0d0b17 70%); border:6px solid #08070c; border-radius:16px;
+            padding:28px 20px 14px; text-align:center; box-shadow:0 0 0 1px var(--line), inset 0 0 40px rgba(0,0,0,.6); }
+  #title { font-size:clamp(20px, 5vw, 32px); font-weight:800; line-height:1.2; overflow-wrap:anywhere;
+           text-shadow:0 0 18px var(--cyan-soft); }
+  #msg { color:var(--dim); font-size:12px; min-height:18px; margin-top:6px; }
+  .time { display:flex; justify-content:space-between; color:var(--cyan); font:12px/1 ui-monospace, Consolas, monospace; }
+  #seek { -webkit-appearance:none; appearance:none; width:100%; height:18px; background:transparent; margin:12px 0 4px; cursor:pointer; }
+  #seek::-webkit-slider-runnable-track { height:4px; border-radius:2px; background:linear-gradient(90deg, var(--pink) var(--done,0%), #35304a var(--done,0%)); }
+  #seek::-webkit-slider-thumb { -webkit-appearance:none; width:12px; height:12px; margin-top:-4px; border-radius:50%; background:var(--ink); box-shadow:0 0 8px var(--pink); }
+  #seek::-moz-range-track { height:4px; border-radius:2px; background:#35304a; }
+  #seek::-moz-range-progress { height:4px; background:var(--pink); }
+  #seek::-moz-range-thumb { width:12px; height:12px; border:0; border-radius:50%; background:var(--ink); }
+  #seek:disabled { opacity:.35; cursor:default; }
+
+  button, select, input[type=search] { font:inherit; color:var(--ink); background:var(--raise); border:1px solid var(--line); border-radius:10px; padding:8px 14px; }
   button { cursor:pointer; }
-  button:hover { border-color:var(--cool); }
-  :focus-visible { outline:2px solid var(--cool); outline-offset:2px; }
-  .transport { display:flex; gap:8px; flex-wrap:wrap; margin-top:10px; }
-  #play { background:var(--hot); border-color:var(--hot); color:#1a0710; font-weight:700; min-width:110px; }
-  .controls { display:grid; grid-template-columns:repeat(auto-fit, minmax(230px, 1fr)); gap:12px 20px; }
-  .ctl label { display:flex; justify-content:space-between; gap:8px; font-size:13px; margin-bottom:4px; }
-  .ctl output { color:var(--cool); font-variant-numeric:tabular-nums; }
-  .ctl select { width:100%; }
-  .hint { color:var(--dim); font-size:12px; margin:10px 0 0; }
-  #search { width:100%; margin-bottom:8px; }
-  #songs { list-style:none; margin:0; padding:0; max-height:320px; overflow-y:auto; }
-  #songs button { display:block; width:100%; text-align:left; background:none; border:0; border-bottom:1px solid var(--line); border-radius:0; overflow-wrap:anywhere; }
-  #songs button:hover { background:#2a2636; }
-  #songs button.on { color:var(--hot); font-weight:700; }
-  #clash { border-color:var(--hot); display:flex; gap:12px; align-items:center; justify-content:space-between; flex-wrap:wrap; }
+  button:hover:not(:disabled) { border-color:var(--cyan); }
+  button:disabled { opacity:.5; cursor:default; }
+  :focus-visible { outline:2px solid var(--cyan); outline-offset:2px; }
+  .row { display:flex; gap:10px; flex-wrap:wrap; justify-content:center; align-items:center; }
+  .transport button { border-radius:999px; min-width:96px; }
+  #play { background:var(--pink); border-color:var(--pink); color:#1c0410; font-weight:800; min-width:140px; padding:12px 22px; box-shadow:0 0 22px var(--pink-soft); }
+
+  h2 { margin:0 0 12px; font-size:11px; font-weight:700; letter-spacing:.24em; text-transform:uppercase; color:var(--dim);
+       display:flex; align-items:center; gap:12px; }
+  h2::after { content:""; flex:1; height:1px; background:var(--line); }
+
+  .presets { display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:6px; margin-bottom:18px; }
+  .presets button { font-size:12px; padding:9px 4px; color:var(--dim); overflow-wrap:anywhere; }
+  .presets button.on { color:var(--ink); border-color:var(--pink); box-shadow:0 0 0 1px var(--pink) inset, 0 0 14px var(--pink-soft); }
+
+  .knobs { display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:18px 8px; justify-items:center; }
+  .ctl { text-align:center; min-width:0; }
+  .knob { width:76px; height:76px; touch-action:none; cursor:ns-resize; border-radius:50%; user-select:none; --accent:var(--pink); }
+  .knob.cool { --accent:var(--cyan); }
+  .knob svg { display:block; width:100%; height:100%; overflow:visible; }
+  .knob .trk, .knob .val { fill:none; stroke-width:4; stroke-linecap:butt; }
+  .knob .trk { stroke:#2f2a3f; }
+  .knob .val { stroke:var(--accent); filter:drop-shadow(0 0 3px var(--accent)); }
+  .knob .cap { fill:url(#cap); stroke:#07060a; stroke-width:1.5; }
+  .knob .ptr { stroke:var(--ink); stroke-width:3; stroke-linecap:round; }
+  .knob[aria-disabled=true] { opacity:.35; cursor:default; }
+  .ctl .label { font-size:11px; letter-spacing:.1em; text-transform:uppercase; color:var(--dim); margin-top:6px; }
+  .ctl output { display:block; font:12px/1.4 ui-monospace, Consolas, monospace; color:var(--cyan); min-height:17px; }
+
+  .switches { display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:8px; margin-top:18px; align-items:end; }
+  .switches label { display:block; font-size:11px; letter-spacing:.1em; text-transform:uppercase; color:var(--dim); margin-bottom:4px; }
+  .switches select, .switches button { width:100%; height:38px; padding:6px 8px; }
+  #mute.on { background:var(--pink); border-color:var(--pink); color:#1c0410; font-weight:700; }
+  .hint { color:var(--dim); font-size:12px; margin:12px 0 0; }
+  details { color:var(--dim); font-size:12px; margin-top:12px; }
+  summary { cursor:pointer; }
+  details button { margin-top:8px; }
+
+  #songpanel.drop { outline:2px dashed var(--cyan); outline-offset:8px; border-radius:8px; }
+  .tools { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px; }
+  #search { flex:1 1 180px; min-width:0; }
+  #import_log { margin:0 0 8px; font-size:13px; white-space:pre-line; overflow-wrap:anywhere; }
+  #import_log:empty { display:none; }
+  #songs { list-style:none; margin:0; padding:0; max-height:340px; overflow-y:auto; color:var(--dim); }
+  #songs li { display:flex; align-items:center; gap:8px; border-bottom:1px solid var(--line); color:var(--ink); }
+  #songs li::before { content:attr(data-no); font:12px/1 ui-monospace, Consolas, monospace; color:var(--cyan); }
+  #songs button { background:none; border:0; border-radius:8px; overflow-wrap:anywhere; }
+  #songs button:hover { background:var(--raise); }
+  #songs .name { flex:1; min-width:0; text-align:left; padding:10px 8px; }
+  #songs .name.on { color:var(--pink); font-weight:700; }
+  #songs .del, #songs .keep { flex:none; font-size:12px; color:var(--dim); }
+  #songs .sure { flex:none; font-size:12px; background:var(--pink); color:#1c0410; font-weight:700; }
+
+  #clash { border:1px solid var(--pink); border-radius:14px; padding:12px 14px; display:flex; gap:12px; align-items:center; justify-content:space-between; flex-wrap:wrap; }
   #clash[hidden] { display:none; }
-  #mute.on { background:var(--hot); border-color:var(--hot); color:#1a0710; }
+
+  @media (max-width:520px) {
+    body { padding:8px; }
+    .machine { padding:12px; border-radius:18px; }
+    .presets, .knobs, .switches { grid-template-columns:repeat(2, minmax(0, 1fr)); }
+    .transport button, #play { min-width:0; }
+  }
 </style>
 </head>
 <body>
-<div class="wrap">
-  <section class="panel" id="clash" role="alert" hidden>
+<svg width="0" height="0" aria-hidden="true" style="position:absolute">
+  <defs><radialGradient id="cap" cx="40%" cy="30%" r="75%"><stop offset="0" stop-color="#3d374f"/><stop offset="1" stop-color="#16131f"/></radialGradient></defs>
+</svg>
+<main class="machine">
+  <header>
+    <div class="brand">Tiny<b>Karaoke</b></div>
+    <div class="lamp" id="lamp">Ready</div>
+  </header>
+
+  <div id="clash" role="alert" hidden>
     <span id="clash_text"></span>
     <button id="clash_btn" type="button"></button>
-  </section>
+  </div>
 
-  <section class="panel">
-    <div id="title">Connecting to the Move&hellip;</div>
-    <div id="msg"></div>
-    <input id="seek" type="range" min="0" max="1" step="0.1" value="0" aria-label="Position in song" disabled>
-    <div class="time"><span id="pos">0:00</span><span id="dur">0:00</span></div>
-    <div class="transport">
-      <button id="play" type="button">Play</button>
-      <button id="restart" type="button">Restart</button>
-      <button id="stop" type="button">Stop</button>
-      <button id="rescan" type="button">Rescan songs</button>
+  <section>
+    <div class="screen">
+      <div id="title">Connecting to the Move&hellip;</div>
+      <div id="msg"></div>
+      <input id="seek" type="range" min="0" max="1" step="0.1" value="0" aria-label="Position in song" disabled>
+      <div class="time"><span id="pos">0:00</span><span id="dur">0:00</span></div>
     </div>
   </section>
 
-  <section class="panel">
+  <div class="row transport">
+    <button id="restart" type="button">Restart</button>
+    <button id="play" type="button">Play</button>
+    <button id="stop" type="button">Stop</button>
+  </div>
+
+  <section>
     <h2>Voice</h2>
-    <div class="controls">
-      <div class="ctl"><label for="preset">Vocal preset</label>
-        <select id="preset">
-          <option>Clean Studio</option><option>Classic Pub K</option><option>Arena Ballad</option><option>Pop Polish</option>
-          <option>90s Hard Tune</option><option>Octave Duet</option><option>Vocoder</option><option>Monster/Chipmunk</option>
-        </select></div>
-      <div class="ctl"><label for="harmony">Harmony / formant</label>
+    <div class="presets" role="group" aria-label="Vocal preset">
+      <button type="button" id="preset_0">Clean Studio</button>
+      <button type="button" id="preset_1">Classic Pub K</button>
+      <button type="button" id="preset_2">Arena Ballad</button>
+      <button type="button" id="preset_3">Pop Polish</button>
+      <button type="button" id="preset_4">90s Hard Tune</button>
+      <button type="button" id="preset_5">Octave Duet</button>
+      <button type="button" id="preset_6">Vocoder</button>
+      <button type="button" id="preset_7">Monster/Chipmunk</button>
+    </div>
+
+    <div class="knobs">
+      <div class="ctl"><div class="knob" id="echo" role="slider" tabindex="0" aria-label="Echo"><svg viewBox="0 0 64 64"><path class="trk" d="M12.2 51.8A28 28 0 1 1 51.8 51.8"/><path class="val" id="echo_arc" pathLength="100" d="M12.2 51.8A28 28 0 1 1 51.8 51.8"/><circle class="cap" cx="32" cy="32" r="21"/><line class="ptr" id="echo_ptr" x1="32" y1="14" x2="32" y2="22"/></svg></div><div class="label">Echo</div><output id="echo_v"></output></div>
+      <div class="ctl"><div class="knob" id="reverb" role="slider" tabindex="0" aria-label="Reverb"><svg viewBox="0 0 64 64"><path class="trk" d="M12.2 51.8A28 28 0 1 1 51.8 51.8"/><path class="val" id="reverb_arc" pathLength="100" d="M12.2 51.8A28 28 0 1 1 51.8 51.8"/><circle class="cap" cx="32" cy="32" r="21"/><line class="ptr" id="reverb_ptr" x1="32" y1="14" x2="32" y2="22"/></svg></div><div class="label">Reverb</div><output id="reverb_v"></output></div>
+      <div class="ctl"><div class="knob" id="polish" role="slider" tabindex="0" aria-label="Polish"><svg viewBox="0 0 64 64"><path class="trk" d="M12.2 51.8A28 28 0 1 1 51.8 51.8"/><path class="val" id="polish_arc" pathLength="100" d="M12.2 51.8A28 28 0 1 1 51.8 51.8"/><circle class="cap" cx="32" cy="32" r="21"/><line class="ptr" id="polish_ptr" x1="32" y1="14" x2="32" y2="22"/></svg></div><div class="label">Polish</div><output id="polish_v"></output></div>
+      <div class="ctl"><div class="knob" id="tune" role="slider" tabindex="0" aria-label="Pitch tune"><svg viewBox="0 0 64 64"><path class="trk" d="M12.2 51.8A28 28 0 1 1 51.8 51.8"/><path class="val" id="tune_arc" pathLength="100" d="M12.2 51.8A28 28 0 1 1 51.8 51.8"/><circle class="cap" cx="32" cy="32" r="21"/><line class="ptr" id="tune_ptr" x1="32" y1="14" x2="32" y2="22"/></svg></div><div class="label">Pitch tune</div><output id="tune_v"></output></div>
+      <div class="ctl"><div class="knob cool" id="mic_gain" role="slider" tabindex="0" aria-label="Mic gain"><svg viewBox="0 0 64 64"><path class="trk" d="M12.2 51.8A28 28 0 1 1 51.8 51.8"/><path class="val" id="mic_gain_arc" pathLength="100" d="M12.2 51.8A28 28 0 1 1 51.8 51.8"/><circle class="cap" cx="32" cy="32" r="21"/><line class="ptr" id="mic_gain_ptr" x1="32" y1="14" x2="32" y2="22"/></svg></div><div class="label">Mic gain</div><output id="mic_gain_v"></output></div>
+      <div class="ctl"><div class="knob cool" id="mix" role="slider" tabindex="0" aria-label="Mic / track mix"><svg viewBox="0 0 64 64"><path class="trk" d="M12.2 51.8A28 28 0 1 1 51.8 51.8"/><path class="val" id="mix_arc" pathLength="100" d="M12.2 51.8A28 28 0 1 1 51.8 51.8"/><circle class="cap" cx="32" cy="32" r="21"/><line class="ptr" id="mix_ptr" x1="32" y1="14" x2="32" y2="22"/></svg></div><div class="label">Mic / track</div><output id="mix_v"></output></div>
+      <div class="ctl"><div class="knob cool" id="key" role="slider" tabindex="-1" aria-label="Track key" aria-disabled="true"><svg viewBox="0 0 64 64"><path class="trk" d="M12.2 51.8A28 28 0 1 1 51.8 51.8"/><circle class="cap" cx="32" cy="32" r="21"/><line class="ptr" x1="32" y1="14" x2="32" y2="22"/></svg></div><div class="label">Track key</div><output>soon</output></div>
+      <div class="ctl"><button id="mute" type="button" aria-pressed="false">Mute mic</button></div>
+    </div>
+
+    <div class="switches">
+      <div><label for="harmony">Harmony</label>
         <select id="harmony"><option>Off</option><option>-1 Oct</option><option>+3rd</option><option>+5th</option><option>Formant -</option><option>Formant +</option></select></div>
-      <div class="ctl"><label for="polish">Polish / comp <output id="polish_v"></output></label><input id="polish" type="range" min="0" max="100"></div>
-      <div class="ctl"><label for="tune">Pitch tune <output id="tune_v"></output></label><input id="tune" type="range" min="0" max="100"></div>
-      <div class="ctl"><label for="echo">Echo / delay <output id="echo_v"></output></label><input id="echo" type="range" min="0" max="100"></div>
-      <div class="ctl"><label for="reverb">Reverb <output id="reverb_v"></output></label><input id="reverb" type="range" min="0" max="100"></div>
-      <div class="ctl"><label for="mix">Mic / track mix <output id="mix_v"></output></label><input id="mix" type="range" min="0" max="100"></div>
-      <div class="ctl"><label for="mic_gain">Mic gain <output id="mic_gain_v"></output></label><input id="mic_gain" type="range" min="-12" max="24"></div>
-      <div class="ctl"><label for="vkey">Tuning key</label>
+      <div><label for="vkey">Tuning key</label>
         <select id="vkey"><option>C</option><option>C#</option><option>D</option><option>D#</option><option>E</option><option>F</option><option>F#</option><option>G</option><option>G#</option><option>A</option><option>A#</option><option>B</option></select></div>
-      <div class="ctl"><label for="vscale">Tuning scale</label>
+      <div><label for="vscale">Scale</label>
         <select id="vscale"><option>Chromatic</option><option>Major</option><option>Minor</option><option>Pentatonic</option><option>Dorian</option></select></div>
-      <div class="ctl"><label for="key">Track key <output id="key_v">not yet</output></label><input id="key" type="range" min="-6" max="6" value="0" disabled></div>
-      <div class="ctl"><label>Microphone</label><button id="mute" type="button" aria-pressed="false">Mute mic</button></div>
+      <div><button id="rescan" type="button">Rescan songs</button></div>
     </div>
-    <div class="transport">
+    <details>
+      <summary>Help and mic test</summary>
+      <p>Drag a knob up or down (hold Shift for fine steps), scroll on it, or use the arrow keys. Double-click resets it. Pitch tune and the 3rd / 5th harmonies follow the tuning key and scale.</p>
+      <p>The mic test saves your voice, before and after processing, to debug-capture.wav in TinyKaraoke's folder on the Move. Each test replaces the last.</p>
       <button id="mictest" type="button">Record a 6-second mic test</button>
-    </div>
-    <p class="hint">The mic test saves your voice, before and after processing, to debug-capture.wav in TinyKaraoke's folder on the Move. Each test replaces the last.</p>
-    <p class="hint">Double-click a slider to reset it. Pitch tune and the 3rd / 5th harmonies follow the tuning key and scale. Changing the track key arrives in a later version.</p>
+    </details>
   </section>
 
-  <section class="panel">
-    <h2>Songs <span id="count"></span></h2>
-    <input id="search" type="search" placeholder="Search songs" aria-label="Search songs">
+  <section id="songpanel">
+    <h2>Song book <span id="count"></span></h2>
+    <div class="tools">
+      <input id="search" type="search" placeholder="Search songs" aria-label="Search songs">
+      <button id="import" type="button">Import songs</button>
+      <input id="files" type="file" multiple accept=".zip,.mp3,.cdg" hidden>
+    </div>
+    <p id="import_log" role="status"></p>
     <ul id="songs"></ul>
+    <p class="hint">Import or drop MP3+G .zip files, or .mp3 and .cdg files with the same name together.</p>
   </section>
-</div>
+</main>
 
 <script src="/static/schwung-remote-api.js"></script>
 <script>
@@ -102,16 +192,18 @@
 "use strict";
 var R = window.schwungRemote;
 var P = "overtake_dsp:";
-var SLIDERS = ["polish", "tune", "echo", "reverb", "mix", "mic_gain"];
-var SELECTS = ["preset", "harmony", "vkey", "vscale"];
+var KNOBS = { echo: [0, 100], reverb: [0, 100], polish: [0, 100], tune: [0, 100], mic_gain: [-12, 24], mix: [0, 100] };
+var SELECTS = ["harmony", "vkey", "vscale"];
+var PRESETS = ["Clean Studio", "Classic Pub K", "Arena Ballad", "Pop Polish", "90s Hard Tune", "Octave Duet", "Vocoder", "Monster/Chipmunk"];
 var $ = function (id) { return document.getElementById(id); };
 
 var song = -1, playing = false, pos = 0, posAt = 0, dur = 0, muted = false;
-var songs = [], listText = null, held = {}, pending = {}, timer = null;
+var armed = -1;                      /* the song whose Delete is waiting for confirmation */
+var songs = [], listText = null, held = {}, pending = {}, timer = null, knobValue = {};
 
 function now() { return Date.now(); }
 function send(key, value) { if (R) R.setParam(P + key, String(value)); }
-/* a dragged slider fires far faster than the device needs: one write per key per 60 ms */
+/* a dragged knob fires far faster than the device needs: one write per key per 60 ms */
 function sendSoon(key, value) {
   pending[key] = value;
   if (timer) return;
@@ -124,26 +216,93 @@ function sendSoon(key, value) {
 function hold(key) { held[key] = now() + 800; }
 function isHeld(key) { return held[key] && now() < held[key]; }
 
+/* ---------- knobs */
+function clamp(key, v) { return Math.max(KNOBS[key][0], Math.min(KNOBS[key][1], Math.round(v))); }
+function valueText(key, v) {
+  if (key === "mic_gain") return (v > 0 ? "+" : "") + v + " dB";
+  if (key === "mix") return v === 50 ? "both full" : v < 50 ? "mic " + (v * 2) + "%" : "track " + ((100 - v) * 2) + "%";
+  return v + "%";
+}
+function setKnob(key, v) {
+  var lo = KNOBS[key][0], hi = KNOBS[key][1], frac = (v - lo) / (hi - lo);
+  knobValue[key] = v;
+  $(key + "_arc").setAttribute("stroke-dasharray", (frac * 100).toFixed(1) + " 100");
+  $(key + "_ptr").setAttribute("transform", "rotate(" + (-135 + frac * 270).toFixed(1) + " 32 32)");
+  $(key + "_v").textContent = valueText(key, v);
+  var el = $(key);
+  el.setAttribute("aria-valuemin", lo);
+  el.setAttribute("aria-valuemax", hi);
+  el.setAttribute("aria-valuenow", v);
+  el.setAttribute("aria-valuetext", valueText(key, v));
+}
+/* a change made here */
+function turn(key, v) {
+  v = clamp(key, v);
+  hold(key);
+  if (v === knobValue[key]) return;
+  setKnob(key, v);
+  sendSoon(key, v);
+}
+function bindKnob(key) {
+  var el = $(key), span = KNOBS[key][1] - KNOBS[key][0];
+  var dragging = false, x = 0, y = 0, at = 0;
+  function current() { return knobValue[key] === undefined ? KNOBS[key][0] : knobValue[key]; }
+  el.addEventListener("pointerdown", function (e) {
+    e.preventDefault();
+    if (el.focus) el.focus();
+    if (el.setPointerCapture) el.setPointerCapture(e.pointerId);
+    dragging = true; x = e.clientX; y = e.clientY; at = current();
+  });
+  el.addEventListener("pointermove", function (e) {
+    if (!dragging) return;
+    at += ((y - e.clientY) + (e.clientX - x)) * span / (e.shiftKey ? 800 : 180);    /* kept unrounded: fine drags add up */
+    at = Math.max(KNOBS[key][0], Math.min(KNOBS[key][1], at));
+    x = e.clientX; y = e.clientY;
+    turn(key, at);
+  });
+  ["pointerup", "pointercancel"].forEach(function (t) { el.addEventListener(t, function () { dragging = false; }); });
+  el.addEventListener("wheel", function (e) {
+    e.preventDefault();
+    var step = e.shiftKey ? 1 : Math.max(1, Math.round(span / 40));
+    turn(key, current() + (e.deltaY < 0 ? step : -step));
+  }, { passive: false });
+  el.addEventListener("keydown", function (e) {
+    var d = { ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1, PageUp: 10, PageDown: -10, Home: -span, End: span }[e.key];
+    if (!d) return;
+    e.preventDefault();
+    turn(key, current() + d);
+  });
+  el.addEventListener("dblclick", function () { held[key] = 0; delete pending[key]; send("reset", key); });
+}
+
 function clock(s) {
   s = Math.max(0, Math.floor(s));
   var sec = s % 60;
   return Math.floor(s / 60) + ":" + (sec < 10 ? "0" : "") + sec;
 }
-function showValue(key, v) {
-  var out = $(key + "_v");
-  if (!out) return;
-  if (key === "mic_gain") out.textContent = (v > 0 ? "+" : "") + v + " dB";
-  else if (key === "mix") out.textContent = v == 50 ? "both full" : v < 50 ? "mic " + (v * 2) + "%" : "track " + ((100 - v) * 2) + "%";
-  else out.textContent = v + "%";
+function drawProgress(p) {
+  var st = $("seek").style;
+  if (st && st.setProperty) st.setProperty("--done", (dur > 0 ? 100 * p / dur : 0).toFixed(2) + "%");
 }
 function drawPosition() {
   var p = playing ? pos + (now() - posAt) / 1000 : pos;
   if (dur > 0 && p > dur) p = dur;
+  if (isHeld("seek")) return;
   $("pos").textContent = clock(p);
-  if (!isHeld("seek")) $("seek").value = p;
+  $("seek").value = p;
+  drawProgress(p);
 }
 function drawTransport() {
   $("play").textContent = playing ? "Pause" : "Play";
+  $("lamp").textContent = playing ? "On air" : dur > 0 ? "Paused" : "Ready";
+  $("lamp").className = playing ? "lamp on" : "lamp";
+}
+function drawPreset(name) {
+  PRESETS.forEach(function (p, i) {
+    var b = $("preset_" + i);
+    b.className = p === name ? "on" : "";
+    b.setAttribute("aria-pressed", String(p === name));
+  });
 }
 function trackNames(mask) {
   var n = [];
@@ -161,6 +320,7 @@ function drawClash() {
     $("clash_btn").textContent = "Unmute";
   }
 }
+function songNo(i) { return ("00" + (i + 1)).slice(i < 999 ? -3 : -5); }
 function drawSongs() {
   var q = $("search").value.toLowerCase();
   var ul = $("songs");
@@ -171,27 +331,103 @@ function drawSongs() {
     if (shown >= 500) return;
     shown++;
     var li = document.createElement("li");
-    var b = document.createElement("button");
-    b.type = "button";
-    b.textContent = name;
-    if (i === song) b.className = "on";
-    b.addEventListener("click", function () { send("play_song", i); });
-    li.appendChild(b);
+    li.setAttribute("data-no", songNo(i));
+    function button(cls, text, label, onClick) {
+      var b = document.createElement("button");
+      b.type = "button";
+      b.className = cls;
+      b.textContent = text;
+      if (label) b.setAttribute("aria-label", label);
+      b.addEventListener("click", onClick);
+      li.appendChild(b);
+    }
+    button(i === song ? "name on" : "name", name, "", function () { send("play_song", i); });
+    if (i === armed) {
+      button("sure", "Delete from Move", "Really delete " + name, function () {
+        armed = -1;
+        send("delete_song", i + "|" + name);
+        drawSongs();
+      });
+      button("keep", "Keep", "Keep " + name, function () { armed = -1; drawSongs(); });
+    } else {
+      button("del", "Delete", "Delete " + name, function () { armed = i; drawSongs(); });
+    }
     ul.appendChild(li);
   });
-  if (!songs.length) ul.textContent = "No songs yet. Upload MP3+G files under Modules → TinyKaraoke → Assets, then press Rescan.";
+  if (!songs.length) ul.textContent = "No songs yet. Import some above.";
 }
 
+/* ---------- import: upload through Schwung Manager's module assets, then rescan */
+var UPLOAD_URL = "/modules/tinykaraoke/assets/upload";
+var SONGS_DIR = "/data/UserData/schwung/modules/overtake/tinykaraoke/songs";
+var MAX_FILE = 64 * 1024 * 1024;      /* the largest file the DSP will load */
+var importing = false;
+
+/* Which of the chosen files to send: every .zip, and each .mp3 + .cdg that share a name. */
+function plan(files) {
+  var send_ = [], skipped = [], pairs = {};
+  files.forEach(function (f) {
+    var m = /^(.*)\.(zip|mp3|cdg)$/i.exec(f.name);
+    if (f.name.charAt(0) === ".") return;
+    if (!m) { skipped.push(f.name + ": not a .zip, .mp3 or .cdg"); return; }
+    if (f.size > MAX_FILE) { skipped.push(f.name + ": larger than 64 MB"); return; }
+    var ext = m[2].toLowerCase();
+    if (ext === "zip") { send_.push({ title: m[1], files: [f] }); return; }
+    var key = m[1].toLowerCase();
+    var pair = Object.prototype.hasOwnProperty.call(pairs, "=" + key) ? pairs["=" + key] : (pairs["=" + key] = { title: m[1] });
+    pair[ext] = f;
+  });
+  Object.keys(pairs).forEach(function (k) {
+    var p = pairs[k];
+    if (p.mp3 && p.cdg) send_.push({ title: p.title, files: [p.mp3, p.cdg] });
+    else skipped.push((p.mp3 || p.cdg).name + ": needs its " + (p.mp3 ? ".cdg" : ".mp3") + " (same name, picked together)");
+  });
+  return { songs: send_, skipped: skipped };
+}
+
+function upload(file) {
+  var token = /(?:^|;\s*)csrf_token=([^;]*)/.exec(document.cookie || "");
+  var body = new FormData();
+  body.append("path", SONGS_DIR);
+  body.append("file", file, file.name);
+  /* success is a redirect to the manager's assets page, which we don't want to follow */
+  return fetch(UPLOAD_URL, { method: "POST", body: body, credentials: "same-origin", redirect: "manual",
+                             headers: { "X-CSRF-Token": token ? token[1] : "" } })
+    .then(function (r) { if (r.type !== "opaqueredirect" && !r.ok) throw new Error("the Move answered " + r.status); });
+}
+
+function importFiles(files) {
+  if (importing || !files.length) return Promise.resolve();
+  var todo = plan(files), done = 0, notes = todo.skipped.slice();
+  var log = $("import_log");
+  importing = true;
+  $("import").disabled = true;
+  var chain = Promise.resolve();
+  todo.songs.forEach(function (song, n) {
+    chain = chain.then(function () {
+      log.textContent = "Importing " + (n + 1) + " of " + todo.songs.length + ": " + song.title;
+      return song.files.reduce(function (p, f) { return p.then(function () { return upload(f); }); }, Promise.resolve())
+        .then(function () { done++; }, function (e) { notes.push(song.title + ": upload failed (" + e.message + ")"); });
+    });
+  });
+  return chain.then(function () {
+    importing = false;
+    $("import").disabled = false;
+    log.textContent = ["Imported " + done + (done === 1 ? " song." : " songs.")].concat(notes).join("\n");
+    if (done) send("rescan", "1");
+  });
+}
+
+/* ---------- what the Move says */
 function onParams(params) {
   var s = {};
   for (var k in params) if (k.indexOf(P) === 0) s[k.slice(P.length)] = params[k];
 
-  SLIDERS.forEach(function (key) {
-    if (s[key] === undefined || isHeld(key)) return;
-    $(key).value = s[key];
-    showValue(key, Number(s[key]));
+  Object.keys(KNOBS).forEach(function (key) {
+    if (s[key] !== undefined && !isHeld(key)) setKnob(key, clamp(key, Number(s[key])));
   });
   SELECTS.forEach(function (key) { if (s[key] !== undefined && !isHeld(key)) $(key).value = s[key]; });
+  if (s.preset !== undefined && !isHeld("preset")) drawPreset(s.preset);
 
   if (s.mic_mute !== undefined) {
     muted = s.mic_mute === "1";
@@ -211,6 +447,7 @@ function onParams(params) {
   if (s.list !== undefined && s.list !== listText) {
     listText = s.list;
     songs = listText ? listText.split("\n") : [];
+    armed = -1;                        /* the rows have moved */
     redraw = true;
   }
   if (redraw) drawSongs();
@@ -235,34 +472,59 @@ function onParams(params) {
   drawPosition();
 }
 
-SLIDERS.forEach(function (key) {
-  var el = $(key);
-  el.addEventListener("input", function () { hold(key); showValue(key, Number(el.value)); sendSoon(key, el.value); });
-  el.addEventListener("dblclick", function () { held[key] = 0; delete pending[key]; send("reset", key); });
-});
+/* ---------- wiring */
+Object.keys(KNOBS).forEach(bindKnob);
 SELECTS.forEach(function (key) {
   $(key).addEventListener("change", function () { hold(key); send(key, $(key).value); });
+});
+PRESETS.forEach(function (name, i) {
+  $("preset_" + i).addEventListener("click", function () {
+    hold("preset");
+    held.echo = held.reverb = held.polish = held.tune = 0;    /* a preset moves these: take the new values */
+    drawPreset(name);
+    send("preset", name);
+  });
 });
 $("play").addEventListener("click", function () { send("transport", "toggle"); });
 $("restart").addEventListener("click", function () { send("transport", "restart"); });
 $("stop").addEventListener("click", function () { send("transport", "stop"); });
 $("rescan").addEventListener("click", function () { send("rescan", "1"); });
 $("mute").addEventListener("click", function () { send("mic_mute", muted ? "0" : "1"); });
-$("seek").addEventListener("input", function () { hold("seek"); $("pos").textContent = clock(Number($("seek").value)); });
+$("seek").addEventListener("input", function () {
+  var p = Number($("seek").value);
+  hold("seek"); $("pos").textContent = clock(p); drawProgress(p);
+});
 $("seek").addEventListener("change", function () {
   pos = Number($("seek").value); posAt = now(); held.seek = 0;
   send("seek", pos.toFixed(2));
 });
 $("search").addEventListener("input", drawSongs);
+$("import").addEventListener("click", function () { $("files").click(); });
+$("files").addEventListener("change", function () {
+  var picked = Array.prototype.slice.call($("files").files);
+  $("files").value = "";
+  importFiles(picked);
+});
+/* a file dropped anywhere must not replace the page; the song book takes it */
+["dragover", "drop"].forEach(function (type) {
+  document.addEventListener(type, function (e) {
+    e.preventDefault();
+    var inside = $("songpanel").contains(e.target);
+    $("songpanel").className = type === "dragover" && inside ? "drop" : "";
+    if (type === "drop" && inside && e.dataTransfer) importFiles(Array.prototype.slice.call(e.dataTransfer.files));
+  });
+});
+document.addEventListener("dragleave", function (e) { if (!e.relatedTarget) $("songpanel").className = ""; });
 $("clash_btn").addEventListener("click", function () { send("clash_mute", "1"); });
 $("mictest").addEventListener("click", function () {
   var b = $("mictest");
   send("mic_test", "1");
   b.disabled = true;
-  b.textContent = "Recording\u2026 sing now";
+  b.textContent = "Recording… sing now";
   setTimeout(function () { b.disabled = false; b.textContent = "Record a 6-second mic test"; }, 6500);
 });
 
+Object.keys(KNOBS).forEach(function (key) { setKnob(key, key === "mic_gain" ? 0 : key === "mix" ? 50 : 0); });
 if (R) {
   R.onParamChange(onParams);
   setInterval(drawPosition, 250);

@@ -315,6 +315,23 @@ static int status_field(kar_t *k, int field, char *out, int outlen)
 
 static float status_f(kar_t *k, int field) { char b[64]; return status_field(k, field, b, sizeof(b)) ? -1.0f : (float)atof(b); }
 
+#ifdef _WIN32
+#include <direct.h>
+static void mkdir_p(const char *d) { _mkdir(d); }
+#else
+#include <sys/stat.h>
+static void mkdir_p(const char *d) { mkdir(d, 0755); }
+#endif
+static void copy_file(const char *from, const char *to)
+{
+    FILE *a = fopen(from, "rb"), *b = fopen(to, "wb");
+    char buf[4096];
+    size_t n;
+    while (a && b && (n = fread(buf, 1, sizeof(buf), a)) > 0) fwrite(buf, 1, n, b);
+    if (a) fclose(a);
+    if (b) fclose(b);
+}
+
 static void test_engine(void)
 {
     printf("engine\n");
@@ -445,6 +462,40 @@ static void test_engine(void)
         CHECK(size == 44 + 6L * 44100 * 8, "mic test wav size %ld", size);
         CHECK(m && rt_set(m, "mic_test", "1") == 0, "mic test can run again");
         kar_destroy(m);
+    }
+    {
+        /* a rescan that adds a song ahead of the loaded one keeps the highlight on the loaded one */
+        remove("build/rescan/songs/zz.mp3"); remove("build/rescan/songs/zz.cdg");
+        remove("build/rescan/songs/aa.mp3"); remove("build/rescan/songs/aa.cdg");
+        mkdir_p("build/rescan"); mkdir_p("build/rescan/songs");
+        const char *src = "tests/fixtures/songs/Loose Test - Pair";
+        char from[256];
+        snprintf(from, sizeof(from), "%s.mp3", src); copy_file(from, "build/rescan/songs/zz.mp3");
+        snprintf(from, sizeof(from), "%s.CDG", src); copy_file(from, "build/rescan/songs/zz.cdg");
+        kar_t *r = kar_create("build/rescan", NULL, 0);
+        int16_t o[256];
+        char b[512];
+        for (int i = 0; i < 20; i++) { kar_worker_step(r); kar_render(r, NULL, o, 128); }
+        CHECK(rt_set(r, "play_song", "0") == 0, "load for rescan");
+        for (int i = 0; i < 200; i++) { kar_worker_step(r); kar_render(r, NULL, o, 128); }
+        snprintf(from, sizeof(from), "%s.mp3", src); copy_file(from, "build/rescan/songs/aa.mp3");
+        snprintf(from, sizeof(from), "%s.CDG", src); copy_file(from, "build/rescan/songs/aa.cdg");
+        rt_set(r, "rescan", "1");
+        for (int i = 0; i < 200; i++) { kar_worker_step(r); kar_render(r, NULL, o, 128); }
+        CHECK(rt_get(r, "state", b, sizeof(b)) > 0 && strstr(b, "\"song\":\"1\",\"songs\":\"2\""), "index follows the song: %s", b);
+        /* delete: the name has to match; both files of a loose pair go */
+        CHECK(rt_set(r, "delete_song", "0|zz") != 0 && rt_set(r, "delete_song", "7|aa") != 0 &&
+              rt_set(r, "delete_song", "0") != 0, "delete refuses a mismatch");
+        CHECK(rt_set(r, "delete_song", "0|aa") == 0, "delete aa");
+        for (int i = 0; i < 50; i++) { kar_worker_step(r); kar_render(r, NULL, o, 128); }
+        FILE *gone = fopen("build/rescan/songs/aa.mp3", "rb"), *gone2 = fopen("build/rescan/songs/aa.cdg", "rb");
+        FILE *kept = fopen("build/rescan/songs/zz.mp3", "rb");
+        CHECK(!gone && !gone2 && kept, "only aa's two files are deleted");
+        if (gone) fclose(gone);
+        if (gone2) fclose(gone2);
+        if (kept) fclose(kept);
+        CHECK(rt_get(r, "state", b, sizeof(b)) > 0 && strstr(b, "\"song\":\"0\",\"songs\":\"1\""), "after delete: %s", b);
+        kar_destroy(r);
     }
     char state[1024];
     CHECK(rt_get(k, "state", state, sizeof(state)) > 0, "state");
