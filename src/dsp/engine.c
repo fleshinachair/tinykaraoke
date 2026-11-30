@@ -68,6 +68,9 @@ struct kar {
     float track_env;                 /* track level follower (beat pulse) */
     uint32_t rev;                    /* bumps on every user-visible change */
     uint64_t frames_rendered;        /* free-running device clock for rui_poll */
+    /* other Schwung slots on the mic: found and muted by ui.js, shown by the web page */
+    int   mic_clash, mic_clash_muted;    /* slot bit masks, reported by ui.js */
+    unsigned mute_req;                   /* presses of the web page's mute button */
     /* mic test: RT owns these while rec_state is REC_ON, the worker while REC_FULL */
     int16_t *rec;                    /* REC_FRAMES x 4 channels */
     uint32_t rec_pos;
@@ -361,6 +364,14 @@ static int set_param_rt(kar_t *k, const char *key, const char *val)
         else if (!strcmp(val, "preset")) apply_preset(k, k->preset);
         else if (!strcmp(val, "mic_gain")) k->vp.mic_gain_db = 0.0f;
         else return -1;
+    } else if (!strcmp(key, "mic_clash")) {
+        char *end;
+        long c = strtol(val, &end, 10);
+        if (end == val || *end != ',') return -1;
+        k->mic_clash = (int)(c & 15);
+        k->mic_clash_muted = (int)(strtol(end + 1, NULL, 10) & 15);
+    } else if (!strcmp(key, "clash_mute")) {
+        k->mute_req++;
     } else if (!strcmp(key, "mic_test")) {
         if (!k->rec || atomic_load_explicit(&k->rec_state, memory_order_acquire) != REC_IDLE) return -1;
         k->rec_vp = k->vp;
@@ -480,11 +491,13 @@ static int get_param_rt(kar_t *k, const char *key, char *buf, int len)
                      "{\"rev\":\"%u\",\"key\":\"%d\",\"preset\":\"%s\",\"polish\":\"%d\",\"tune\":\"%d\","
                      "\"harmony\":\"%s\",\"echo\":\"%d\",\"reverb\":\"%d\",\"mix\":\"%d\",\"mic_mute\":\"%d\","
                      "\"mic_gain\":\"%.0f\",\"vkey\":\"%s\",\"vscale\":\"%s\",\"playing\":\"%d\",\"pos\":\"%.2f\","
-                     "\"dur\":\"%.2f\",\"song\":\"%d\",\"songs\":\"%d\",\"loading\":\"%d\",\"name\":\"%s\",\"msg\":\"%s\"",
+                     "\"dur\":\"%.2f\",\"song\":\"%d\",\"songs\":\"%d\",\"loading\":\"%d\",\"clash\":\"%d\",\"clashMuted\":\"%d\",\"muteReq\":\"%u\","
+                     "\"name\":\"%s\",\"msg\":\"%s\"",
                      k->rev, k->key_shift, kar_presets[k->preset].name, pct(k->vp.polish), pct(k->vp.tune),
                      kar_harmony_names[k->vp.harmony], pct(k->vp.echo), pct(k->vp.reverb), pct(k->mix), k->mic_mute,
                      k->vp.mic_gain_db, k_root_names[k->vp.root], k_scale_names[k->vp.scale], k->playing, pos_s,
-                     dur_s, s ? s->lib_index : -1, k->lib ? k->lib->count : 0, k->status_loading, name, msg);
+                     dur_s, s ? s->lib_index : -1, k->lib ? k->lib->count : 0, k->status_loading, k->mic_clash,
+                     k->mic_clash_muted, k->mute_req, name, msg);
         if (n < 0 || n >= len) return -1;
         /* the song list goes last (restore stops at long values) and only if it fits */
         int ll = k->lib && k->lib->list ? k->lib->list_len : 0;

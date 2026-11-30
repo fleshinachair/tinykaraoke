@@ -19,6 +19,10 @@ Any sample rate works (songs are converted to the Move's 44.1 kHz as they load).
 
 With TinyKaraoke open on the Move, go to `http://move.local:7700`, **Remote UI**, **Tool** tab. It has play / pause / stop and seek, the song list with search, and the voice controls (including mic gain and the tuning key and scale), kept in step with the knobs. It does not show lyrics or upload songs yet.
 
+## Another slot on your mic
+
+If a Schwung slot is also using the mic (for example Line In with effects), you would hear your voice twice. TinyKaraoke warns you on the Move and on the web page. **Click the jog wheel** to mute that slot while you sing (**Shift + click** toggles it later). It is unmuted when you leave TinyKaraoke, or the next time you open it if it closed abnormally.
+
 ## Controls
 
 | Control | Does |

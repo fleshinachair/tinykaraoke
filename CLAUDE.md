@@ -16,6 +16,8 @@ Module id `tinykaraoke`, library `tinykaraoke.so`, installs to `/data/UserData/s
 - **Every host entry point runs on the SPI audio thread** (see `src/host/plugin_api_v1.h`): no alloc, locks, I/O, logging. `engine.c` splits work: RT (`kar_render`, `kar_set_param`, `kar_get_param`) and the worker thread (`kar_worker_step`: scan, unzip, dr_mp3 decode, resample to 44.1 kHz into a PCM buffer).
 - Hand-off is lock-free: commands RT->worker via an SPSC ring; songs/libraries worker->RT via atomic pointers. Every RT entry point starts with `rt_sync` and ends with `rt_end` (bumps `rt_calls`); the worker frees a replaced pointer only when `rt_calls` has passed its stamp. Keep that pairing in any new entry point.
 - Songs are fully decoded into RAM (int16 stereo, ~42 MB for 4 min) and published at once; `frames_ready` grows while decoding, so play starts immediately and seeking is free.
+- **Mic clash:** slots whose synth reports `synth:consumes_line_input` double the voice. Only `ui.js` can reach slot params (`shadow_get_param` / `slot:muted`), so it scans, mutes on request and restores in `onUnload` (and from `muted-slots.txt` after a crash); the web page asks through the DSP (`clash_mute` -> `muteReq` in `state`).
+- `module.json` has `suspend_keeps_js` at the top level, but the host reads it from `capabilities`, so TinyKaraoke does not suspend: Back reaches `ui.js`. Moving it would hand Back to the host.
 - **Reserved keys:** the shim swallows `set_param("load"/"unload")` (it swaps the overtake DSP library itself), so the DSP never sees them and gets unloaded. Never use those as param names; songs are picked with `play_song` / `cue`.
 - `ui.js` talks to the DSP only through `host_module_get_param` (`status`, `state`, `song:<i>`, `song_name`, `meters`) and `host_module_set_param`. `src/ui/web_ui.html` (Schwung Manager, Tool tab) reads the flat-JSON `state` (the song list is its last field, pre-escaped by the worker at scan time so the audio thread only copies it) and the `rui_poll` digest, and writes `overtake_dsp:<key>`.
 
@@ -23,7 +25,6 @@ Module id `tinykaraoke`, library `tinykaraoke.so`, installs to `/data/UserData/s
 - Milestone 1 (this code): loading, decoding, playback, vocal chain, encoders, OLED HUD + song browser. Songs play on a Move.
 - Milestone 2: CD+G decoder (`300x216`, synced to `pos`), OLED lyric window that follows the wipe.
 - Milestone 3: key shifter on the worker (track is pre-rendered ahead of the playhead), pads, and the rest of `web_ui.html` (basic transport / songs / voice controls exist; still to do: in-browser CD+G lyrics synced by `rui_poll` devms, uploader, queue, meters).
-- Open issue: user reports the voice "sounds like an opera voice" (cause not yet established).
 - The "Vocoder" preset is a stand-in (hard snap + buzzy grains + fifth) until TinyVoice's `daft` vocoder is wired in.
 - Everything is tuned on synthetic signals. Judge the vocal chain by ear on a real voice.
 - Reference: Schwung source/docs snapshot at `C:/Github/TinyK/schwung` (`docs/MODULES.md` "Overtake Modules", "Remote UI for overtake tools").

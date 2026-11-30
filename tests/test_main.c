@@ -465,6 +465,10 @@ static void test_engine(void)
         CHECK(rt_get(k, "rui_poll", dg, sizeof(dg)) > 0 && strchr(dg, ':'), "rui_poll %s", dg);
         CHECK(kar_json_escape(esc, sizeof(esc), "a\"b\\c\n") == 8 && !strcmp(esc, "a\\\"b\\\\c "), "json escape: %s", esc);
         CHECK(kar_json_escape(esc, 3, "abcdef") < 0, "json escape overflow");
+        CHECK(rt_set(k, "mic_clash", "8,2") == 0 && rt_set(k, "mic_clash", "nonsense") != 0, "mic_clash parsing");
+        CHECK(rt_set(k, "clash_mute", "1") == 0, "clash_mute");
+        CHECK(rt_get(k, "state", big, sizeof(big)) > 0 &&
+              strstr(big, "\"clash\":\"8\",\"clashMuted\":\"2\",\"muteReq\":\"1\""), "clash in state: %s", big);
     }
     CHECK(rt_get(k, "meters", b, sizeof(b)) > 0 && strchr(b, '|'), "meters %s", b);
     kar_destroy(k2);

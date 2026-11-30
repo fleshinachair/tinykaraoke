@@ -96,4 +96,37 @@ const plainGet = g.host_module_get_param;
 g.host_module_get_param = k => k === "song_name" ? "A Very Long Artist Name - An Even Longer Song Title" : plainGet(k);
 tick(300);
 assert.ok(screen.some(t => t === "-3:03"), "time remaining: " + screen.join(" / "));
+
+// mic clash: slot 4 takes the line input -> prompt, click mutes, unload restores
+const slots = [{}, {}, {}, { "synth:consumes_line_input": "1", "slot:muted": "0", "slot:volume": "1.00" }];
+let note_ = "";
+g.shadow_get_param = (i, k) => slots[i][k] ?? null;
+g.shadow_set_param_timeout = (i, k, v) => { slots[i][k] = v; return true; };
+g.host_write_file = (p, v) => { note_ = v; return true; };
+g.host_read_file = () => note_;
+g.host_module_get_param = plainGet;
+dspState = { ...dspState, clash: "0", clashMuted: "0", muteReq: "0" };
+tick(250);
+assert.ok(screen.includes("Track 4 also"), "mic clash prompt: " + screen.join(" / "));
+const before = sets.length;
+cc(3, 127); tick(1);
+assert.equal(slots[3]["slot:muted"], "1", "jog click mutes the clashing slot");
+assert.equal(note_, "8", "the mute is noted on disk");
+assert.ok(!sets.slice(before).some(([k]) => k === "transport" || k === "play_song"), "that click does nothing else");
+tick(130);
+assert.ok(screen.includes("Track 4 muted"), "HUD says muted: " + screen.join(" / "));
+assert.equal(last("mic_clash"), "0,8");
+dspState = { ...dspState, clashMuted: "8", muteReq: "1" };      // the web page's button
+tick(130);
+assert.equal(slots[3]["slot:muted"], "0", "web button unmutes");
+assert.ok(screen.includes("! Track 4 uses mic") && !screen.includes("Track 4 also"), "warns without asking again: " + screen.join(" / "));
+cc(49, 127); cc(3, 127); cc(49, 0); tick(1);
+assert.equal(slots[3]["slot:muted"], "1", "Shift+click mutes again");
+g.onUnload();
+assert.equal(slots[3]["slot:muted"], "0", "leaving restores the slot");
+assert.equal(note_, "0");
+slots[3]["slot:muted"] = "1"; note_ = "8";                      // as after a crash
+g.init();
+assert.equal(slots[3]["slot:muted"], "0", "next start restores a slot left muted");
+
 console.log("ui.js: ok (" + sets.length + " writes)");

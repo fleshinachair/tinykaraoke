@@ -10,6 +10,10 @@
  *   Encoders 1-8 ..... Key, Preset, Polish, Tune, Harmony, Echo, Reverb, Mix
  *   touch an encoder . show its value        Shift + touch .. reset it
  *   Shift+Vol+Jog .... exit (the host's own escape)
+ *
+ * Mic clash: a Schwung slot whose synth takes the line input (Line In -> FX)
+ * sends a second, processed copy of the voice to the output. We warn, and a jog
+ * click mutes those slots until TinyKaraoke exits (Shift + click toggles later).
  */
 import {
     MoveMainKnob, MoveMainButton, MovePlay, MoveShift, MoveBack, MoveMenu,
@@ -52,6 +56,15 @@ let namesCount = -1;
 let songName = "";
 let marquee = 0;
 
+/* mic clash: bit i = Schwung slot i */
+const SLOTS = 4;
+const MUTE_NOTE = "/data/UserData/schwung/modules/overtake/tinykaraoke/muted-slots.txt";
+let clash = 0;                /* slots audibly using the mic */
+let ours = 0;                 /* slots we muted, and will unmute */
+let dismissed = 0;            /* slots the user chose to leave alone */
+let prompt = false;
+let muteReqSeen = null;       /* the web page's mute button, counted by the DSP */
+
 /* ------------------------------------------------------------------ DSP bridge */
 function getp(k) {
     const v = host_module_get_param(k);
@@ -85,6 +98,13 @@ function pollState() {
     try {
         const o = JSON.parse(s);
         for (const e of ENC) if (o[e.key] !== undefined) vals[e.key] = e.kind === "enum" ? o[e.key] : parseInt(o[e.key], 10);
+        if (o.muteReq !== undefined) {
+            const n = parseInt(o.muteReq, 10);
+            if (muteReqSeen !== null && n !== muteReqSeen) toggleMute();
+            muteReqSeen = n;
+        }
+        /* tell the web page; resent until the DSP has it (writes can be dropped) */
+        if (o.clash !== undefined && (+o.clash !== clash || +o.clashMuted !== ours)) setp("mic_clash", clash + "," + ours);
         dirty = true;
     } catch (err) { /* half a read: next time */ }
 }
@@ -92,6 +112,83 @@ function pollState() {
 function songAt(i) {
     if (!names.has(i)) names.set(i, getp("song:" + i) || "?");
     return names.get(i);
+}
+
+/* ------------------------------------------------------------------ other slots on the mic */
+function slotGet(i, key) {
+    const v = shadow_get_param(i, key);
+    return v === null || v === undefined ? null : String(v);
+}
+
+/* blocking where the host offers it: a dropped unmute would leave a track silent */
+function slotMute(i, on) {
+    if (typeof shadow_set_param_timeout === "function") shadow_set_param_timeout(i, "slot:muted", on ? "1" : "0", 200);
+    else shadow_set_param(i, "slot:muted", on ? "1" : "0");
+}
+
+/* remember what we muted on disk, so a crash can't leave it that way for good */
+function saveNote() {
+    if (typeof host_write_file === "function") host_write_file(MUTE_NOTE, String(ours));
+}
+
+function unmuteOurs() {
+    for (let i = 0; i < SLOTS; i++) if (ours & (1 << i)) slotMute(i, false);
+    ours = 0;
+    saveNote();
+}
+
+function restoreFromNote() {
+    if (typeof host_read_file !== "function" || typeof shadow_get_param !== "function") return;
+    ours = (parseInt(host_read_file(MUTE_NOTE) || "0", 10) || 0) & ((1 << SLOTS) - 1);
+    if (ours) unmuteOurs();
+}
+
+function scanSlots() {
+    if (typeof shadow_get_param !== "function") return;
+    let mic = 0;
+    for (let i = 0; i < SLOTS; i++) {
+        const bit = 1 << i;
+        if (slotGet(i, "synth:consumes_line_input") !== "1") continue;
+        const muted = slotGet(i, "slot:muted");
+        if (muted === "1") continue;
+        if (muted === "0" && (ours & bit)) { ours &= ~bit; dismissed |= bit; saveNote(); }   /* unmuted elsewhere */
+        const vol = slotGet(i, "slot:volume");
+        if (vol !== null && parseFloat(vol) === 0) continue;
+        if (slotGet(i, "synth:bypassed") === "1") continue;
+        mic |= bit;
+    }
+    if (mic !== clash) dirty = true;
+    clash = mic;
+    const ask = (clash & ~dismissed) !== 0;
+    if (ask !== prompt) dirty = true;
+    prompt = ask;
+}
+
+function toggleMute() {
+    if (clash) {
+        for (let i = 0; i < SLOTS; i++) if (clash & (1 << i)) slotMute(i, true);
+        ours |= clash;
+        clash = 0;
+        saveNote();
+    } else if (ours) {
+        dismissed |= ours;
+        clash = ours;
+        unmuteOurs();
+    }
+    prompt = false;
+    dirty = true;
+}
+
+function dismissPrompt() {
+    dismissed |= clash;
+    prompt = false;
+    dirty = true;
+}
+
+function trackNames(mask) {
+    const n = [];
+    for (let i = 0; i < SLOTS; i++) if (mask & (1 << i)) n.push(i + 1);
+    return (n.length > 1 ? "Tracks " : "Track ") + n.join("+");
 }
 
 /* ------------------------------------------------------------------ input */
@@ -124,12 +221,14 @@ function turnEncoder(i, d) {
 function showOverlay(i) { overlay = i; overlayUntil = tickN + 60; dirty = true; }
 
 function jogTurn(d) {
+    if (prompt) { dismissPrompt(); return; }
     if (!browsing) { browsing = true; cursor = st.song >= 0 ? st.song : cursor; }
     if (st.count > 0) cursor = Math.max(0, Math.min(st.count - 1, cursor + d));
     dirty = true;
 }
 
 function jogClick() {
+    if (prompt || (shift && (clash || ours))) { toggleMute(); return; }
     if (browsing && st.count > 0) {
         if (cursor === st.song && !st.loading) host_module_set_param("transport", "toggle");
         else host_module_set_param("play_song", String(cursor));
@@ -149,7 +248,7 @@ globalThis.onMidiMessageInternal = function (data) {
         if (d2 < 64) return;                               /* buttons: act on press only */
         if (d1 === MoveMainButton) jogClick();
         else if (d1 === MovePlay) host_module_set_param("transport", shift ? "stop" : "toggle");
-        else if (d1 === MoveBack) { browsing = false; overlay = -1; dirty = true; }
+        else if (d1 === MoveBack) { if (prompt) dismissPrompt(); browsing = false; overlay = -1; dirty = true; }
         else if (d1 === MoveMenu) host_module_set_param("rescan", "1");
         return;
     }
@@ -210,6 +309,8 @@ function drawHud() {
     else if (st.ended) line = "Finished";
     else line = st.playing ? "> Playing" : "|| Paused";
     print(0, 28, line, 1);
+    if (clash) print(0, 36, "! " + trackNames(clash) + " uses mic", 1);
+    else if (ours) print(0, 36, trackNames(ours) + " muted", 1);
 
     /* progress */
     draw_rect(0, 44, W, 5, 1);
@@ -249,11 +350,21 @@ function drawOverlay() {
     if (e.kind === "int") fill_rect(10 + Math.round((W - 20) / 2), 44, 1, 9, 1);   /* centre mark */
 }
 
+function drawPrompt() {
+    fill_rect(0, 11, W, 52, 0);
+    draw_rect(0, 11, W, 52, 1);
+    print(4, 15, trackNames(clash) + " also", 1);
+    print(4, 25, "uses your mic", 1);
+    print(4, 39, "Click: mute it", 1);
+    print(4, 50, "Turn: leave it", 1);
+}
+
 function draw() {
     clear_screen();
     drawTopBar();
     if (browsing) drawBrowser(); else drawHud();
     if (overlay >= 0) drawOverlay();
+    if (prompt) drawPrompt();
 }
 
 /* ------------------------------------------------------------------ lifecycle */
@@ -261,7 +372,12 @@ globalThis.init = function () {
     tickN = 0;
     dirty = true;
     lastEdit = -1000;
+    dismissed = 0;
+    muteReqSeen = null;
+    restoreFromNote();
 };
+
+globalThis.onUnload = function () { if (ours) unmuteOurs(); };
 
 globalThis.onResume = function () { dirty = true; st.rev = -1; };
 
@@ -270,6 +386,7 @@ globalThis.tick = function () {
     marquee++;
     flush();
     if (tickN % 6 === 1) pollStatus();
+    if (tickN % 120 === 9) scanSlots();           /* slot reads are slow round trips: every few seconds */
     if (tickN % 60 === 3) pollState();
     if (overlay >= 0 && touched.size === 0 && tickN > overlayUntil) { overlay = -1; dirty = true; }
     if (songName && tickN % 8 === 0) dirty = true;           /* marquee */

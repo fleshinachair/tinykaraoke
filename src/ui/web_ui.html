@@ -34,11 +34,18 @@
   #songs button { display:block; width:100%; text-align:left; background:none; border:0; border-bottom:1px solid var(--line); border-radius:0; overflow-wrap:anywhere; }
   #songs button:hover { background:#2a2636; }
   #songs button.on { color:var(--hot); font-weight:700; }
+  #clash { border-color:var(--hot); display:flex; gap:12px; align-items:center; justify-content:space-between; flex-wrap:wrap; }
+  #clash[hidden] { display:none; }
   #mute.on { background:var(--hot); border-color:var(--hot); color:#1a0710; }
 </style>
 </head>
 <body>
 <div class="wrap">
+  <section class="panel" id="clash" role="alert" hidden>
+    <span id="clash_text"></span>
+    <button id="clash_btn" type="button"></button>
+  </section>
+
   <section class="panel">
     <div id="title">Connecting to the Move&hellip;</div>
     <div id="msg"></div>
@@ -138,6 +145,22 @@ function drawPosition() {
 function drawTransport() {
   $("play").textContent = playing ? "Pause" : "Play";
 }
+function trackNames(mask) {
+  var n = [];
+  for (var i = 0; i < 4; i++) if (mask & (1 << i)) n.push(i + 1);
+  return (n.length > 1 ? "Tracks " : "Track ") + n.join(" and ");
+}
+var clash = 0, clashMuted = 0;
+function drawClash() {
+  $("clash").hidden = !(clash || clashMuted);
+  if (clash) {
+    $("clash_text").textContent = trackNames(clash) + " in Schwung also uses your mic, so you hear your voice twice.";
+    $("clash_btn").textContent = "Mute while singing";
+  } else if (clashMuted) {
+    $("clash_text").textContent = trackNames(clashMuted) + " muted until you leave TinyKaraoke.";
+    $("clash_btn").textContent = "Unmute";
+  }
+}
 function drawSongs() {
   var q = $("search").value.toLowerCase();
   var ul = $("songs");
@@ -176,6 +199,7 @@ function onParams(params) {
     $("mute").textContent = muted ? "Mic muted" : "Mute mic";
     $("mute").setAttribute("aria-pressed", String(muted));
   }
+  if (s.clash !== undefined) { clash = Number(s.clash); clashMuted = Number(s.clashMuted); drawClash(); }
   if (s.msg !== undefined) $("msg").textContent = s.msg === s.name ? "" : s.msg;
 
   var redraw = false;
@@ -230,6 +254,7 @@ $("seek").addEventListener("change", function () {
   send("seek", pos.toFixed(2));
 });
 $("search").addEventListener("input", drawSongs);
+$("clash_btn").addEventListener("click", function () { send("clash_mute", "1"); });
 $("mictest").addEventListener("click", function () {
   var b = $("mictest");
   send("mic_test", "1");
