@@ -206,9 +206,15 @@ assert.equal(slots[3]["slot:muted"], "0", "next start restores a slot left muted
     padsReading = "-90.0|0|-1|0|0|0|2|-1";
     tick(10);
     assert.deepEqual(row(2), [120, 120, 0, 0, 0, 0, 0, 0], "the last second in white");
-    padsReading = "-30.0|0|1|0|0|0|0|560";                 // singing a line: the row goes dark
+    padsReading = "-30.0|0|1|0|0|0|0|560";                 // singing a line, 56% through
     tick(10);
-    assert.deepEqual(row(2), [0, 0, 0, 0, 0, 0, 0, 0], "dark while singing: " + row(2));
+    assert.deepEqual(row(2), [7, 7, 7, 7, 77, 0, 0, 0], "line progress: " + row(2));
+    padsReading = "-30.0|0|1|0|0|0|0|480";                 // a small step back (the page turning): held
+    tick(10);
+    assert.deepEqual(row(2), [7, 7, 7, 7, 77, 0, 0, 0], "no flick back: " + row(2));
+    padsReading = "-30.0|0|1|0|0|0|0|20";                  // the next line: starts again
+    tick(10);
+    assert.deepEqual(row(2), [0, 0, 0, 0, 0, 0, 0, 0], "a new line: " + row(2));
     padsReading = "-3.0|1|0|1|0|0|0|-1";                   // clipped, gate shut, a howl caught
     tick(4);
     assert.deepEqual(row(3), [20, 20, 20, 20, 20, 20, 20, 20], "a howl caught: violet flash");

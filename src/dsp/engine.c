@@ -70,7 +70,7 @@ struct kar {
     uint32_t spk_seen;               /* catches already announced (rev) */
     float mic_lvl;                   /* pads: mic peak after the input gain, falling 300 ms */
     int   mic_clip;                  /* pads: samples left to show a clip */
-    float cents_avg;                 /* pads: sung cents from the nearest in-key note, averaged ~80 ms */
+    float cents_avg;                 /* pads: sung cents from the nearest in-key note, averaged ~150 ms */
     int   cents_on;                  /* ... while voiced */
     limiter_t lim;
     float mic[KAR_MAX_BLOCK], vl[KAR_MAX_BLOCK], vr[KAR_MAX_BLOCK], ol[KAR_MAX_BLOCK], orr[KAR_MAX_BLOCK];
@@ -302,7 +302,7 @@ void kar_render(kar_t *k, const int16_t *mic_in, int16_t *out, int frames)
         if (k->vocal.meter_voiced) {      /* the tuner pads: steady, not one block's reading */
             const float c = k->vocal.meter_cents;
             if (!k->cents_on || fabsf(c - k->cents_avg) > 50.0f) k->cents_avg = c;   /* a new note, or across the half-step */
-            else k->cents_avg += (1.0f - expf(-(float)n / (0.08f * k->sr))) * (c - k->cents_avg);
+            else k->cents_avg += (1.0f - expf(-(float)n / (0.15f * k->sr))) * (c - k->cents_avg);
             k->cents_on = 1;
         } else k->cents_on = 0;
         if (k->spk.on) spk_process(&k->spk, k->vl, k->vr, n);

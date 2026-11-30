@@ -14,8 +14,8 @@
  *
  * Pads, bottom row to top: the 8 vocal presets (tap one), a tuner (a needle:
  * left = flat, right = sharp; green = within 10 cents of the nearest note of
- * the voice key, yellow 25, red further), the lyrics count-in (before the
- * first line and after any gap of 5 s or more; dark while singing), and the mic
+ * the voice key, yellow 25, red further), the lyrics (a count-in before the
+ * first line and after any gap of 5 s or more, then how far the line is sung), and the mic
  * level (red at the top = the mic clipped; dim = speaker mode's gate is shut;
  * a violet flash = a howl was caught). With the song list open (turn the jog,
  * or Shift + any pad) the 32 pads are songs: tap one to pick it, tap it again
@@ -165,7 +165,11 @@ function pollPads() {
     const catches = +f[3];
     if (padCatches >= 0 && catches > padCatches) flashUntil = tickN + 24;
     padCatches = catches;
-    pad.voiced = f[4] === "1" && pad.db > -50; pad.cents = +f[5]; pad.cue = +f[6]; pad.prog = +f[7];
+    pad.voiced = f[4] === "1" && pad.db > -50; pad.cents = +f[5]; pad.cue = +f[6];
+    /* line progress only goes forward, or back to the start of a new line: a small step
+     * back is the page turning at the end of a line, and would flick a pad off and on */
+    const pr = +f[7];
+    if (pr < 0 || pad.prog < 0 || pr >= pad.prog || pad.prog - pr > 300) pad.prog = pr;
     /* the tuner holds steady: on after 2 voiced readings, off after 5 without; the needle smoothed */
     if (pad.voiced) {
         tuneCents = pad.cents;                        /* already averaged by the DSP */
@@ -201,9 +205,16 @@ function padsPlaying() {
             else { setPad(1, lo, f < 0.5 ? hue : dark(hue)); setPad(1, lo + 1, f < 0.5 ? dark(hue) : hue); }
         }
     }
-    /* row 2: the count-in to the next line; dark while singing (a per-line sweep
-     * is every 1.5-2 s: too busy beside the screen's underline) */
-    for (let i = 0; i < 8; i++) setPad(2, i, i < pad.cue ? (pad.cue > 2 ? CYAN : WHITE) : 0);
+    /* row 2: the lyrics: counting in, or how far the line being sung has got */
+    for (let i = 0; i < 8; i++) {
+        let c = 0;
+        if (pad.cue > 0) c = i < pad.cue ? (pad.cue > 2 ? CYAN : WHITE) : 0;
+        else if (pad.prog >= 0) {
+            const at = pad.prog * 8 / 1000;
+            c = i < Math.floor(at) ? YELLOW : i === Math.floor(at) && at - i >= 0.25 ? dark(YELLOW) : 0;
+        }
+        setPad(2, i, c);
+    }
     /* row 3: the mic */
     const shut = pad.gate === 0;
     for (let i = 0; i < 8; i++) {
