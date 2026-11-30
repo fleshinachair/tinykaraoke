@@ -1,0 +1,6 @@
+* text=auto eol=lf
+*.mp3 binary
+*.zip binary
+*.cdg binary
+*.CDG binary
+*.png binary
