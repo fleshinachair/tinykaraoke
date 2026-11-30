@@ -18,6 +18,7 @@
 #define KAR_SCAN_DEPTH 3
 #define KAR_MAX_SONGS  20000
 #define KAR_MAX_FILE   (64u << 20)   /* largest song file we read (64 MB) */
+#define KAR_LIST_MAX   49152         /* bytes of song names offered to the Remote UI (64 KB param buffer) */
 
 enum { KAR_KIND_ZIP = 0, KAR_KIND_LOOSE = 1 };
 
@@ -32,6 +33,8 @@ typedef struct {
     int        count;
     int        skipped_mp3;          /* loose .mp3 files without a .cdg */
     kar_entry *e;
+    char      *list;                 /* names as JSON-string content joined by an escaped newline, built at scan time */
+    int        list_len;
 } kar_library;
 
 /* Scan the given folders (missing ones are skipped). Returns a new library, sorted by name. */
@@ -41,6 +44,10 @@ void         kar_library_free(kar_library *lib);
 /* Read a song's two files into heap buffers (free with free()). Returns 0, or -1 with err set. */
 int kar_song_files(const kar_entry *e, uint8_t **mp3, size_t *mp3_len,
                    uint8_t **cdg, size_t *cdg_len, char *err, int errlen);
+
+/* Escape s as the inside of a JSON string. Returns the length written (always terminated),
+ * or -1 if cap is too small. No allocation: safe on the audio thread. */
+int kar_json_escape(char *out, int cap, const char *s);
 
 /* helpers, exposed for tests */
 int kar_strcasecmp(const char *a, const char *b);

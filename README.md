@@ -2,7 +2,7 @@
 
 **A karaoke machine in your Ableton Move.** Load MP3+G karaoke songs, sing into the Move's mic or line input, and shape your voice with eight knobs: polish, pitch tune, harmony, echo and reverb, built on the vocal engine from TinyVoice.
 
-TinyKaraoke is an overtake module for [Schwung](https://github.com/charlesvestal/schwung). **v0.1.0 is an early development build**: songs, playback and the vocal chain work; lyrics on screen, key shift and the browser remote are still to come.
+TinyKaraoke is an overtake module for [Schwung](https://github.com/charlesvestal/schwung). **v0.1.0 is an early development build**: songs, playback, the vocal chain and a browser remote work; lyrics on screen and key shift are still to come.
 
 ## Songs
 
@@ -14,6 +14,10 @@ TinyKaraoke plays standard **MP3+G** files:
 Upload them in Schwung Manager (`http://move.local:7700`, **Modules → TinyKaraoke → Assets**), or copy them into `/data/UserData/schwung/modules/overtake/tinykaraoke/songs/` or `/data/UserData/UserLibrary/Karaoke/`. Sub-folders are fine. Press **Menu** on the Move to rescan. Updating TinyKaraoke keeps your songs; uninstalling it deletes the `songs/` folder inside it.
 
 Any sample rate works (songs are converted to the Move's 44.1 kHz as they load).
+
+## Browser remote
+
+With TinyKaraoke open on the Move, go to `http://move.local:7700`, **Remote UI**, **Tool** tab. It has play / pause / stop and seek, the song list with search, and the voice controls (including mic gain and the tuning key and scale), kept in step with the knobs. It does not show lyrics or upload songs yet.
 
 ## Controls
 
@@ -34,7 +38,7 @@ Any sample rate works (songs are converted to the Move's 44.1 kHz as they load).
 | Touch a knob | Shows its value. **Shift + touch**: reset it |
 | Shift + Volume + Jog click | Exit (Schwung's own escape) |
 
-Pitch Tune and the +3rd / +5th harmonies are chromatic until you set a key and scale (coming in the browser remote).
+Pitch Tune and the +3rd / +5th harmonies are chromatic until you set a key and scale in the browser remote.
 
 **Feedback warning:** the built-in mic next to the Move's speakers will howl. Use headphones or external speakers.
 

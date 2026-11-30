@@ -146,6 +146,37 @@ static int cmp_entry(const void *a, const void *b)
     return c ? c : strcmp(x->path, y->path);
 }
 
+int kar_json_escape(char *out, int cap, const char *s)
+{
+    int n = 0;
+    for (; *s; s++) {
+        unsigned char c = (unsigned char)*s;
+        if (n + 3 > cap) { if (cap > 0) out[cap - 1] = '\0'; return -1; }
+        if (c == '"' || c == '\\') out[n++] = '\\';
+        out[n++] = c < 0x20 ? ' ' : (char)c;
+    }
+    if (n >= cap) return -1;
+    out[n] = '\0';
+    return n;
+}
+
+static void build_list(kar_library *lib)
+{
+    lib->list = malloc(KAR_LIST_MAX);
+    if (!lib->list) return;
+    int n = 0;
+    for (int i = 0; i < lib->count; i++) {
+        char one[KAR_NAME_MAX * 2 + 1];
+        int len = kar_json_escape(one, (int)sizeof(one), lib->e[i].name);
+        if (len < 0 || n + len + 3 > KAR_LIST_MAX) break;
+        if (i) { lib->list[n++] = '\\'; lib->list[n++] = 'n'; }
+        memcpy(lib->list + n, one, (size_t)len);
+        n += len;
+    }
+    lib->list[n] = '\0';
+    lib->list_len = n;
+}
+
 kar_library *kar_library_scan(const char *const *dirs, int ndirs)
 {
     scan_t s = {0};
@@ -156,6 +187,7 @@ kar_library *kar_library_scan(const char *const *dirs, int ndirs)
     lib->count = s.n;
     lib->skipped_mp3 = s.skipped;
     lib->e = s.e;
+    build_list(lib);
     return lib;
 }
 
@@ -163,6 +195,7 @@ void kar_library_free(kar_library *lib)
 {
     if (!lib) return;
     free(lib->e);
+    free(lib->list);
     free(lib);
 }
 

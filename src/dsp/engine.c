@@ -42,6 +42,10 @@ const char *const kar_harmony_names[KAR_HARM_COUNT] = { "Off", "-1 Oct", "+3rd",
 static const char *const k_root_names[12] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
 static const char *const k_scale_names[5] = { "Chromatic", "Major", "Minor", "Pentatonic", "Dorian" };
 
+/* Mic test: raw mic L/R as the host delivers it, next to our output L/R. */
+#define REC_FRAMES (6 * 44100)
+enum { REC_IDLE = 0, REC_ON, REC_FULL };
+
 struct kar {
     float sr;
     char  dirs[KAR_DIRS][KAR_PATH_MAX];
@@ -63,6 +67,15 @@ struct kar {
     float vgain, tgain;              /* smoothed mix gains */
     float track_env;                 /* track level follower (beat pulse) */
     uint32_t rev;                    /* bumps on every user-visible change */
+    uint64_t frames_rendered;        /* free-running device clock for rui_poll */
+    /* mic test: RT owns these while rec_state is REC_ON, the worker while REC_FULL */
+    int16_t *rec;                    /* REC_FRAMES x 4 channels */
+    uint32_t rec_pos;
+    vocal_params rec_vp;             /* the settings in force when the test started */
+    float rec_mix;
+    int   rec_preset, rec_mute;
+    _Atomic int rec_state;
+    char  rec_dir[KAR_PATH_MAX];
     char  status_copy[96];
     int   status_loading;
 
@@ -192,6 +205,7 @@ static uint32_t song_total(const kar_song *s)
 void kar_render(kar_t *k, const int16_t *mic_in, int16_t *out, int frames)
 {
     rt_sync(k);
+    k->frames_rendered += (uint64_t)(frames > 0 ? frames : 0);
     vocal_set(&k->vocal, &k->vp);
     const float vg_goal = k->mic_mute ? 0.0f : (k->mix < 0.5f ? 2.0f * k->mix : 1.0f);
     const float tg_goal = k->mix > 0.5f ? 2.0f * (1.0f - k->mix) : 1.0f;
@@ -241,6 +255,16 @@ void kar_render(kar_t *k, const int16_t *mic_in, int16_t *out, int frames)
         for (int i = 0; i < n; i++) {
             out[2 * (done + i)] = (int16_t)lrintf(k->ol[i] * 32767.0f);
             out[2 * (done + i) + 1] = (int16_t)lrintf(k->orr[i] * 32767.0f);
+        }
+        if (atomic_load_explicit(&k->rec_state, memory_order_relaxed) == REC_ON) {
+            for (int i = 0; i < n && k->rec_pos < REC_FRAMES; i++, k->rec_pos++) {
+                int16_t *d = k->rec + 4 * (size_t)k->rec_pos;
+                d[0] = mi ? mi[2 * i] : 0;
+                d[1] = mi ? mi[2 * i + 1] : 0;
+                d[2] = out[2 * (done + i)];
+                d[3] = out[2 * (done + i) + 1];
+            }
+            if (k->rec_pos >= REC_FRAMES) atomic_store_explicit(&k->rec_state, REC_FULL, memory_order_release);
         }
         done += n;
     }
@@ -337,6 +361,14 @@ static int set_param_rt(kar_t *k, const char *key, const char *val)
         else if (!strcmp(val, "preset")) apply_preset(k, k->preset);
         else if (!strcmp(val, "mic_gain")) k->vp.mic_gain_db = 0.0f;
         else return -1;
+    } else if (!strcmp(key, "mic_test")) {
+        if (!k->rec || atomic_load_explicit(&k->rec_state, memory_order_acquire) != REC_IDLE) return -1;
+        k->rec_vp = k->vp;
+        k->rec_mix = k->mix;
+        k->rec_preset = k->preset;
+        k->rec_mute = k->mic_mute;
+        k->rec_pos = 0;
+        atomic_store_explicit(&k->rec_state, REC_ON, memory_order_release);
     } else if (!strcmp(key, "rescan")) {
         send_cmd(k, KAR_CMD_RESCAN, 0, 0);
     } else if (!strcmp(key, "state")) {
@@ -431,17 +463,41 @@ static int get_param_rt(kar_t *k, const char *key, char *buf, int len)
     else if (!strcmp(key, "mic_gain")) n = snprintf(buf, (size_t)len, "%.0f", k->vp.mic_gain_db);
     else if (!strcmp(key, "vkey")) n = snprintf(buf, (size_t)len, "%s", k_root_names[k->vp.root]);
     else if (!strcmp(key, "vscale")) n = snprintf(buf, (size_t)len, "%s", k_scale_names[k->vp.scale]);
-    else if (!strcmp(key, "state")) {
+    else if (!strcmp(key, "rui_poll")) {
+        /* Remote UI digest, rev:on:tick:bpm[:devms]; tick = playhead in ms. Byte-stable while stopped. */
+        unsigned ms = (unsigned)((double)k->pos * 1000.0 / KAR_SR);
+        if (k->playing)
+            n = snprintf(buf, (size_t)len, "%u:1:%u:120:%llu", k->rev, ms,
+                         (unsigned long long)((double)k->frames_rendered * 1000.0 / KAR_SR));
+        else
+            n = snprintf(buf, (size_t)len, "%u:0:%u:120", k->rev, ms);
+    } else if (!strcmp(key, "state")) {
         /* flat object of string values: what the Remote UI and the saved state read */
+        char name[KAR_NAME_MAX * 2 + 1], msg[2 * sizeof(k->status_copy) + 1];
+        if (kar_json_escape(name, (int)sizeof(name), s ? s->name : "") < 0) name[0] = '\0';
+        if (kar_json_escape(msg, (int)sizeof(msg), k->status_copy) < 0) msg[0] = '\0';
         n = snprintf(buf, (size_t)len,
                      "{\"rev\":\"%u\",\"key\":\"%d\",\"preset\":\"%s\",\"polish\":\"%d\",\"tune\":\"%d\","
                      "\"harmony\":\"%s\",\"echo\":\"%d\",\"reverb\":\"%d\",\"mix\":\"%d\",\"mic_mute\":\"%d\","
                      "\"mic_gain\":\"%.0f\",\"vkey\":\"%s\",\"vscale\":\"%s\",\"playing\":\"%d\",\"pos\":\"%.2f\","
-                     "\"dur\":\"%.2f\",\"song\":\"%d\",\"songs\":\"%d\",\"loading\":\"%d\"}",
+                     "\"dur\":\"%.2f\",\"song\":\"%d\",\"songs\":\"%d\",\"loading\":\"%d\",\"name\":\"%s\",\"msg\":\"%s\"",
                      k->rev, k->key_shift, kar_presets[k->preset].name, pct(k->vp.polish), pct(k->vp.tune),
                      kar_harmony_names[k->vp.harmony], pct(k->vp.echo), pct(k->vp.reverb), pct(k->mix), k->mic_mute,
                      k->vp.mic_gain_db, k_root_names[k->vp.root], k_scale_names[k->vp.scale], k->playing, pos_s,
-                     dur_s, s ? s->lib_index : -1, k->lib ? k->lib->count : 0, k->status_loading);
+                     dur_s, s ? s->lib_index : -1, k->lib ? k->lib->count : 0, k->status_loading, name, msg);
+        if (n < 0 || n >= len) return -1;
+        /* the song list goes last (restore stops at long values) and only if it fits */
+        int ll = k->lib && k->lib->list ? k->lib->list_len : 0;
+        if (ll && n + ll + 12 < len) {
+            memcpy(buf + n, ",\"list\":\"", 9);
+            n += 9;
+            memcpy(buf + n, k->lib->list, (size_t)ll);
+            n += ll;
+            buf[n++] = '"';
+        }
+        if (n + 2 > len) return -1;
+        buf[n++] = '}';
+        buf[n] = '\0';
     } else return -1;
     if (n < 0 || n >= len) return -1;
     return n;
@@ -625,9 +681,48 @@ static void dec_step(kar_t *k)
     }
 }
 
+static void put_le(FILE *f, uint32_t v, int bytes)
+{
+    for (int i = 0; i < bytes; i++) fputc((int)((v >> (8 * i)) & 0xFF), f);
+}
+
+/* Worker: write debug-capture.wav (4 channels: mic L, mic R, out L, out R) and the settings. */
+static int save_mic_test(kar_t *k)
+{
+    if (atomic_load_explicit(&k->rec_state, memory_order_acquire) != REC_FULL) return 0;
+    char path[KAR_PATH_MAX + 32];
+    snprintf(path, sizeof(path), "%s/debug-capture.wav", k->rec_dir);
+    FILE *f = fopen(path, "wb");
+    int ok = f != NULL;
+    if (f) {
+        const uint32_t bytes = REC_FRAMES * 8u;
+        fwrite("RIFF", 1, 4, f); put_le(f, 36 + bytes, 4); fwrite("WAVEfmt ", 1, 8, f);
+        put_le(f, 16, 4); put_le(f, 1, 2); put_le(f, 4, 2); put_le(f, 44100, 4);
+        put_le(f, 44100 * 8, 4); put_le(f, 8, 2); put_le(f, 16, 2);
+        fwrite("data", 1, 4, f); put_le(f, bytes, 4);
+        ok = fwrite(k->rec, 8, REC_FRAMES, f) == REC_FRAMES;    /* the device is little-endian */
+        ok = fclose(f) == 0 && ok;
+    }
+    snprintf(path, sizeof(path), "%s/debug-capture.txt", k->rec_dir);
+    f = fopen(path, "wb");
+    if (f) {
+        const vocal_params *p = &k->rec_vp;
+        fprintf(f, "preset=%s polish=%.2f tune=%.2f harmony=%s echo=%.2f reverb=%.2f mix=%.2f mic_mute=%d\n"
+                   "mic_gain=%.1f shift=%.1f formant=%.1f follow=%.1f root=%d scale=%d\n",
+                kar_presets[k->rec_preset].name, p->polish, p->tune, kar_harmony_names[p->harmony], p->echo,
+                p->reverb, k->rec_mix, k->rec_mute, p->mic_gain_db, p->shift_st, p->formant_st, p->follow_st,
+                p->root, p->scale);
+        fclose(f);
+    }
+    set_status(k, 0, "%s", ok ? "Mic test saved" : "Mic test: could not save");
+    atomic_store_explicit(&k->rec_state, REC_IDLE, memory_order_release);
+    return 1;
+}
+
 int kar_worker_step(kar_t *k)
 {
     int did = free_retired(k);
+    did |= save_mic_test(k);
     uint32_t r = atomic_load_explicit(&k->cmd_r, memory_order_relaxed);
     uint32_t w = atomic_load_explicit(&k->cmd_w, memory_order_acquire);
     if (r != w) {
@@ -679,6 +774,8 @@ kar_t *kar_create(const char *module_dir, const char *extra_dir, int start_threa
     k->dec_out_cap = (int)((double)(DECODE_CHUNK + 2 * RS_TAPS) * KAR_SR / 8000.0) + 64;
     k->dec_out = malloc((size_t)k->dec_out_cap * 2 * sizeof(int16_t));
     if (!k->dec_out) { free(k); return NULL; }
+    snprintf(k->rec_dir, sizeof(k->rec_dir), "%s", module_dir ? module_dir : ".");
+    k->rec = calloc(REC_FRAMES, 4 * sizeof(int16_t));      /* optional: without it the mic test refuses */
     set_status(k, 1, "Starting%s", "");
     send_cmd(k, KAR_CMD_RESCAN, 0, 0);
     if (start_thread) {
@@ -708,5 +805,6 @@ void kar_destroy(kar_t *k)
     if (!s_seen) song_free(s);
     if (!l_seen) kar_library_free(l);
     free(k->dec_out);
+    free(k->rec);
     free(k);
 }

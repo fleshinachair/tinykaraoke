@@ -1,0 +1,250 @@
+<!doctype html>
+<!-- Copyright (c) 2026 Mathew Taylor - Licensed under GPL-3.0-only -->
+<!-- TinyKaraoke browser remote (Schwung Manager, Tool tab). Talks to the DSP through "overtake_dsp:<key>". -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TinyKaraoke</title>
+<style>
+  :root { --bg:#14121a; --panel:#1f1c28; --line:#34303f; --ink:#f1eef7; --dim:#9d96ad; --hot:#ff4f9a; --cool:#4fd8ff; }
+  * { box-sizing: border-box; }
+  body { margin:0; padding:16px; background:var(--bg); color:var(--ink); font:15px/1.4 system-ui, sans-serif; }
+  .wrap { max-width:900px; margin:0 auto; display:grid; gap:12px; }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:14px; min-width:0; }
+  h2 { margin:0 0 10px; font-size:12px; letter-spacing:.1em; text-transform:uppercase; color:var(--dim); }
+  #title { font-size:22px; font-weight:700; overflow-wrap:anywhere; }
+  #msg { color:var(--dim); font-size:13px; min-height:18px; }
+  .time { display:flex; justify-content:space-between; color:var(--dim); font-variant-numeric:tabular-nums; font-size:13px; }
+  input[type=range] { width:100%; accent-color:var(--hot); }
+  input[type=range]:disabled { opacity:.35; }
+  button, select, input[type=search] { font:inherit; color:var(--ink); background:#2a2636; border:1px solid var(--line); border-radius:8px; padding:8px 12px; }
+  button { cursor:pointer; }
+  button:hover { border-color:var(--cool); }
+  :focus-visible { outline:2px solid var(--cool); outline-offset:2px; }
+  .transport { display:flex; gap:8px; flex-wrap:wrap; margin-top:10px; }
+  #play { background:var(--hot); border-color:var(--hot); color:#1a0710; font-weight:700; min-width:110px; }
+  .controls { display:grid; grid-template-columns:repeat(auto-fit, minmax(230px, 1fr)); gap:12px 20px; }
+  .ctl label { display:flex; justify-content:space-between; gap:8px; font-size:13px; margin-bottom:4px; }
+  .ctl output { color:var(--cool); font-variant-numeric:tabular-nums; }
+  .ctl select { width:100%; }
+  .hint { color:var(--dim); font-size:12px; margin:10px 0 0; }
+  #search { width:100%; margin-bottom:8px; }
+  #songs { list-style:none; margin:0; padding:0; max-height:320px; overflow-y:auto; }
+  #songs button { display:block; width:100%; text-align:left; background:none; border:0; border-bottom:1px solid var(--line); border-radius:0; overflow-wrap:anywhere; }
+  #songs button:hover { background:#2a2636; }
+  #songs button.on { color:var(--hot); font-weight:700; }
+  #mute.on { background:var(--hot); border-color:var(--hot); color:#1a0710; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <section class="panel">
+    <div id="title">Connecting to the Move&hellip;</div>
+    <div id="msg"></div>
+    <input id="seek" type="range" min="0" max="1" step="0.1" value="0" aria-label="Position in song" disabled>
+    <div class="time"><span id="pos">0:00</span><span id="dur">0:00</span></div>
+    <div class="transport">
+      <button id="play" type="button">Play</button>
+      <button id="restart" type="button">Restart</button>
+      <button id="stop" type="button">Stop</button>
+      <button id="rescan" type="button">Rescan songs</button>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>Voice</h2>
+    <div class="controls">
+      <div class="ctl"><label for="preset">Vocal preset</label>
+        <select id="preset">
+          <option>Clean Studio</option><option>Classic Pub K</option><option>Arena Ballad</option><option>Pop Polish</option>
+          <option>90s Hard Tune</option><option>Octave Duet</option><option>Vocoder</option><option>Monster/Chipmunk</option>
+        </select></div>
+      <div class="ctl"><label for="harmony">Harmony / formant</label>
+        <select id="harmony"><option>Off</option><option>-1 Oct</option><option>+3rd</option><option>+5th</option><option>Formant -</option><option>Formant +</option></select></div>
+      <div class="ctl"><label for="polish">Polish / comp <output id="polish_v"></output></label><input id="polish" type="range" min="0" max="100"></div>
+      <div class="ctl"><label for="tune">Pitch tune <output id="tune_v"></output></label><input id="tune" type="range" min="0" max="100"></div>
+      <div class="ctl"><label for="echo">Echo / delay <output id="echo_v"></output></label><input id="echo" type="range" min="0" max="100"></div>
+      <div class="ctl"><label for="reverb">Reverb <output id="reverb_v"></output></label><input id="reverb" type="range" min="0" max="100"></div>
+      <div class="ctl"><label for="mix">Mic / track mix <output id="mix_v"></output></label><input id="mix" type="range" min="0" max="100"></div>
+      <div class="ctl"><label for="mic_gain">Mic gain <output id="mic_gain_v"></output></label><input id="mic_gain" type="range" min="-12" max="24"></div>
+      <div class="ctl"><label for="vkey">Tuning key</label>
+        <select id="vkey"><option>C</option><option>C#</option><option>D</option><option>D#</option><option>E</option><option>F</option><option>F#</option><option>G</option><option>G#</option><option>A</option><option>A#</option><option>B</option></select></div>
+      <div class="ctl"><label for="vscale">Tuning scale</label>
+        <select id="vscale"><option>Chromatic</option><option>Major</option><option>Minor</option><option>Pentatonic</option><option>Dorian</option></select></div>
+      <div class="ctl"><label for="key">Track key <output id="key_v">not yet</output></label><input id="key" type="range" min="-6" max="6" value="0" disabled></div>
+      <div class="ctl"><label>Microphone</label><button id="mute" type="button" aria-pressed="false">Mute mic</button></div>
+    </div>
+    <div class="transport">
+      <button id="mictest" type="button">Record a 6-second mic test</button>
+    </div>
+    <p class="hint">The mic test saves your voice, before and after processing, to debug-capture.wav in TinyKaraoke's folder on the Move. Each test replaces the last.</p>
+    <p class="hint">Double-click a slider to reset it. Pitch tune and the 3rd / 5th harmonies follow the tuning key and scale. Changing the track key arrives in a later version.</p>
+  </section>
+
+  <section class="panel">
+    <h2>Songs <span id="count"></span></h2>
+    <input id="search" type="search" placeholder="Search songs" aria-label="Search songs">
+    <ul id="songs"></ul>
+  </section>
+</div>
+
+<script src="/static/schwung-remote-api.js"></script>
+<script>
+(function () {
+"use strict";
+var R = window.schwungRemote;
+var P = "overtake_dsp:";
+var SLIDERS = ["polish", "tune", "echo", "reverb", "mix", "mic_gain"];
+var SELECTS = ["preset", "harmony", "vkey", "vscale"];
+var $ = function (id) { return document.getElementById(id); };
+
+var song = -1, playing = false, pos = 0, posAt = 0, dur = 0, muted = false;
+var songs = [], listText = null, held = {}, pending = {}, timer = null;
+
+function now() { return Date.now(); }
+function send(key, value) { if (R) R.setParam(P + key, String(value)); }
+/* a dragged slider fires far faster than the device needs: one write per key per 60 ms */
+function sendSoon(key, value) {
+  pending[key] = value;
+  if (timer) return;
+  timer = setTimeout(function () {
+    var p = pending; pending = {}; timer = null;
+    for (var k in p) send(k, p[k]);
+  }, 60);
+}
+/* ignore the device's echo of a control that is being moved here */
+function hold(key) { held[key] = now() + 800; }
+function isHeld(key) { return held[key] && now() < held[key]; }
+
+function clock(s) {
+  s = Math.max(0, Math.floor(s));
+  var sec = s % 60;
+  return Math.floor(s / 60) + ":" + (sec < 10 ? "0" : "") + sec;
+}
+function showValue(key, v) {
+  var out = $(key + "_v");
+  if (!out) return;
+  if (key === "mic_gain") out.textContent = (v > 0 ? "+" : "") + v + " dB";
+  else if (key === "mix") out.textContent = v == 50 ? "both full" : v < 50 ? "mic " + (v * 2) + "%" : "track " + ((100 - v) * 2) + "%";
+  else out.textContent = v + "%";
+}
+function drawPosition() {
+  var p = playing ? pos + (now() - posAt) / 1000 : pos;
+  if (dur > 0 && p > dur) p = dur;
+  $("pos").textContent = clock(p);
+  if (!isHeld("seek")) $("seek").value = p;
+}
+function drawTransport() {
+  $("play").textContent = playing ? "Pause" : "Play";
+}
+function drawSongs() {
+  var q = $("search").value.toLowerCase();
+  var ul = $("songs");
+  ul.textContent = "";
+  var shown = 0;
+  songs.forEach(function (name, i) {
+    if (q && name.toLowerCase().indexOf(q) < 0) return;
+    if (shown >= 500) return;
+    shown++;
+    var li = document.createElement("li");
+    var b = document.createElement("button");
+    b.type = "button";
+    b.textContent = name;
+    if (i === song) b.className = "on";
+    b.addEventListener("click", function () { send("play_song", i); });
+    li.appendChild(b);
+    ul.appendChild(li);
+  });
+  if (!songs.length) ul.textContent = "No songs yet. Upload MP3+G files under Modules → TinyKaraoke → Assets, then press Rescan.";
+}
+
+function onParams(params) {
+  var s = {};
+  for (var k in params) if (k.indexOf(P) === 0) s[k.slice(P.length)] = params[k];
+
+  SLIDERS.forEach(function (key) {
+    if (s[key] === undefined || isHeld(key)) return;
+    $(key).value = s[key];
+    showValue(key, Number(s[key]));
+  });
+  SELECTS.forEach(function (key) { if (s[key] !== undefined && !isHeld(key)) $(key).value = s[key]; });
+
+  if (s.mic_mute !== undefined) {
+    muted = s.mic_mute === "1";
+    $("mute").className = muted ? "on" : "";
+    $("mute").textContent = muted ? "Mic muted" : "Mute mic";
+    $("mute").setAttribute("aria-pressed", String(muted));
+  }
+  if (s.msg !== undefined) $("msg").textContent = s.msg === s.name ? "" : s.msg;
+
+  var redraw = false;
+  if (s.song !== undefined && Number(s.song) !== song) { song = Number(s.song); redraw = true; }
+  if (s.songs !== undefined) {
+    $("count").textContent = "(" + s.songs + ")";
+    if (s.songs === "0") { s.list = ""; }
+  }
+  if (s.list !== undefined && s.list !== listText) {
+    listText = s.list;
+    songs = listText ? listText.split("\n") : [];
+    redraw = true;
+  }
+  if (redraw) drawSongs();
+
+  if (s.name !== undefined) $("title").textContent = s.name || "Pick a song";
+  if (s.dur !== undefined) {
+    dur = Number(s.dur);
+    $("seek").max = dur || 1;
+    $("seek").disabled = !(dur > 0);
+    $("dur").textContent = clock(dur);
+  }
+  if (s.pos !== undefined) { pos = Number(s.pos); posAt = now(); }
+  if (s.playing !== undefined) playing = s.playing === "1";
+  /* playhead pushes: "on:positionMs:bpm[:deviceMs]" */
+  if (s.rui_play !== undefined) {
+    var f = s.rui_play.split(":");
+    playing = f[0] === "1";
+    pos = Number(f[1]) / 1000;
+    posAt = now();
+  }
+  drawTransport();
+  drawPosition();
+}
+
+SLIDERS.forEach(function (key) {
+  var el = $(key);
+  el.addEventListener("input", function () { hold(key); showValue(key, Number(el.value)); sendSoon(key, el.value); });
+  el.addEventListener("dblclick", function () { held[key] = 0; delete pending[key]; send("reset", key); });
+});
+SELECTS.forEach(function (key) {
+  $(key).addEventListener("change", function () { hold(key); send(key, $(key).value); });
+});
+$("play").addEventListener("click", function () { send("transport", "toggle"); });
+$("restart").addEventListener("click", function () { send("transport", "restart"); });
+$("stop").addEventListener("click", function () { send("transport", "stop"); });
+$("rescan").addEventListener("click", function () { send("rescan", "1"); });
+$("mute").addEventListener("click", function () { send("mic_mute", muted ? "0" : "1"); });
+$("seek").addEventListener("input", function () { hold("seek"); $("pos").textContent = clock(Number($("seek").value)); });
+$("seek").addEventListener("change", function () {
+  pos = Number($("seek").value); posAt = now(); held.seek = 0;
+  send("seek", pos.toFixed(2));
+});
+$("search").addEventListener("input", drawSongs);
+$("mictest").addEventListener("click", function () {
+  var b = $("mictest");
+  send("mic_test", "1");
+  b.disabled = true;
+  b.textContent = "Recording\u2026 sing now";
+  setTimeout(function () { b.disabled = false; b.textContent = "Record a 6-second mic test"; }, 6500);
+});
+
+if (R) {
+  R.onParamChange(onParams);
+  setInterval(drawPosition, 250);
+} else {
+  $("title").textContent = "Open this page from Schwung Manager (Remote UI, Tool tab).";
+}
+})();
+</script>
+</body>
+</html>

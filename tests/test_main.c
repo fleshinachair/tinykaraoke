@@ -430,6 +430,22 @@ static void test_engine(void)
     CHECK(rt_set(k, "key", "99") == 0 && rt_get(k, "key", b, sizeof(b)) > 0 && atoi(b) == 6, "key clamps to +6");
     rt_set(k, "key", "-3");
     CHECK(rt_set(k, "harmony", "nope") < 0 && rt_set(k, "bogus", "1") < 0, "rejects bad values");
+    {
+        kar_t *m = kar_create("build", NULL, 0);                    /* writes build/debug-capture.* */
+        remove("build/debug-capture.wav");
+        CHECK(m && rt_set(m, "mic_test", "1") == 0, "mic test starts");
+        CHECK(m && rt_set(m, "mic_test", "1") != 0, "mic test already running");
+        int16_t mi[256], o[256];
+        for (int i = 0; i < 256; i++) mi[i] = (int16_t)(i * 50);
+        for (int b = 0; m && b < 6 * 44100 / 128 + 2; b++) kar_render(m, mi, o, 128);
+        for (int i = 0; m && i < 4; i++) kar_worker_step(m);
+        FILE *f = fopen("build/debug-capture.wav", "rb");
+        long size = 0;
+        if (f) { fseek(f, 0, SEEK_END); size = ftell(f); fclose(f); }
+        CHECK(size == 44 + 6L * 44100 * 8, "mic test wav size %ld", size);
+        CHECK(m && rt_set(m, "mic_test", "1") == 0, "mic test can run again");
+        kar_destroy(m);
+    }
     char state[1024];
     CHECK(rt_get(k, "state", state, sizeof(state)) > 0, "state");
     kar_t *k2 = kar_create("tests/fixtures", NULL, 0);
@@ -442,6 +458,14 @@ static void test_engine(void)
         CHECK(strcmp(a1, a2) == 0, "state round trip %s: %s vs %s", keys[i], a1, a2);
     }
     CHECK(rt_get(k, "state", state, 20) < 0, "state into a too-small buffer fails cleanly");
+    {
+        char big[4096], dg[96], esc[32];
+        CHECK(rt_get(k, "state", big, sizeof(big)) > 0 && strstr(big, "\"list\":\"") && big[strlen(big) - 1] == '}',
+              "state carries the song list: %s", big);
+        CHECK(rt_get(k, "rui_poll", dg, sizeof(dg)) > 0 && strchr(dg, ':'), "rui_poll %s", dg);
+        CHECK(kar_json_escape(esc, sizeof(esc), "a\"b\\c\n") == 8 && !strcmp(esc, "a\\\"b\\\\c "), "json escape: %s", esc);
+        CHECK(kar_json_escape(esc, 3, "abcdef") < 0, "json escape overflow");
+    }
     CHECK(rt_get(k, "meters", b, sizeof(b)) > 0 && strchr(b, '|'), "meters %s", b);
     kar_destroy(k2);
 

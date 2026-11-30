@@ -36,6 +36,7 @@ chmod 755 "$OUT/$MODULE_ID.so"
 
 cp "$ROOT/module.json" "$OUT/module.json"
 cp "$ROOT/src/ui/ui.js" "$OUT/ui.js"
+cp "$ROOT/src/ui/web_ui.html" "$OUT/web_ui.html"
 cp "$ROOT/LICENSE" "$OUT/LICENSE"
 cp "$ROOT/CREDITS.md" "$OUT/CREDITS.txt"
 mkdir -p "$OUT/songs"

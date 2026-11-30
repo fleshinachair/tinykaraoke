@@ -19,7 +19,7 @@ ssh "$USER_@$HOST" "set -e
 mkdir -p $DEST/songs /tmp/tk_stage
 rm -rf /tmp/tk_stage/*
 tar -C /tmp/tk_stage -xzf -
-for f in tinykaraoke.so module.json ui.js LICENSE CREDITS.txt; do mv -f /tmp/tk_stage/tinykaraoke/\$f $DEST/\$f; done
+for f in tinykaraoke.so module.json ui.js web_ui.html LICENSE CREDITS.txt; do mv -f /tmp/tk_stage/tinykaraoke/\$f $DEST/\$f; done
 [ -f $DEST/songs/README.txt ] || mv -f /tmp/tk_stage/tinykaraoke/songs/README.txt $DEST/songs/README.txt
 chmod 755 $DEST/tinykaraoke.so
 rm -rf /tmp/tk_stage
