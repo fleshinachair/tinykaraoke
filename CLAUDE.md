@@ -16,6 +16,7 @@ Module id `tinykaraoke`, library `tinykaraoke.so`, installs to `/data/UserData/s
 - **Every host entry point runs on the SPI audio thread** (see `src/host/plugin_api_v1.h`): no alloc, locks, I/O, logging. `engine.c` splits work: RT (`kar_render`, `kar_set_param`, `kar_get_param`) and the worker thread (`kar_worker_step`: scan, unzip, dr_mp3 decode, resample to 44.1 kHz into a PCM buffer).
 - Hand-off is lock-free: commands RT->worker via an SPSC ring; songs/libraries worker->RT via atomic pointers. Every RT entry point starts with `rt_sync` and ends with `rt_end` (bumps `rt_calls`); the worker frees a replaced pointer only when `rt_calls` has passed its stamp. Keep that pairing in any new entry point.
 - Songs are fully decoded into RAM (int16 stereo, ~42 MB for 4 min) and published at once; `frames_ready` grows while decoding, so play starts immediately and seeking is free.
+- **Reserved keys:** the shim swallows `set_param("load"/"unload")` (it swaps the overtake DSP library itself), so the DSP never sees them and gets unloaded. Never use those as param names; songs are picked with `play_song` / `cue`.
 - `ui.js` talks to the DSP only through `host_module_get_param` (`status`, `state`, `song:<i>`, `song_name`, `meters`) and `host_module_set_param`. The flat-JSON `state` is also what the Remote UI (Tool tab) will read.
 
 ## Status

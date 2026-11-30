@@ -132,7 +132,7 @@ function jogTurn(d) {
 function jogClick() {
     if (browsing && st.count > 0) {
         if (cursor === st.song && !st.loading) host_module_set_param("transport", "toggle");
-        else host_module_set_param("load", String(cursor));
+        else host_module_set_param("play_song", String(cursor));
         browsing = false;
     } else {
         host_module_set_param("transport", "toggle");

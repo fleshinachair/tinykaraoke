@@ -329,7 +329,7 @@ static void test_engine(void)
     CHECK(rt_get(k, "song:9", b, sizeof(b)) < 0, "out of range song");
 
     /* load the 48 kHz mono tone with autoplay */
-    CHECK(rt_set(k, "load", "1") == 0, "load");
+    CHECK(rt_set(k, "play_song", "1") == 0, "play_song");
     drain(k);
     int16_t out[2 * 128];
     static float L[44100];
@@ -464,7 +464,7 @@ static void test_threaded(void)
     }
     CHECK(count == 2, "threaded scan found %d", count);
     for (int round = 0; round < 6; round++) {
-        rt_set(k, "load", round & 1 ? "0" : "1");
+        rt_set(k, "play_song", round & 1 ? "0" : "1");
         for (int i = 0; i < 300; i++) rt_render(k, NULL, out, 128);
     }
     CHECK(g_rt_allocs == 0, "threaded: audio thread allocated %d times", g_rt_allocs);

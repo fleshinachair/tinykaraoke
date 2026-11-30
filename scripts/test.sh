@@ -9,9 +9,9 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="$ROOT/build/tests"
 mkdir -p "$OUT"
 
-# Only plugin.c may include the Schwung headers.
+# Only plugin.c may include the Schwung headers (and tests/device_smoke.c, which plays the host).
 SCHWUNG_INC='#[[:space:]]*include[[:space:]]*[<"](audio_fx_api|plugin_api|host_api)'
-if grep -rEn "$SCHWUNG_INC" "$ROOT/src/dsp" "$ROOT/tests" | grep -v '/src/dsp/plugin.c:'; then
+if grep -rEn "$SCHWUNG_INC" "$ROOT/src/dsp" "$ROOT/tests" | grep -v -E '/src/dsp/plugin.c:|/tests/device_smoke.c:'; then   # device_smoke plays the host
     echo "error: a Schwung header is included outside plugin.c" >&2; exit 1
 fi
 

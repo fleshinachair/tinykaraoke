@@ -81,7 +81,7 @@ int main(int argc, char **argv)
         api->get_param(inst, key, name, sizeof(name));
         snprintf(key, sizeof(key), "%d", s);
         double tl = now_us();
-        api->set_param(inst, "load", key);
+        api->set_param(inst, "play_song", key);
         api->set_param(inst, "preset", "90s Hard Tune");
         api->set_param(inst, "harmony", "+5th");
         api->set_param(inst, "echo", "60");

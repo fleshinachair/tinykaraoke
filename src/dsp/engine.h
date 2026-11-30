@@ -10,7 +10,7 @@
  *   the MP3 (dr_mp3) and resamples it to 44.1 kHz into a PCM buffer.
  *
  * HAND-OFF (lock-free)
- *   RT -> worker: a single-producer ring of commands (load, rescan).
+ *   RT -> worker: a single-producer ring of commands (play_song/cue, rescan).
  *   worker -> RT: the current song and the library are published as atomic
  *   pointers. Every RT entry point first picks up the published pointers
  *   (rt_sync) and counts itself done at its end (rt_calls). A replaced

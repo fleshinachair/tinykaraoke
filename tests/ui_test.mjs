@@ -53,7 +53,8 @@ assert.ok(screen.some(t => t.includes("pick a song")), "idle HUD asks for a song
 cc(14, 1); cc(14, 1); tick(1);
 assert.ok(screen.some(t => t.startsWith("Songs 3/3")), "browser shows cursor 3/3: " + screen.join(" / "));
 cc(3, 127); tick(1);
-assert.equal(last("load"), "2", "jog click loads song 2");
+assert.equal(last("play_song"), "2", "jog click plays song 2");
+assert.ok(!sets.some(([k]) => k === "load" || k === "unload"), "never sends the shim's reserved load/unload keys");
 
 // once a song is loaded, jog click toggles playback
 status = "2|1|12.000|200.000|0|0|1|3|0|B - Two";

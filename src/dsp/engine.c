@@ -320,10 +320,10 @@ static int set_param_rt(kar_t *k, const char *key, const char *val)
         k->pos = fr <= 0.0 ? 0u : fr >= tot ? tot : (uint32_t)fr;
         k->play_gain = 0.0f;
         k->ended = 0;
-    } else if (!strcmp(key, "load") || !strcmp(key, "cue")) {
+    } else if (!strcmp(key, "play_song") || !strcmp(key, "cue")) {  /* never "load"/"unload": the shim takes those (it swaps the DSP library) */
         int idx = atoi(val);
         if (!k->lib || idx < 0 || idx >= k->lib->count) return -1;
-        send_cmd(k, KAR_CMD_LOAD, idx, key[0] == 'l');
+        send_cmd(k, KAR_CMD_LOAD, idx, key[0] == 'p');
     } else if (!strcmp(key, "reset")) {
         /* Move's knobs don't push: Shift + touch sends this. Key and Mix go to centre, the rest to the preset's value. */
         const kar_preset *p = &kar_presets[k->preset];
