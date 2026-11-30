@@ -15,6 +15,6 @@
         "label": "Karaoke songs",
         "extensions": [".zip", ".mp3", ".cdg"],
         "optional": true,
-        "description": "MP3+G karaoke: a .zip holding an .mp3 and a .cdg, or an .mp3 and a .cdg with the same name. Songs in /data/UserData/UserLibrary/Karaoke/ are found too. Press Menu on the Move to rescan."
+        "description": "MP3+G karaoke: a .zip holding an .mp3 and a .cdg, or an .mp3 and a .cdg with the same name. Songs in /data/UserData/UserLibrary/Karaoke/ are found too. Press Shift + Menu on the Move to rescan."
     }
 }

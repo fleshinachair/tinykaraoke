@@ -49,6 +49,7 @@ typedef struct kar_song {
     int  src_rate, src_channels;
     char name[KAR_NAME_MAX];
     char path[KAR_PATH_MAX];           /* which library entry this is */
+    uint32_t gen;                      /* load number: tells two songs at one address apart */
 } kar_song;
 
 typedef struct {

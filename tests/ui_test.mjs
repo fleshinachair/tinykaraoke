@@ -13,6 +13,8 @@ let screen = [];
 let dspState = { key: "0", preset: "Clean Studio", polish: "50", tune: "20", harmony: "Off", echo: "10", reverb: "25", mix: "50" };
 let status = "1|0|0.000|0.000|0|0|-1|3|0|3 songs";
 const songs = ["A - One", "B - Two", "C - Three"];
+let lyrics = "0|0|";
+let rects = [];
 const ctx = {
     MoveMainKnob: 14, MoveMainButton: 3, MovePlay: 85, MoveShift: 49, MoveBack: 51, MoveMenu: 50,
     MoveKnob1: 71, MoveKnob1Touch: 0, WhiteLedBright: 124, WhiteLedDim: 16,
@@ -22,16 +24,17 @@ const ctx = {
         if (k === "status") return status;
         if (k === "state") return JSON.stringify(dspState);
         if (k === "song_name") return "B - Two";
+        if (k.startsWith("lyrics:")) return k === "lyrics:" + lyrics.split("|")[0] ? "=" : lyrics;
         if (k.startsWith("song:")) return songs[+k.slice(5)] ?? null;
         return null;
     },
-    clear_screen: () => { screen = []; },
+    clear_screen: () => { screen = []; rects = []; },
     print: (x, y, t) => {
         assert.equal(typeof t, "string");
         assert.ok(x >= 0 && x < 128 && y >= 0 && y < 64, `print at ${x},${y}`);
         screen.push(t);
     },
-    fill_rect: (x, y, w, h) => { assert.ok(w >= 0 && h >= 0 && x >= 0 && y >= 0 && x + w <= 128 && y + h <= 64, `fill_rect ${x},${y},${w},${h}`); },
+    fill_rect: (x, y, w, h) => { rects.push([x, y, w, h]); assert.ok(w >= 0 && h >= 0 && x >= 0 && y >= 0 && x + w <= 128 && y + h <= 64, `fill_rect ${x},${y},${w},${h}`); },
     draw_rect: (x, y, w, h) => { assert.ok(x >= 0 && y >= 0 && x + w <= 128 && y + h <= 64, `draw_rect ${x},${y},${w},${h}`); },
     text_width: t => t.length * 6,
 };
@@ -89,6 +92,23 @@ note(6, 0); tick(100);
 assert.ok(!screen.includes("Reverb"), "overlay goes after release");
 cc(49, 127); note(0, 127); cc(49, 0); note(0, 0);
 assert.equal(last("reset"), "key");
+
+// lyrics: shown once the DSP has ink, Menu flips to the HUD and back, Shift+Menu rescans
+lyrics = "7|1|0a05/" + "/".repeat(10) + "0010";
+tick(4);
+assert.ok(rects.some(([x, y, w, h]) => x === 10 && y === 10 && w === 5 && h === 1), "lyric run drawn: " + JSON.stringify(rects.slice(0, 4)));
+assert.ok(rects.some(([x, y, w]) => x === 0 && y === 21 && w === 16), "row 11 run");
+assert.ok(!screen.some(t => t.includes("Playing")), "no HUD under the lyrics");
+cc(50, 127); tick(1);
+assert.ok(screen.some(t => t.includes("Playing")), "Menu: back to the HUD: " + screen.join(" / "));
+cc(50, 127); tick(1);
+assert.ok(!screen.some(t => t.includes("Playing")), "Menu again: lyrics");
+const rescans = sets.filter(([k]) => k === "rescan").length;
+cc(49, 127); cc(50, 127); cc(49, 0);
+assert.equal(sets.filter(([k]) => k === "rescan").length, rescans + 1, "Shift+Menu rescans");
+lyrics = "8|0|";
+tick(4);
+assert.ok(screen.some(t => t.includes("Playing")), "no ink: the HUD");
 
 // the HUD marquee and time survive a long title
 status = "3|1|61.500|245.000|0|0|1|3|0|x";

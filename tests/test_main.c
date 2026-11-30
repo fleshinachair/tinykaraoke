@@ -15,6 +15,8 @@
 #undef free
 
 #include "engine.h"
+#include "cdg.h"
+#define LYR_TEST_MAX 20000
 #include "library.h"
 #include "limiter.h"
 #include "resample.h"
@@ -551,6 +553,132 @@ static void test_threaded(void)
 }
 
 /* the real MP3+G songs from tools/ustar2mp3g.py, when present (not committed) */
+/* ---------------------------------------------------------------- CD+G */
+static void pk(uint8_t *p, int instr, const int *d, int nd)
+{
+    memset(p, 0, CDG_PACKET);
+    p[0] = 9;
+    p[1] = (uint8_t)instr;
+    for (int i = 0; i < nd; i++) p[4 + i] = (uint8_t)d[i];
+}
+
+/* palette: 0 dark blue, 1 white, 2 yellow, 3 black (outline) */
+static void pk_palette(uint8_t *p)
+{
+    const int rgb[4][3] = { { 1, 2, 7 }, { 15, 15, 15 }, { 15, 13, 0 }, { 0, 0, 0 } };
+    int d[16] = { 0 };
+    for (int i = 0; i < 4; i++) {
+        d[2 * i] = (rgb[i][0] << 2) | (rgb[i][1] >> 2);
+        d[2 * i + 1] = ((rgb[i][1] & 3) << 4) | rgb[i][2];
+    }
+    pk(p, 30, d, 16);
+}
+
+/* a solid 6x12 tile: colour c at (row, col), or XOR with x */
+static void pk_tile(uint8_t *p, int xor_with, int c, int row, int col)
+{
+    int d[16] = { 0, c, row, col };
+    if (xor_with) d[1] = xor_with;
+    for (int i = 0; i < 12; i++) d[4 + i] = 63;
+    pk(p, xor_with ? 38 : 6, d, 16);
+}
+
+static void test_cdg(void)
+{
+    printf("cd+g\n");
+    static cdg_t c;
+    uint8_t p[CDG_PACKET];
+    cdg_reset(&c);
+    pk_palette(p); cdg_packet(&c, p);
+    CHECK(c.pal[1] == 0xFFF && c.pal[2] == 0xFD0 && c.pal[0] == 0x127, "palette %03x %03x %03x", c.pal[0], c.pal[1], c.pal[2]);
+    int pre[2] = { 0, 0 };
+    pk(p, 1, pre, 2); cdg_packet(&c, p);
+    CHECK(c.px[100][100] == 0 && c.ink[1] && c.ink[2] && !c.ink[3] && !c.ink[0], "memory preset, ink: white/yellow yes, black/bg no");
+    int bd[1] = { 3 };
+    pk(p, 2, bd, 1); cdg_packet(&c, p);
+    CHECK(c.px[0][0] == 3 && c.px[CDG_H - 1][CDG_W - 1] == 3 && c.px[CDG_VIS_Y][CDG_VIS_X] == 0, "border preset");
+
+    /* a bit pattern: bit 5 is the leftmost pixel */
+    int td[16] = { 3, 1, 4, 10, 32, 1 };
+    pk(p, 6, td, 16); cdg_packet(&c, p);
+    CHECK(c.px[48][60] == 1 && c.px[48][61] == 3 && c.px[49][65] == 1 && c.px[49][64] == 3, "tile bits");
+
+    /* draw white (not a wipe), then XOR white -> yellow (a wipe) */
+    cdg_reset(&c);
+    pk_palette(p); cdg_packet(&c, p);
+    pk(p, 1, pre, 2); cdg_packet(&c, p);
+    for (int col = 2; col < 40; col++) { pk_tile(p, 0, 1, 6, col); cdg_packet(&c, p); pk_tile(p, 0, 1, 7, col); cdg_packet(&c, p); }
+    CHECK(c.wipe_pkt == 0 && c.hl == -1, "drawing text is not a wipe");
+    for (int col = 2; col < 12; col++) { pk_tile(p, 1 ^ 2, 0, 6, col); cdg_packet(&c, p); pk_tile(p, 1 ^ 2, 0, 7, col); cdg_packet(&c, p); }
+    CHECK(c.px[72][12] == 2 && c.hl == 2 && c.wipe_row_lo == 6 && c.wipe_row_hi == 7 && c.wipe_x == 71,
+          "wipe: hl %d rows %d-%d x %d", c.hl, c.wipe_row_lo, c.wipe_row_hi, c.wipe_x);
+
+    /* the window: the sung part is an inverted bar, the rest is text on black */
+    cdg_view v;
+    uint8_t bits[CDG_OLED_ROW * CDG_OLED_H];
+    cdg_view_reset(&v);
+    for (int i = 0; i < 40 && !v.settled; i++) cdg_render_oled(&c, &v, bits);
+    CHECK(cdg_render_oled(&c, &v, bits) == 1 && v.settled && v.top == 6 * 12 - 8, "window follows the line: top %d", v.top);
+    const int oy = (6 * 12 - v.top) / 2 + 4;                       /* a row inside the line */
+#define BIT(x, y) ((bits[(y) * CDG_OLED_ROW + ((x) >> 3)] >> (7 - ((x) & 7))) & 1)
+    CHECK(BIT(10, oy) == 0 && BIT(40, oy) == 1 && BIT(115, oy) == 0, "sung text inverted, unsung solid, beyond the line dark: %d %d %d",
+          BIT(10, oy), BIT(40, oy), BIT(115, oy));
+    char runs[4096];
+    int n = cdg_oled_runs(bits, runs, sizeof(runs));
+    CHECK(n > 0 && strchr(runs, '/') && strspn(runs, "0123456789abcdef/") == (size_t)n, "runs text");
+    CHECK(cdg_oled_runs(bits, runs, 8) < 0, "runs: small buffer refused");
+
+    /* scroll copy one tile row up: rows wrap round */
+    int sd[3] = { 0, 0, 2 << 4 };
+    const uint8_t top_px = c.px[0][100], row12 = c.px[12][100];
+    pk(p, 24, sd, 3); cdg_packet(&c, p);
+    CHECK(c.px[CDG_H - 12][100] == top_px && c.px[0][100] == row12 && c.wipe_row_lo == 5, "scroll copy");
+
+    /* packets that are not CD+G are skipped but counted */
+    memset(p, 0, sizeof(p));
+    uint32_t before = c.pkt;
+    cdg_packet(&c, p);
+    CHECK(c.pkt == before + 1, "non-CD+G packet counted");
+}
+
+/* the engine end to end: a song with a drawn and wiped line shows ink */
+static void test_lyrics_engine(void)
+{
+    printf("lyrics, engine\n");
+    mkdir_p("build/lyr"); mkdir_p("build/lyr/songs");
+    copy_file("tests/fixtures/songs/Loose Test - Pair.mp3", "build/lyr/songs/Lyric Test.mp3");
+    FILE *f = fopen("build/lyr/songs/Lyric Test.cdg", "wb");
+    uint8_t p[CDG_PACKET];
+    int pre[2] = { 0, 0 };
+    for (int i = 0; i < 300; i++) {                       /* 1 s */
+        if (i == 0) pk_palette(p);
+        else if (i == 1) pk(p, 1, pre, 2);
+        else if (i >= 10 && i < 40) pk_tile(p, 0, 1, 8, i - 6);
+        else if (i >= 150 && i < 170) pk_tile(p, 1 ^ 2, 0, 8, i - 146);
+        else memset(p, 0, sizeof(p));
+        if (f) fwrite(p, 1, sizeof(p), f);
+    }
+    if (f) fclose(f);
+    kar_t *k = kar_create("build/lyr", NULL, 0);
+    drain(k);
+    char b[LYR_TEST_MAX];
+    CHECK(rt_get(k, "lyrics", b, sizeof(b)) > 0 && strstr(b, "|0|"), "no song: no lyrics (%s)", b);
+    rt_set(k, "play_song", "0");
+    drain(k);
+    int16_t out[256];
+    for (int i = 0; i < 300; i++) { rt_render(k, NULL, out, 128); if (i % 8 == 0) kar_worker_step(k); }   /* ~0.87 s */
+    drain(k);
+    CHECK(rt_get(k, "lyrics", b, sizeof(b)) > 0 && strstr(b, "|1|") && strchr(b, '/'), "lyrics show: %.40s", b);
+    char key[32];
+    snprintf(key, sizeof(key), "lyrics:%lu", strtoul(b, NULL, 10));
+    CHECK(rt_get(k, key, b, sizeof(b)) == 1 && b[0] == '=', "same rev: \"=\"");
+    rt_set(k, "seek", "0");
+    rt_render(k, NULL, out, 128);
+    drain(k);
+    CHECK(rt_get(k, "lyrics", b, sizeof(b)) > 0 && strstr(b, "|0|"), "seek to the start: replayed, nothing drawn yet (%.20s)", b);
+    kar_destroy(k);
+}
+
 static void test_real_songs(void)
 {
     kar_t *k = kar_create("testdata", NULL, 0);
@@ -572,6 +700,13 @@ static void test_real_songs(void)
         float dur = status_f(k, 3);
         printf("  %-40s %.1f s\n", name, dur);
         CHECK(dur > 30.0f, "%s decoded to %.1f s", name, dur);
+        /* 21 s in, a line is being sung in every test song */
+        rt_set(k, "seek", "21");
+        rt_set(k, "transport", "play");
+        for (int j = 0; j < 40; j++) { rt_render(k, NULL, out, 128); kar_worker_step(k); }
+        static char lyr[LYR_TEST_MAX];
+        CHECK(rt_get(k, "lyrics", lyr, sizeof(lyr)) > 0 && strstr(lyr, "|1|"), "%s: lyrics at 21 s (%.20s)", name, lyr);
+        rt_set(k, "transport", "stop");
     }
     kar_destroy(k);
 }
@@ -584,6 +719,8 @@ int main(void)
     test_library();
     test_engine();
     test_threaded();
+    test_cdg();
+    test_lyrics_engine();
     test_real_songs();
     printf("%d checks, %d failed\n", g_checks, g_fails);
     return g_fails ? 1 : 0;

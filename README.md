@@ -2,7 +2,7 @@
 
 **A karaoke machine in your Ableton Move.** Load MP3+G karaoke songs, sing into the Move's mic or line input, and shape your voice with eight knobs: polish, pitch tune, harmony, echo and reverb, built on the vocal engine from TinyVoice.
 
-TinyKaraoke is an overtake module for [Schwung](https://github.com/charlesvestal/schwung). **v0.1.0 is an early development build**: songs, playback, the vocal chain and a browser remote work; lyrics on screen and key shift are still to come.
+TinyKaraoke is an overtake module for [Schwung](https://github.com/charlesvestal/schwung). **v0.1.0 is an early development build**: songs, playback, the vocal chain and a browser remote and lyrics on the Move's screen work; key shift is still to come.
 
 ## Songs
 
@@ -11,7 +11,7 @@ TinyKaraoke plays standard **MP3+G** files:
 - a `.zip` holding one `.mp3` and one `.cdg`, or
 - an `.mp3` and a `.cdg` with the same name, side by side.
 
-Import them from the browser remote (below), upload them in Schwung Manager (`http://move.local:7700`, **Modules → TinyKaraoke → Assets**), or copy them into `/data/UserData/schwung/modules/overtake/tinykaraoke/songs/` or `/data/UserData/UserLibrary/Karaoke/`. Sub-folders are fine. Press **Menu** on the Move to rescan. Updating TinyKaraoke keeps your songs; uninstalling it deletes the `songs/` folder inside it.
+Import them from the browser remote (below), upload them in Schwung Manager (`http://move.local:7700`, **Modules → TinyKaraoke → Assets**), or copy them into `/data/UserData/schwung/modules/overtake/tinykaraoke/songs/` or `/data/UserData/UserLibrary/Karaoke/`. Sub-folders are fine. Press **Shift + Menu** on the Move to rescan. Updating TinyKaraoke keeps your songs; uninstalling it deletes the `songs/` folder inside it.
 
 Any sample rate works (songs are converted to the Move's 44.1 kHz as they load).
 
@@ -30,7 +30,7 @@ If a Schwung slot is also using the mic (for example Line In with effects), you 
 | Jog wheel | Turn: browse songs. Click: load the song (it plays) / play-pause |
 | Play | Play / pause. **Shift + Play**: stop and rewind |
 | Back | Close the song list |
-| Menu | Rescan the song folders |
+| Menu | Lyrics / song info. **Shift + Menu**: rescan the song folders |
 | Knob 1 **Track Key** | −6 … +6 semitones *(the key shifter arrives in a later version)* |
 | Knob 2 **Vocal Preset** | Clean Studio, Classic Pub K, Arena Ballad, Pop Polish, 90s Hard Tune, Octave Duet, Vocoder, Monster/Chipmunk |
 | Knob 3 **Polish / Comp** | High-pass, compression, de-esser, presence and air |

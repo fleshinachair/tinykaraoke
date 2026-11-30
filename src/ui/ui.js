@@ -6,7 +6,8 @@
  *
  *   Jog turn ......... browse songs          Jog click ...... load the song (plays) / play-pause
  *   Play ............. play / pause          Shift + Play ... stop (back to the start)
- *   Back ............. close the song list   Menu ........... rescan the song folders
+ *   Back ............. close the song list   Menu ........... lyrics / song info
+ *   Shift + Menu ..... rescan the song folders
  *   Encoders 1-8 ..... Key, Preset, Polish, Tune, Harmony, Echo, Reverb, Mix
  *   touch an encoder . show its value        Shift + touch .. reset it
  *   Shift+Vol+Jog .... exit (the host's own escape)
@@ -55,6 +56,12 @@ const names = new Map();
 let namesCount = -1;
 let songName = "";
 let marquee = 0;
+
+/* lyrics: the DSP draws the window (128 x 54 under the title bar) and sends it as runs */
+let lyrRev = "0";
+let lyrInk = false;
+let lyrRows = [];
+let showLyrics = true;
 
 /* mic clash: bit i = Schwung slot i */
 const SLOTS = 4;
@@ -107,6 +114,17 @@ function pollState() {
         if (o.clash !== undefined && (+o.clash !== clash || +o.clashMuted !== ours)) setp("mic_clash", clash + "," + ours);
         dirty = true;
     } catch (err) { /* half a read: next time */ }
+}
+
+function pollLyrics() {
+    const r = getp("lyrics:" + lyrRev);
+    if (!r || r === "=") return;
+    const a = r.indexOf("|"), b = r.indexOf("|", a + 1);
+    if (a < 0 || b < 0) return;
+    lyrRev = r.slice(0, a);
+    lyrInk = r.slice(a + 1, b) === "1";
+    lyrRows = lyrInk ? r.slice(b + 1).split("/") : [];
+    if (showLyrics && !browsing) dirty = true;
 }
 
 function songAt(i) {
@@ -249,7 +267,10 @@ globalThis.onMidiMessageInternal = function (data) {
         if (d1 === MoveMainButton) jogClick();
         else if (d1 === MovePlay) host_module_set_param("transport", shift ? "stop" : "toggle");
         else if (d1 === MoveBack) { if (prompt) dismissPrompt(); browsing = false; overlay = -1; dirty = true; }
-        else if (d1 === MoveMenu) host_module_set_param("rescan", "1");
+        else if (d1 === MoveMenu) {
+            if (shift) host_module_set_param("rescan", "1");
+            else { showLyrics = !showLyrics; dirty = true; }
+        }
         return;
     }
     if ((status === 0x90 || status === 0x80) && d1 >= MoveKnob1Touch && d1 < MoveKnob1Touch + 8) {
@@ -285,6 +306,7 @@ function drawTopBar() {
     const rw = right ? text_width(right) + 3 : 0;
     const avail = W - rw - 2;
     let title = songName || "TinyKaraoke";
+    if (songName && !st.playing) title = "|| " + title;
     if (text_width(title) > avail) {
         /* marquee: scroll one character every 8 ticks, pause at the start */
         const shown = title + "   " + title;
@@ -318,6 +340,16 @@ function drawHud() {
     print(0, 54, mmss(st.pos), 1);
     const t = st.dur > 0 ? mmss(st.dur) : "";
     if (t) print(W - text_width(t), 54, t, 1);
+}
+
+function drawLyrics() {
+    for (let y = 0; y < lyrRows.length && y < 54; y++) {
+        const row = lyrRows[y];
+        for (let i = 0; i + 3 < row.length; i += 4) {
+            const x = parseInt(row.substr(i, 2), 16), w = parseInt(row.substr(i + 2, 2), 16);
+            if (x >= 0 && w > 0 && x + w <= W) fill_rect(x, 10 + y, w, 1, 1);
+        }
+    }
 }
 
 function drawBrowser() {
@@ -362,7 +394,9 @@ function drawPrompt() {
 function draw() {
     clear_screen();
     drawTopBar();
-    if (browsing) drawBrowser(); else drawHud();
+    if (browsing) drawBrowser();
+    else if (showLyrics && lyrInk && st.song >= 0) drawLyrics();
+    else drawHud();
     if (overlay >= 0) drawOverlay();
     if (prompt) drawPrompt();
 }
@@ -388,6 +422,7 @@ globalThis.tick = function () {
     if (tickN % 6 === 1) pollStatus();
     if (tickN % 120 === 9) scanSlots();           /* slot reads are slow round trips: every few seconds */
     if (tickN % 60 === 3) pollState();
+    if (tickN % 3 === 2 && (st.song >= 0 || lyrInk)) pollLyrics();
     if (overlay >= 0 && touched.size === 0 && tickN > overlayUntil) { overlay = -1; dirty = true; }
     if (songName && tickN % 8 === 0) dirty = true;           /* marquee */
     if (dirty) { draw(); dirty = false; }

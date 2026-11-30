@@ -6,6 +6,7 @@
 #include "kar_mp3.h"
 #include "resample.h"
 #include "dsp.h"               /* vt_scale */
+#include "cdg.h"
 
 #include <pthread.h>
 #include <stdio.h>
@@ -22,6 +23,9 @@
 #define DECODE_STEP    (KAR_SR)        /* source frames decoded per worker step (~1 s) */
 #define MAX_RETIRED    16
 #define FADE_FRAMES    441             /* 10 ms play / pause fade */
+#define LYR_MAX        16384           /* the OLED lyric window as runs text (worst case ~14 KB) */
+#define LYR_BUDGET     30000           /* CD+G packets per worker step while catching up (100 s of song) */
+#define HEALTH_SECS    10              /* playback seconds per health.log line */
 
 /* ---------------------------------------------------------------- presets
  *               polish tune  harmony            echo  reverb shift form follow tight echoL echoR fb */
@@ -74,6 +78,15 @@ struct kar {
     /* delete a song: RT fills the paths while del_pending is 0, the worker owns them while 1 */
     char  del_path[KAR_PATH_MAX], del_cdg[KAR_PATH_MAX];
     _Atomic int del_pending;
+    /* lyrics: RT says where the song is, the worker draws the OLED window and publishes it (seqlock) */
+    _Atomic uint32_t pub_pos, pub_gen;   /* playhead and the playing song's gen (0 = none) */
+    _Atomic uint32_t lyr_seq;
+    uint32_t lyr_rev;
+    int   lyr_ink, lyr_len;
+    char  lyr_text[LYR_MAX];
+    /* health: RT counts, the worker logs them while a song plays */
+    _Atomic uint32_t h_underrun, h_render_us;
+    _Atomic uint32_t h_lim_milli;        /* lowest limiter gain x 1000 */
     /* mic test: RT owns these while rec_state is REC_ON, the worker while REC_FULL */
     int16_t *rec;                    /* REC_FRAMES x 4 channels */
     uint32_t rec_pos;
@@ -101,6 +114,16 @@ struct kar {
     int   nretired;
     kar_library *w_lib;              /* the library the worker published last */
     kar_song *w_song;                /* the song the worker published last */
+    uint32_t gen_next;
+    cdg_t cdg;                       /* lyrics, worker side */
+    cdg_view view;
+    uint32_t cdg_gen;                /* the song cdg was decoded from */
+    uint32_t lyr_drawn_pkt;
+    int   lyr_dirty;
+    uint8_t lyr_bits[CDG_OLED_ROW * CDG_OLED_H], lyr_prev[CDG_OLED_ROW * CDG_OLED_H];
+    char  lyr_tmp[LYR_MAX];
+    double h_last;                   /* worker clock of the last health line */
+    uint32_t h_pos;
     int   dec_active;
     drmp3 mp3;
     uint8_t *mp3_buf;
@@ -208,8 +231,23 @@ static uint32_t song_total(const kar_song *s)
     return atomic_load_explicit(&s->frames_total, memory_order_acquire);
 }
 
+static double mono_us(void)
+{
+#ifdef _WIN32
+    LARGE_INTEGER f, c;
+    QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&c);
+    return (double)c.QuadPart * 1e6 / (double)f.QuadPart;
+#else
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (double)t.tv_sec * 1e6 + (double)t.tv_nsec / 1e3;
+#endif
+}
+
 void kar_render(kar_t *k, const int16_t *mic_in, int16_t *out, int frames)
 {
+    const double t_in = mono_us();
     rt_sync(k);
     k->frames_rendered += (uint64_t)(frames > 0 ? frames : 0);
     vocal_set(&k->vocal, &k->vp);
@@ -274,6 +312,17 @@ void kar_render(kar_t *k, const int16_t *mic_in, int16_t *out, int frames)
         }
         done += n;
     }
+    /* health: blocks that waited for the decoder, the slowest render, the hardest limiting */
+    if (k->playing && k->buffering) atomic_fetch_add_explicit(&k->h_underrun, 1, memory_order_relaxed);
+    const uint32_t us = (uint32_t)(mono_us() - t_in);
+    if (us > atomic_load_explicit(&k->h_render_us, memory_order_relaxed))
+        atomic_store_explicit(&k->h_render_us, us, memory_order_relaxed);
+    const uint32_t lm = (uint32_t)(k->lim.gr_min * 1000.0f);
+    if (lm < atomic_load_explicit(&k->h_lim_milli, memory_order_relaxed))
+        atomic_store_explicit(&k->h_lim_milli, lm, memory_order_relaxed);
+    k->lim.gr_min = 1.0f;
+    atomic_store_explicit(&k->pub_pos, k->pos, memory_order_relaxed);
+    atomic_store_explicit(&k->pub_gen, k->cur ? k->cur->gen : 0u, memory_order_release);
     rt_end(k);
 }
 
@@ -488,6 +537,24 @@ static int get_param_rt(kar_t *k, const char *key, char *buf, int len)
     else if (!strcmp(key, "mic_gain")) n = snprintf(buf, (size_t)len, "%.0f", k->vp.mic_gain_db);
     else if (!strcmp(key, "vkey")) n = snprintf(buf, (size_t)len, "%s", k_root_names[k->vp.root]);
     else if (!strcmp(key, "vscale")) n = snprintf(buf, (size_t)len, "%s", k_scale_names[k->vp.scale]);
+    else if (!strncmp(key, "lyrics", 6) && (key[6] == '\0' || key[6] == ':')) {
+        /* "=" : unchanged since the rev the caller has (or mid-update: ask again) */
+        const unsigned have = key[6] == ':' ? (unsigned)strtoul(key + 7, NULL, 10) : 0u;
+        const uint32_t s0 = atomic_load_explicit(&k->lyr_seq, memory_order_acquire);
+        const uint32_t rev = k->lyr_rev;
+        if ((s0 & 1) || (key[6] == ':' && rev == have)) {
+            n = snprintf(buf, (size_t)len, "=");
+        } else {
+            n = snprintf(buf, (size_t)len, "%u|%d|", rev, k->lyr_ink);
+            const int tl = k->lyr_len;
+            if (n < 0 || tl < 0 || tl >= LYR_MAX || n + tl + 1 > len) return -1;
+            memcpy(buf + n, k->lyr_text, (size_t)tl);
+            n += tl;
+            buf[n] = '\0';
+            atomic_thread_fence(memory_order_acquire);
+            if (atomic_load_explicit(&k->lyr_seq, memory_order_relaxed) != s0) n = snprintf(buf, (size_t)len, "=");
+        }
+    }
     else if (!strcmp(key, "rui_poll")) {
         /* Remote UI digest, rev:on:tick:bpm[:devms]; tick = playhead in ms. Byte-stable while stopped. */
         unsigned ms = (unsigned)((double)k->pos * 1000.0 / KAR_SR);
@@ -659,6 +726,7 @@ static void do_load(kar_t *k, int idx, int autoplay)
     s->cdg_len = (uint32_t)cdg_len;
     s->lib_index = idx;
     snprintf(s->path, sizeof(s->path), "%s", e->path);
+    s->gen = ++k->gen_next ? k->gen_next : ++k->gen_next;
     s->autoplay = autoplay;
     s->src_rate = (int)k->mp3.sampleRate;
     s->src_channels = (int)k->mp3.channels;
@@ -753,6 +821,76 @@ static int save_mic_test(kar_t *k)
     return 1;
 }
 
+/* Worker: publish the OLED window (or none) for get_param("lyrics"). */
+static void lyr_publish(kar_t *k, int ink)
+{
+    int n = 0;
+    if (ink) n = cdg_oled_runs(k->lyr_bits, k->lyr_tmp, LYR_MAX);
+    if (n < 0) { n = 0; ink = 0; }
+    atomic_fetch_add_explicit(&k->lyr_seq, 1, memory_order_acq_rel);          /* odd: writing */
+    atomic_thread_fence(memory_order_release);
+    memcpy(k->lyr_text, k->lyr_tmp, (size_t)n);
+    k->lyr_len = n;
+    k->lyr_ink = ink;
+    k->lyr_rev++;
+    atomic_fetch_add_explicit(&k->lyr_seq, 1, memory_order_release);          /* even: stable */
+}
+
+/* Worker: follow the playhead through the song's CD+G and redraw the window when it changes. */
+static int lyrics_step(kar_t *k)
+{
+    kar_song *s = k->w_song;
+    const uint32_t gen = s ? s->gen : 0u;
+    if (gen != k->cdg_gen) {                         /* a new song (or none): start over */
+        k->cdg_gen = gen;
+        cdg_reset(&k->cdg);
+        cdg_view_reset(&k->view);
+        k->lyr_drawn_pkt = 0;
+        memset(k->lyr_prev, 0, sizeof(k->lyr_prev));
+        lyr_publish(k, 0);
+        return 1;
+    }
+    if (!s || !s->cdg || s->cdg_len < CDG_PACKET) return 0;
+    if (atomic_load_explicit(&k->pub_gen, memory_order_acquire) != gen) return 0;   /* RT hasn't picked it up yet */
+    const uint32_t pos = atomic_load_explicit(&k->pub_pos, memory_order_relaxed);
+    const uint32_t target = (uint32_t)((uint64_t)pos * CDG_RATE / KAR_SR);
+    if (target < k->cdg.pkt) { cdg_reset(&k->cdg); k->lyr_drawn_pkt = 0; }   /* went back: replay from the start */
+    cdg_run(&k->cdg, s->cdg, s->cdg_len, target, LYR_BUDGET);
+    const uint32_t end = s->cdg_len / CDG_PACKET;
+    if (k->cdg.pkt < target && k->cdg.pkt < end) return 1;                    /* still catching up */
+    /* redraw every 6 packets (20 ms) of song, or while the window is still moving */
+    if (k->cdg.pkt - k->lyr_drawn_pkt < 6 && k->view.settled && k->lyr_drawn_pkt) return 0;
+    k->lyr_drawn_pkt = k->cdg.pkt ? k->cdg.pkt : 1;
+    const int ink = cdg_render_oled(&k->cdg, &k->view, k->lyr_bits);
+    if (memcmp(k->lyr_bits, k->lyr_prev, sizeof(k->lyr_bits)) == 0 && ink == k->lyr_ink) return 0;
+    memcpy(k->lyr_prev, k->lyr_bits, sizeof(k->lyr_prev));
+    lyr_publish(k, ink);
+    return 0;
+}
+
+/* Worker: one line in health.log for each HEALTH_SECS of playback. */
+static void health_step(kar_t *k)
+{
+    const uint32_t pos = atomic_load_explicit(&k->pub_pos, memory_order_relaxed);
+    const uint32_t gen = atomic_load_explicit(&k->pub_gen, memory_order_relaxed);
+    if (!gen || !k->w_song || pos <= k->h_pos || pos - k->h_pos < (uint32_t)HEALTH_SECS * KAR_SR) {
+        if (!gen || pos < k->h_pos) k->h_pos = pos;          /* stopped, or went back */
+        return;
+    }
+    k->h_pos = pos;
+    const uint32_t under = atomic_exchange_explicit(&k->h_underrun, 0, memory_order_relaxed);
+    const uint32_t us = atomic_exchange_explicit(&k->h_render_us, 0, memory_order_relaxed);
+    const uint32_t lim = atomic_exchange_explicit(&k->h_lim_milli, 1000, memory_order_relaxed);
+    char path[KAR_PATH_MAX + 16];
+    snprintf(path, sizeof(path), "%s/health.log", k->rec_dir);
+    FILE *f = fopen(path, "ab");
+    if (!f) return;
+    if (ftell(f) > 256 * 1024) { fclose(f); f = fopen(path, "wb"); if (!f) return; }
+    fprintf(f, "%s at %u s: waited for decoder %u blocks, slowest render %u us, limiter down to %.1f dB\n",
+            k->w_song->name, pos / KAR_SR, under, us, 20.0 * log10((lim ? lim : 1) / 1000.0));
+    fclose(f);
+}
+
 /* Worker: remove the files of the song RT asked for, then rescan. */
 static int delete_song(kar_t *k)
 {
@@ -770,6 +908,8 @@ int kar_worker_step(kar_t *k)
     int did = free_retired(k);
     did |= save_mic_test(k);
     did |= delete_song(k);
+    did |= lyrics_step(k);
+    health_step(k);
     uint32_t r = atomic_load_explicit(&k->cmd_r, memory_order_relaxed);
     uint32_t w = atomic_load_explicit(&k->cmd_w, memory_order_acquire);
     if (r != w) {
@@ -823,6 +963,9 @@ kar_t *kar_create(const char *module_dir, const char *extra_dir, int start_threa
     if (!k->dec_out) { free(k); return NULL; }
     snprintf(k->rec_dir, sizeof(k->rec_dir), "%s", module_dir ? module_dir : ".");
     k->rec = calloc(REC_FRAMES, 4 * sizeof(int16_t));      /* optional: without it the mic test refuses */
+    atomic_store(&k->h_lim_milli, 1000u);
+    cdg_reset(&k->cdg);
+    cdg_view_reset(&k->view);
     set_status(k, 1, "Starting%s", "");
     send_cmd(k, KAR_CMD_RESCAN, 0, 0);
     if (start_thread) {
