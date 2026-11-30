@@ -27,7 +27,7 @@ If a Schwung slot is also using the mic (for example Line In with effects), you 
 
 | Control | Does |
 |---|---|
-| Jog wheel | Turn: browse songs. Click: load the song (it plays) / play-pause |
+| Jog wheel | Turn: browse songs (one at a time, the title as big as fits; disc codes like `VSPH04-611` are left off). Click: load the song (it plays) / play-pause |
 | Play | Play / pause. **Shift + Play**: stop and rewind |
 | Back | Close the song list. **Shift + Back**: speaker mode on / off |
 | Menu | Lyrics (full screen) / song info. **Shift + Menu**: rescan the song folders |
@@ -43,6 +43,19 @@ If a Schwung slot is also using the mic (for example Line In with effects), you 
 | Shift + Volume + Jog click | Exit (Schwung's own escape) |
 
 Pitch Tune and the +3rd / +5th harmonies are chromatic until you set a key and scale in the browser remote.
+
+## Pads
+
+While a song plays, the four rows of pads are, from the bottom:
+
+| Row | Shows |
+|---|---|
+| 1 (bottom) | The 8 vocal presets, in knob 2's order. Tap one to switch; the chosen one is bright |
+| 2 | A tuner. The two middle pads go green when you hold a note in tune (within 10 cents of the nearest note of the voice key, or the nearest semitone on Chromatic). Flat lights a pad to the left (amber to red), sharp to the right (blue to violet). It can't tell you whether it's the *right* note: MP3+G has no melody in it |
+| 3 | The lyrics count-in. Before the first line, and after any gap of 5 s or more, all 8 light cyan and go out one every half second (the last second in white): sing when the last one goes out. Dark while you sing |
+| 4 (top) | Mic level, green to red. The top pad stays red for a second if the mic clipped. In speaker mode the meter dims while the gate is shut, and the row flashes violet when a howl is caught |
+
+With the song list open (turn the jog, or **Shift + any pad**) the 32 pads are songs, from the top left: tap one to pick it (it shows on the screen), tap it again to play it. White is the one picked, green the one playing; more than 32 songs page with the jog.
 
 ## Speaker mode
 

@@ -88,4 +88,14 @@ int  kar_worker_step(kar_t *k);
 /* tests: replaced songs / libraries still waiting for the audio thread to move on */
 int  kar_debug_retired(const kar_t *k);
 
+/* The pads' count-in (exposed for tests): n sung stretches [a[i], b[i]] in CD+G
+ * packets, each more than KAR_CUE_GAP after the one before (the first counts
+ * only if it is that far into the song: discs colour in their title card at
+ * ~1.3 s). At packet t, in a gap and within KAR_CUE_LEAD of the next stretch:
+ * pads to light, 8 down to 1 (one per KAR_CUE_STEP). Otherwise 0. */
+#define KAR_CUE_GAP   1500            /* 5 s */
+#define KAR_CUE_LEAD  1200            /* 4 s */
+#define KAR_CUE_STEP  150             /* 0.5 s a pad */
+int  kar_cue_count(const uint32_t *a, const uint32_t *b, int n, uint32_t t);
+
 #endif

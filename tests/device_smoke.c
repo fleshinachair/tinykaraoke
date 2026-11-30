@@ -116,6 +116,11 @@ int main(int argc, char **argv)
         printf("%-30s wall avg %4.0f worst %4.0f us (block %d) | cpu avg %4.0f worst %4.0f us (block %d) | playing after %3.0f ms, peak %5.0f\n",
                name, sum / blocks, worst, worst_block, cpu_sum / blocks, cpu_worst, cpu_worst_block, first_sound, peak);
         printf("  status %s\n", buf);
+        {   /* the pads' reading, as ui.js polls it */
+            char pads[96] = "";
+            if (api->get_param(inst, "pads", pads, sizeof(pads)) <= 0 || !strchr(pads, '|')) { printf("  FAIL pads \"%s\"\n", pads); fails++; }
+            else printf("  pads %s\n", pads);
+        }
         float pos = 0, dur = 0;
         sscanf(buf, "%*u|%*d|%f|%f", &pos, &dur);
         if (pos < 7.0f || dur < 30.0f) { printf("  FAIL pos %.2f dur %.2f\n", pos, dur); fails++; }

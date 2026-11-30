@@ -26,6 +26,10 @@
 #define FADE_FRAMES    441             /* 10 ms play / pause fade */
 #define LYR_MAX        16512           /* the OLED lyric window as runs text: 64 rows x 64 runs x 4 + 63 */
 #define LYR_BUDGET     30000           /* CD+G packets per worker step while catching up (100 s of song) */
+#define CUE_BUDGET     20000           /* CD+G packets per worker step while scanning ahead for the count-in */
+#define CUE_MAX        512             /* sung stretches remembered per song */
+#define CUE_TITLE      1800            /* a first stretch shorter than 6 s (and under 5 s in) is the title card */
+#define MIC_CLIP       32440           /* |sample| of the raw mic that counts as clipping (-0.1 dBFS) */
 #define HEALTH_SECS    10              /* playback seconds per health.log line */
 
 /* ---------------------------------------------------------------- presets
@@ -64,6 +68,8 @@ struct kar {
     vocal_t vocal;
     spk_t spk;                       /* speaker mode: on while vp.speaker */
     uint32_t spk_seen;               /* catches already announced (rev) */
+    float mic_lvl;                   /* pads: mic peak after the input gain, falling 300 ms */
+    int   mic_clip;                  /* pads: samples left to show a clip */
     limiter_t lim;
     float mic[KAR_MAX_BLOCK], vl[KAR_MAX_BLOCK], vr[KAR_MAX_BLOCK], ol[KAR_MAX_BLOCK], orr[KAR_MAX_BLOCK];
     kar_song *cur;
@@ -83,6 +89,7 @@ struct kar {
     _Atomic int del_pending;
     /* lyrics: RT says where the song is, the worker draws the OLED window and publishes it (seqlock) */
     _Atomic uint32_t pub_pos, pub_gen;   /* playhead and the playing song's gen (0 = none) */
+    _Atomic int pad_cue, pad_prog;       /* worker -> pads: count-in pads (0 = none), line sung 0..1000 (-1 none) */
     _Atomic uint32_t lyr_seq;
     _Atomic uint32_t web_cdg_gen;        /* the song now-playing.cdg holds, for the browser (0 = none) */
     uint32_t web_cdg_seen;               /* RT: last value put in "state" */
@@ -127,6 +134,11 @@ struct kar {
     int   lyr_dirty;
     uint8_t lyr_bits[CDG_OLED_ROW * CDG_OLED_H], lyr_prev[CDG_OLED_ROW * CDG_OLED_H];
     char  lyr_tmp[LYR_MAX];
+    /* the count-in: a second decoder reads the whole CD+G ahead and notes when singing starts */
+    cdg_t cue_cdg;
+    uint32_t cue_gen, cue_wipe;
+    int   cue_n, cue_done;
+    uint32_t cue_a[CUE_MAX], cue_b[CUE_MAX];
     double h_last;                   /* worker clock of the last health line */
     uint32_t h_pos;
     int   dec_active;
@@ -269,8 +281,20 @@ void kar_render(kar_t *k, const int16_t *mic_in, int16_t *out, int frames)
         int n = frames - done;
         if (n > KAR_MAX_BLOCK) n = KAR_MAX_BLOCK;
         const int16_t *mi = mic_in ? mic_in + 2 * done : NULL;
-        for (int i = 0; i < n; i++)
+        int raw = 0;
+        for (int i = 0; i < n; i++) {
             k->mic[i] = mi ? (mi[2 * i] + mi[2 * i + 1]) * (0.5f / 32768.0f) : 0.0f;
+            if (mi) {
+                const int a = abs(mi[2 * i]) > abs(mi[2 * i + 1]) ? abs(mi[2 * i]) : abs(mi[2 * i + 1]);
+                if (a > raw) raw = a;
+            }
+        }
+        {   /* the pads' mic meter: what the vocal chain is fed, and the converter clipping */
+            const float lv = raw * (1.0f / 32768.0f) * k->vocal.in_gain;
+            k->mic_lvl = kar_flush(lv > k->mic_lvl ? lv : k->mic_lvl * expf(-(float)n / (0.3f * k->sr)));
+            if (raw >= MIC_CLIP) k->mic_clip = (int)k->sr;
+            else if (k->mic_clip > 0) k->mic_clip -= n;
+        }
         if (k->spk.on) spk_gate(&k->spk, k->mic, n, k->vocal.in_gain);
         vocal_process(&k->vocal, k->mic, k->vl, k->vr, n);
         if (k->spk.on) spk_process(&k->spk, k->vl, k->vr, n);
@@ -538,6 +562,14 @@ static int get_param_rt(kar_t *k, const char *key, char *buf, int len)
                      kar_lin_to_db(sqrtf(v->meter_in_rms)), v->meter_voiced, v->meter_cents, v->meter_midi,
                      k->track_env * 0.5f, v->meter_out_peak);
         v->meter_out_peak = 0.0f;
+    } else if (!strcmp(key, "pads")) {
+        /* mic dB | clipped in the last second | gate (-1 speaker mode off, 0 closed, 1 open) | howls caught |
+         * voiced | cents from the nearest in-key note | count-in pads | line sung (0..1000, -1 none) */
+        const vocal_t *v = &k->vocal;
+        n = snprintf(buf, (size_t)len, "%.1f|%d|%d|%u|%d|%.0f|%d|%d", kar_lin_to_db(k->mic_lvl), k->mic_clip > 0,
+                     k->spk.on ? k->spk.gate_g > 0.5f : -1, k->spk.catches, v->meter_voiced, v->meter_cents,
+                     atomic_load_explicit(&k->pad_cue, memory_order_relaxed),
+                     atomic_load_explicit(&k->pad_prog, memory_order_relaxed));
     } else if (!strcmp(key, "key")) n = snprintf(buf, (size_t)len, "%d", k->key_shift);
     else if (!strcmp(key, "preset")) n = snprintf(buf, (size_t)len, "%s", kar_presets[k->preset].name);
     else if (!strcmp(key, "polish")) n = snprintf(buf, (size_t)len, "%d", pct(k->vp.polish));
@@ -901,6 +933,63 @@ static int lyrics_step(kar_t *k)
     return 0;
 }
 
+int kar_cue_count(const uint32_t *a, const uint32_t *b, int n, uint32_t t)
+{
+    int i = 0;
+    while (i < n && a[i] <= t) i++;                  /* the next stretch */
+    if (i == n || (i > 0 && t <= b[i - 1])) return 0; /* none left, or still singing the last one */
+    if (i == 0 && a[0] < KAR_CUE_GAP) return 0;       /* the title card colouring in, ~1.3 s into a disc */
+    const uint32_t left = a[i] - t;
+    if (left > KAR_CUE_LEAD) return 0;
+    return (int)((left + KAR_CUE_STEP - 1) / KAR_CUE_STEP);
+}
+
+/* Worker: read the song's CD+G ahead (a second decoder), noting when lines are coloured in;
+ * recolours less than KAR_CUE_GAP apart make one sung stretch. Then tell the pads where the
+ * playhead is: counting in to the next stretch, or how far the line being sung has got. */
+static int cue_step(kar_t *k)
+{
+    kar_song *s = k->w_song;
+    const uint32_t gen = s ? s->gen : 0u;
+    if (gen != k->cue_gen) {
+        k->cue_gen = gen;
+        cdg_reset(&k->cue_cdg);
+        k->cue_wipe = 0;
+        k->cue_n = 0;
+        k->cue_done = 0;
+    }
+    if (!s || !s->cdg || s->cdg_len < CDG_PACKET || atomic_load_explicit(&k->pub_gen, memory_order_acquire) != gen) {
+        atomic_store_explicit(&k->pad_cue, 0, memory_order_relaxed);
+        atomic_store_explicit(&k->pad_prog, -1, memory_order_relaxed);
+        return 0;
+    }
+    int did = 0;
+    if (!k->cue_done) {
+        cdg_t *c = &k->cue_cdg;
+        const uint32_t total = s->cdg_len / CDG_PACKET;
+        for (uint32_t i = 0; i < CUE_BUDGET && c->pkt < total; i++) {
+            cdg_packet(c, s->cdg + (size_t)c->pkt * CDG_PACKET);
+            const uint32_t w = c->wipe_pkt;
+            if (w && w != k->cue_wipe && c->hl >= 0) {
+                const uint32_t t = w - 1;
+                if (k->cue_n && t - k->cue_b[k->cue_n - 1] < KAR_CUE_GAP) k->cue_b[k->cue_n - 1] = t;
+                else if (k->cue_n < CUE_MAX) { k->cue_a[k->cue_n] = k->cue_b[k->cue_n] = t; k->cue_n++; }
+            }
+            k->cue_wipe = w;
+        }
+        k->cue_done = c->pkt >= total;
+        did = 1;
+    }
+    const uint32_t pos = atomic_load_explicit(&k->pub_pos, memory_order_relaxed);
+    const uint32_t t = (uint32_t)((uint64_t)pos * CDG_RATE / KAR_SR);
+    atomic_store_explicit(&k->pad_cue, kar_cue_count(k->cue_a, k->cue_b, k->cue_n, t), memory_order_relaxed);
+    /* the title card colouring in is not a line being sung: no progress until the first real line */
+    const int title = k->cue_n && k->cue_a[0] < KAR_CUE_GAP && k->cue_b[0] - k->cue_a[0] < CUE_TITLE &&
+                      k->cue_n >= 2 && t < k->cue_a[1];
+    atomic_store_explicit(&k->pad_prog, title ? -1 : k->view.prog, memory_order_relaxed);
+    return did;
+}
+
 /* Worker: one line in health.log for each HEALTH_SECS of playback. */
 static void health_step(kar_t *k)
 {
@@ -942,6 +1031,7 @@ int kar_worker_step(kar_t *k)
     did |= save_mic_test(k);
     did |= delete_song(k);
     did |= lyrics_step(k);
+    did |= cue_step(k);
     health_step(k);
     uint32_t r = atomic_load_explicit(&k->cmd_r, memory_order_relaxed);
     uint32_t w = atomic_load_explicit(&k->cmd_w, memory_order_acquire);
@@ -1000,6 +1090,8 @@ kar_t *kar_create(const char *module_dir, const char *extra_dir, int start_threa
     atomic_store(&k->h_lim_milli, 1000u);
     cdg_reset(&k->cdg);
     cdg_view_reset(&k->view);
+    cdg_reset(&k->cue_cdg);
+    atomic_store(&k->pad_prog, -1);
     set_status(k, 1, "Starting%s", "");
     send_cmd(k, KAR_CMD_RESCAN, 0, 0);
     if (start_thread) {

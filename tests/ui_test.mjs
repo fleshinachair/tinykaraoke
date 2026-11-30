@@ -15,28 +15,40 @@ let status = "1|0|0.000|0.000|0|0|-1|3|0|3 songs";
 const songs = ["A - One", "B - Two", "C - Three"];
 let lyrics = "0|0|";
 let rects = [];
+let font = "";                                   // set_font: the Tamzen sizes are 10x20, 8x16, 7x13 (6 wide by default)
+const fontW = () => font.includes("tamzen-20") ? 10 : font.includes("tamzen-16") ? 8 : font.includes("tamzen-13") ? 7 : 6;
+const fontH = () => font.includes("tamzen-20") ? 20 : font.includes("tamzen-16") ? 16 : font.includes("tamzen-13") ? 13 : 8;
+let big = [];
+const leds = {};
+let padsReading = "-120.0|0|-1|0|0|0|0|-1";
 const ctx = {
     MoveMainKnob: 14, MoveMainButton: 3, MovePlay: 85, MoveShift: 49, MoveBack: 51, MoveMenu: 50,
     MoveKnob1: 71, MoveKnob1Touch: 0, WhiteLedBright: 124, WhiteLedDim: 16,
     setButtonLED: () => {},
+    setLED: (n, c) => { leds[n] = c; },
     host_module_set_param: (k, v) => sets.push([k, String(v)]),
     host_module_get_param: k => {
         if (k === "status") return status;
         if (k === "state") return JSON.stringify(dspState);
         if (k === "song_name") return "B - Two";
+        if (k === "pads") return padsReading;
         if (k.startsWith("lyrics:")) return k === "lyrics:" + lyrics.split("|")[0] ? "=" : lyrics;
         if (k.startsWith("song:")) return songs[+k.slice(5)] ?? null;
         return null;
     },
-    clear_screen: () => { screen = []; rects = []; },
+    clear_screen: () => { screen = []; rects = []; big = []; },
+    set_font: p => { font = p; return true; },
+    get_font_height: () => fontH(),
     print: (x, y, t) => {
         assert.equal(typeof t, "string");
         assert.ok(x >= 0 && x < 128 && y >= 0 && y < 64, `print at ${x},${y}`);
+        assert.ok(x + t.length * fontW() <= 128 && y + fontH() <= 64, `"${t}" at ${x},${y} runs off the screen`);
         screen.push(t);
+        if (fontW() > 6) big.push([t, fontH()]);
     },
     fill_rect: (x, y, w, h) => { rects.push([x, y, w, h]); assert.ok(w >= 0 && h >= 0 && x >= 0 && y >= 0 && x + w <= 128 && y + h <= 64, `fill_rect ${x},${y},${w},${h}`); },
     draw_rect: (x, y, w, h) => { assert.ok(x >= 0 && y >= 0 && x + w <= 128 && y + h <= 64, `draw_rect ${x},${y},${w},${h}`); },
-    text_width: t => t.length * 6,
+    text_width: t => t.length * fontW(),
 };
 ctx.globalThis = ctx;
 vm.createContext(ctx);
@@ -54,7 +66,9 @@ assert.ok(screen.some(t => t.includes("pick a song")), "idle HUD asks for a song
 
 // jog: browse, click loads the highlighted song
 cc(14, 1); cc(14, 1); tick(1);
-assert.ok(screen.some(t => t.startsWith("Songs 3/3")), "browser shows cursor 3/3: " + screen.join(" / "));
+assert.ok(screen.includes("3/3") && screen.includes("C"), "browser: song 3 of 3, its artist: " + screen.join(" / "));
+assert.deepEqual(big, [["Three", 20]], "the title big: " + JSON.stringify(big));
+assert.ok(font.endsWith("font.png"), "the default font back after");
 cc(3, 127); tick(1);
 assert.equal(last("play_song"), "2", "jog click plays song 2");
 assert.ok(!sets.some(([k]) => k === "load" || k === "unload"), "never sends the shim's reserved load/unload keys");
@@ -157,5 +171,90 @@ assert.equal(note_, "0");
 slots[3]["slot:muted"] = "1"; note_ = "8";                      // as after a crash
 g.init();
 assert.equal(slots[3]["slot:muted"], "0", "next start restores a slot left muted");
+
+// pads: presets on the bottom row, tuner, lyrics, mic meter; Shift + pad opens the song pads
+{
+    const row = r => [0, 1, 2, 3, 4, 5, 6, 7].map(i => leds[68 + r * 8 + i] ?? 0);
+    slots[3]["synth:consumes_line_input"] = "0";              // no mic clash prompt in the way
+    status = "4|1|30.000|200.000|0|0|1|3|0|B - Two";
+    dspState = { ...dspState, preset: "Clean Studio" };
+    tick(130);
+    assert.equal(row(0)[0], 120, "the chosen preset (Clean Studio) is bright white: " + row(0));
+    assert.equal(row(0)[1], 70, "the others very dark: " + row(0));
+    assert.deepEqual(row(1), [0, 0, 0, 86, 86, 0, 0, 0], "tuner at rest: the faint mark");
+
+    padsReading = "-20.0|0|-1|0|1|2|0|-1";                 // singing, 2 cents off: in tune
+    tick(20);
+    assert.deepEqual(row(1), [0, 0, 0, 11, 11, 0, 0, 0], "in tune: middle two green: " + row(1));
+    assert.deepEqual(row(3), [11, 11, 11, 11, 11, 0, 0, 0], "-20 dB: five green: " + row(3));
+    padsReading = "-20.0|0|-1|0|1|-45|0|-1";               // very flat: the far left, red
+    tick(40);
+    assert.deepEqual(row(1), [1, 0, 0, 86, 86, 0, 0, 0], "flat: " + row(1));
+    padsReading = "-20.0|0|-1|0|1|28|0|-1";                // a bit sharp
+    tick(40);
+    assert.deepEqual(row(1), [0, 0, 0, 86, 86, 0, 17, 0], "sharp: " + row(1));
+    padsReading = "-90.0|0|-1|0|0|0|5|-1";                 // quiet, 2.5 s to the next line
+    tick(40);
+    assert.deepEqual(row(1), [0, 0, 0, 86, 86, 0, 0, 0], "not singing: needle gone");
+    assert.deepEqual(row(2), [15, 15, 15, 15, 15, 0, 0, 0], "count-in, 5 left: " + row(2));
+    padsReading = "-90.0|0|-1|0|0|0|2|-1";
+    tick(10);
+    assert.deepEqual(row(2), [120, 120, 0, 0, 0, 0, 0, 0], "the last second in white");
+    padsReading = "-30.0|0|1|0|0|0|0|560";                 // singing a line: the row goes dark
+    tick(10);
+    assert.deepEqual(row(2), [0, 0, 0, 0, 0, 0, 0, 0], "dark while singing: " + row(2));
+    padsReading = "-3.0|1|0|1|0|0|0|-1";                   // clipped, gate shut, a howl caught
+    tick(4);
+    assert.deepEqual(row(3), [20, 20, 20, 20, 20, 20, 20, 20], "a howl caught: violet flash");
+    tick(30);
+    assert.deepEqual(row(3), [86, 86, 86, 86, 86, 78, 78, 1], "gate shut: dim; clipped: red: " + row(3));
+
+    note(68 + 4, 100); tick(2);
+    dspState = { ...dspState, preset: "90s Hard Tune" };        // as the DSP would report it
+    assert.equal(last("preset"), "4", "a preset pad picks it");
+    assert.ok(screen.includes("90s Hard Tune"), "and shows it: " + screen.join(" / "));
+    tick(10);
+    assert.equal(row(0)[4], 11, "now lit: " + row(0));
+
+    cc(49, 127); note(70, 100); cc(49, 0); tick(6);
+    assert.ok(screen.includes("2/3") && big.some(([t]) => t === "Two"), "Shift + pad opens the songs at the one playing: " + screen.join(" / "));
+    assert.ok(rects.some(([x, y, w, h]) => x === 0 && y === 0 && w === 128 && h === 10), "the playing song's line inverted");
+    assert.ok([120, 11].includes(leds[92 + 1]) && leds[92] === 96 && leds[92 + 2] === 96 && leds[92 + 3] === 0,
+              "songs from the top left: " + row(3));
+    note(92 + 2, 90); tick(6);
+    assert.ok(screen.includes("3/3") && big.some(([t]) => t === "Three"), "a tap picks: " + screen.join(" / "));
+    assert.equal(leds[94], 120, "the picked song white");
+    const plays = sets.filter(([k]) => k === "play_song").length;
+    note(92 + 2, 90); tick(4);
+    assert.equal(sets.filter(([k]) => k === "play_song").length, plays + 1, "a second tap plays");
+    assert.equal(last("play_song"), "2");
+    note(68 + 2, 0); g.onMidiMessageInternal([0xA0, 70, 50]);   // note-off and pressure: nothing
+    assert.equal(last("preset"), "4");
+}
+
+// long names: disc code dropped, the title wrapped in the biggest font that fits
+{
+    const names = ["VSPH04-611 - Michael Jackson - Thriller",
+                   "VSPH10-801 - T'Pau - China in Your Hand",
+                   "Joshua Morin - On the run",
+                   "SF001 - Someone - A Very Long Song Title That Goes On And On Forever More",
+                   "Untitled"];
+    songs.length = 0; songs.push(...names);
+    status = "9|0|0.000|0.000|0|0|-1|5|0|";
+    tick(12);
+    const shown = [];
+    for (let i = 0; i < names.length; i++) {
+        cc(14, i ? 1 : -64); tick(2);
+        shown.push({ head: screen.filter(t => t !== (i + 1) + "/5"), big: big.slice() });
+    }
+    assert.deepEqual(shown[0].big, [["Thriller", 20]], JSON.stringify(shown[0]));
+    assert.ok(shown[0].head.includes("Michael Jackson"), "artist, no disc code: " + JSON.stringify(shown[0]));
+    assert.deepEqual(shown[1].big.map(b => b[1]), [20, 20], "two lines at 20 px: " + JSON.stringify(shown[1]));
+    assert.equal(shown[1].big.map(b => b[0]).join(" "), "China in Your Hand");
+    assert.ok(shown[2].head.includes("Joshua Morin") && shown[2].big[0][0] === "On the run", JSON.stringify(shown[2]));
+    assert.ok(shown[3].big.length >= 3 && shown[3].big.every(b => b[1] <= 16), "a long title steps down: " + JSON.stringify(shown[3]));
+    assert.deepEqual(shown[4].big, [["Untitled", 20]], "no artist: " + JSON.stringify(shown[4]));
+    cc(51, 127); tick(2);
+}
 
 console.log("ui.js: ok (" + sets.length + " writes)");

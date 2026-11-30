@@ -764,6 +764,54 @@ static void test_cdg(void)
     CHECK(c.pkt == before + 1, "non-CD+G packet counted");
 }
 
+/* the pads: count-in arithmetic, and the mic meter */
+static void test_pads(void)
+{
+    printf("pads\n");
+    const uint32_t a[2] = { 2000, 6000 }, b[2] = { 3000, 7000 };
+    static const struct { uint32_t t; int want; } c[] = {
+        { 0, 0 }, { 799, 0 }, { 800, 8 }, { 1900, 1 }, { 1999, 1 }, { 2000, 0 }, { 2500, 0 }, { 3000, 0 },
+        { 4799, 0 }, { 4800, 8 }, { 4801, 8 }, { 5850, 1 }, { 5999, 1 }, { 6000, 0 }, { 8000, 0 },
+    };
+    for (size_t i = 0; i < sizeof(c) / sizeof(c[0]); i++)
+        CHECK(kar_cue_count(a, b, 2, c[i].t) == c[i].want, "count-in at %u: %d (want %d)",
+              c[i].t, kar_cue_count(a, b, 2, c[i].t), c[i].want);
+    CHECK(kar_cue_count(a, b, 0, 0) == 0, "no lyrics, no count-in");
+    const uint32_t ta[2] = { 390, 4000 }, tb[2] = { 960, 5000 };       /* a title card at 1.3 s, then the first line */
+    CHECK(kar_cue_count(ta, tb, 2, 0) == 0 && kar_cue_count(ta, tb, 2, 3000) == 7, "title card: no count-in; the line after: %d",
+          kar_cue_count(ta, tb, 2, 3000));
+
+    mkdir_p("build/pads"); mkdir_p("build/pads/songs");
+    kar_t *k = kar_create("build/pads", NULL, 0);
+    drain(k);
+    static int16_t mic[2 * 128], out[2 * 128];
+    char pb[96];
+    float db = 0.0f;
+    int clip = -1, gate = -9;
+    for (int i = 0; i < 128; i++) mic[2 * i] = mic[2 * i + 1] = (int16_t)(i & 16 ? 6000 : -6000);   /* -14.7 dBFS */
+    for (int i = 0; i < 40; i++) rt_render(k, mic, out, 128);
+    rt_get(k, "pads", pb, sizeof(pb));
+    sscanf(pb, "%f|%d|%d", &db, &clip, &gate);
+    CHECK(db > -17.0f && db < -12.0f && clip == 0 && gate == -1, "mic -14.7 dBFS: %s", pb);
+    mic[10] = 32767;
+    rt_render(k, mic, out, 128);
+    mic[10] = 6000;
+    rt_get(k, "pads", pb, sizeof(pb));
+    sscanf(pb, "%f|%d", &db, &clip);
+    CHECK(clip == 1, "a full-scale sample shows a clip: %s", pb);
+    memset(mic, 0, sizeof(mic));
+    for (int i = 0; i < 400; i++) rt_render(k, mic, out, 128);     /* 1.16 s */
+    rt_get(k, "pads", pb, sizeof(pb));
+    sscanf(pb, "%f|%d", &db, &clip);
+    CHECK(clip == 0 && db < -30.0f, "a second later: no clip, meter fallen (300 ms): %s", pb);
+    rt_set(k, "speaker", "1");
+    rt_render(k, mic, out, 128);
+    rt_get(k, "pads", pb, sizeof(pb));
+    sscanf(pb, "%f|%d|%d", &db, &clip, &gate);
+    CHECK(gate == 0 || gate == 1, "speaker mode reports the gate: %s", pb);
+    kar_destroy(k);
+}
+
 /* the engine end to end: a song with a drawn and wiped line shows ink */
 static void test_lyrics_engine(void)
 {
@@ -792,6 +840,15 @@ static void test_lyrics_engine(void)
     for (int i = 0; i < 300; i++) { rt_render(k, NULL, out, 128); if (i % 8 == 0) kar_worker_step(k); }   /* ~0.87 s */
     drain(k);
     CHECK(rt_get(k, "lyrics", b, sizeof(b)) > 0 && strstr(b, "|1|") && strchr(b, '/'), "lyrics show: %.40s", b);
+    {   /* the pads: singing (the wipe at 0.5 s, still fresh), so no count-in; the line is part sung */
+        char pb[96];
+        int cue = -9, prog = -9;
+        const char *f = pb;
+        CHECK(rt_get(k, "pads", pb, sizeof(pb)) > 0, "pads %s", pb);
+        for (int i = 0; i < 6 && f; i++) { f = strchr(f, '|'); if (f) f++; }
+        if (f) sscanf(f, "%d|%d", &cue, &prog);
+        CHECK(cue == 0 && prog > 550 && prog < 750, "pads while singing: cue %d, line %d/1000 (%s)", cue, prog, pb);
+    }
     {   /* the browser's copy */
         FILE *w = fopen("build/lyr/now-playing.cdg", "rb");
         long sz = -1;
@@ -807,6 +864,15 @@ static void test_lyrics_engine(void)
     rt_render(k, NULL, out, 128);
     drain(k);
     CHECK(rt_get(k, "lyrics", b, sizeof(b)) > 0 && strstr(b, "|0|"), "seek to the start: replayed, nothing drawn yet (%.20s)", b);
+    {   /* at the start, the line half a second away: too close to the start to count in */
+        char pb[96];
+        int cue = -9, prog = -9;
+        const char *f = pb;
+        rt_get(k, "pads", pb, sizeof(pb));
+        for (int i = 0; i < 6 && f; i++) { f = strchr(f, '|'); if (f) f++; }
+        if (f) sscanf(f, "%d|%d", &cue, &prog);
+        CHECK(cue == 0 && prog == -1, "pads at the start: cue %d, line %d (%s)", cue, prog, pb);
+    }
     kar_destroy(k);
 }
 
@@ -831,6 +897,31 @@ static void test_real_songs(void)
         float dur = status_f(k, 3);
         printf("  %-40s %.1f s\n", name, dur);
         CHECK(dur > 30.0f, "%s decoded to %.1f s", name, dur);
+        {   /* the count-in to the first line (10-15 s in): all 8 pads, then 1; nothing over the title card */
+            int seen8 = 0, seen1 = 0, at0 = -1;
+            for (int h = 0; h < 40; h++) {
+                char sk[16], pb[96];
+                snprintf(sk, sizeof(sk), "%.1f", h ? 4.0 + h * 0.3 : 0.0);
+                rt_set(k, "seek", sk);
+                rt_render(k, NULL, out, 128);
+                drain(k);
+                rt_get(k, "pads", pb, sizeof(pb));
+                const char *f = pb;
+                for (int j = 0; j < 6 && f; j++) { f = strchr(f, '|'); if (f) f++; }
+                const int cue = f ? atoi(f) : -1;
+                if (!h) at0 = cue;
+                seen8 |= cue == 8;
+                seen1 |= cue == 1;
+            }
+            CHECK(at0 == 0 && seen8 && seen1, "%s: count-in (at 0 s %d, saw 8 %d, saw 1 %d)", name, at0, seen8, seen1);
+            char pb[96];
+            rt_set(k, "seek", "3");                        /* the title card coloured in at ~1.3 s: not a sung line */
+            rt_render(k, NULL, out, 128);
+            drain(k);
+            rt_get(k, "pads", pb, sizeof(pb));
+            const char *f = strrchr(pb, '|');
+            CHECK(f && atoi(f + 1) == -1, "%s: no line progress over the title card (%s)", name, pb);
+        }
         /* 21 s in, a line is being sung in every test song */
         rt_set(k, "seek", "21");
         rt_set(k, "transport", "play");
@@ -854,6 +945,7 @@ int main(void)
     test_threaded();
     test_cdg();
     test_lyrics_engine();
+    test_pads();
     test_real_songs();
     printf("%d checks, %d failed\n", g_checks, g_fails);
     return g_fails ? 1 : 0;

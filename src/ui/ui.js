@@ -12,6 +12,15 @@
  *   touch an encoder . show its value        Shift + touch .. reset it
  *   Shift+Vol+Jog .... exit (the host's own escape)
  *
+ * Pads, bottom row to top: the 8 vocal presets (tap one), a tuner (the two
+ * middle pads green = in tune with the nearest note of the voice key; flat
+ * lights to the left, sharp to the right), the lyrics count-in (before the
+ * first line and after any gap of 5 s or more; dark while singing), and the mic
+ * level (red at the top = the mic clipped; dim = speaker mode's gate is shut;
+ * a violet flash = a howl was caught). With the song list open (turn the jog,
+ * or Shift + any pad) the 32 pads are songs: tap one to pick it, tap it again
+ * to play it.
+ *
  * Mic clash: a Schwung slot whose synth takes the line input (Line In -> FX)
  * sends a second, processed copy of the voice to the output. We warn, and a jog
  * click mutes those slots until TinyKaraoke exits (Shift + click toggles later).
@@ -20,7 +29,7 @@ import {
     MoveMainKnob, MoveMainButton, MovePlay, MoveShift, MoveBack, MoveMenu,
     MoveKnob1, MoveKnob1Touch, WhiteLedBright, WhiteLedDim
 } from '/data/UserData/schwung/shared/constants.mjs';
-import { setButtonLED } from '/data/UserData/schwung/shared/input_filter.mjs';
+import { setButtonLED, setLED } from '/data/UserData/schwung/shared/input_filter.mjs';
 
 const W = 128, H = 64;
 const PRESETS = ["Clean Studio", "Classic Pub K", "Arena Ballad", "Pop Polish",
@@ -65,6 +74,20 @@ let showLyrics = true;
 
 let speakerOn = false;
 let toast = "", toastUntil = 0;
+
+/* pads: 68 is bottom left, rows of 8 going up. Colours are Move palette indices:
+ * bright hues 1..26, each with a dark (63 + 2n) and a very dark (64 + 2n) shade. */
+const PAD0 = 68;
+const vdark = n => 64 + 2 * n;
+const WHITE = 120, DARK_GREY = 119, RED = 1, ORANGE_RED = 2, ORANGE = 3, YELLOW = 7, GREEN = 11,
+      TEAL = 14, CYAN = 15, AZURE = 16, ROYAL = 17, VIOLET = 19, E_VIOLET = 20, PINK = 23;
+const PRESET_HUE = [0, ORANGE, VIOLET, PINK, GREEN, AZURE, TEAL, RED];   /* 0: white */
+const METER_DB = [-48, -42, -36, -30, -24, -18, -12, -6];
+const padWant = new Array(32).fill(0), padSent = new Array(32).fill(-1);
+let padScan = 0;
+const pad = { db: -120, clip: false, gate: -1, voiced: false, cents: 0, cue: 0, prog: -1 };
+let padCatches = -1, flashUntil = 0;
+let tuneOn = false, tuneRun = 0, tuneCents = 0;
 
 /* mic clash: bit i = Schwung slot i */
 const SLOTS = 4;
@@ -129,6 +152,108 @@ function pollLyrics() {
     lyrInk = r.slice(a + 1, b) === "1";
     lyrRows = lyrInk ? r.slice(b + 1).split("/") : [];
     if (showLyrics && !browsing) dirty = true;
+}
+
+/* the pads' readings, ~30 times a second */
+function pollPads() {
+    const s = getp("pads");
+    if (!s) return;
+    const f = s.split("|");
+    if (f.length < 8) return;
+    pad.db = +f[0]; pad.clip = f[1] === "1"; pad.gate = +f[2];
+    const catches = +f[3];
+    if (padCatches >= 0 && catches > padCatches) flashUntil = tickN + 24;
+    padCatches = catches;
+    pad.voiced = f[4] === "1" && pad.db > -50; pad.cents = +f[5]; pad.cue = +f[6]; pad.prog = +f[7];
+    /* the tuner holds steady: on after 2 voiced readings, off after 5 without; the needle smoothed */
+    if (pad.voiced) {
+        if (tuneOn) {
+            tuneRun = 0;
+            tuneCents = Math.abs(pad.cents - tuneCents) > 50 ? pad.cents : tuneCents + 0.4 * (pad.cents - tuneCents);
+        } else if (++tuneRun >= 2) { tuneOn = true; tuneRun = 0; tuneCents = pad.cents; }
+    } else if (tuneOn) {
+        if (++tuneRun >= 5) { tuneOn = false; tuneRun = 0; }
+    } else tuneRun = 0;
+}
+
+function setPad(row, col, c) { padWant[row * 8 + col] = c; }
+
+function padsPlaying() {
+    /* row 0: the presets, the chosen one bright */
+    const cur = PRESETS.indexOf(vals.preset);
+    for (let i = 0; i < 8; i++) {
+        const h = PRESET_HUE[i];
+        setPad(0, i, i === cur ? (h ? h : WHITE) : (h ? vdark(h) : DARK_GREY));
+    }
+    /* row 1: the tuner; the middle two stay faintly lit as the mark */
+    for (let i = 0; i < 8; i++) setPad(1, i, i === 3 || i === 4 ? vdark(GREEN) : 0);
+    if (tuneOn) {
+        const c = tuneCents;
+        if (Math.abs(c) < 10) { setPad(1, 3, GREEN); setPad(1, 4, GREEN); }
+        else if (c < 0) setPad(1, c <= -35 ? 0 : c <= -22 ? 1 : 2, c <= -35 ? RED : c <= -22 ? ORANGE_RED : ORANGE);
+        else setPad(1, c >= 35 ? 7 : c >= 22 ? 6 : 5, c >= 35 ? VIOLET : c >= 22 ? ROYAL : AZURE);
+    }
+    /* row 2: the count-in to the next line; dark while singing (a per-line sweep
+     * is every 1.5-2 s: too busy beside the screen's underline) */
+    for (let i = 0; i < 8; i++) setPad(2, i, i < pad.cue ? (pad.cue > 2 ? CYAN : WHITE) : 0);
+    /* row 3: the mic */
+    const shut = pad.gate === 0;
+    for (let i = 0; i < 8; i++) {
+        const h = i < 5 ? GREEN : i < 7 ? YELLOW : RED;
+        setPad(3, i, pad.db >= METER_DB[i] ? (shut ? vdark(h) : h) : 0);
+    }
+    if (pad.clip) setPad(3, 7, RED);
+    if (tickN < flashUntil) for (let i = 0; i < 8; i++) setPad(3, i, E_VIOLET);
+}
+
+/* the song list as a launchpad: 32 songs a page, top-left first */
+function padSong(i) { return Math.floor(cursor / 32) * 32 + (3 - (i >> 3)) * 8 + (i & 7); }
+function padsSongs() {
+    for (let i = 0; i < 32; i++) {
+        const idx = padSong(i);
+        let c = 0;
+        if (idx < st.count) {
+            if (idx === cursor && idx === st.song) c = tickN % 30 < 15 ? WHITE : GREEN;
+            else if (idx === cursor) c = WHITE;
+            else if (idx === st.song) c = GREEN;
+            else c = vdark(AZURE);
+        }
+        padWant[i] = c;
+    }
+}
+
+/* at most 12 changes a tick (the LED buffer takes ~60), and one pad re-sent every
+ * 4 ticks in turn, which heals anything the host or a lost packet changed */
+function sendPads() {
+    let budget = 12;
+    for (let k = 0; k < 32 && budget > 0; k++) {
+        const j = (padScan + k) & 31;
+        if (padWant[j] !== padSent[j]) { setLED(PAD0 + j, padWant[j], true); padSent[j] = padWant[j]; budget--; }
+    }
+    padScan = (padScan + 5) & 31;
+    if (budget > 0 && (tickN & 3) === 0) {
+        const j = (tickN >> 2) & 31;
+        setLED(PAD0 + j, padWant[j], true);
+        padSent[j] = padWant[j];
+    }
+}
+
+function padPress(i) {
+    if (prompt) return;
+    if (browsing) {
+        const idx = padSong(i);
+        if (idx >= st.count) return;
+        if (idx === cursor) jogClick();               /* the second tap plays it */
+        else { cursor = idx; dirty = true; }
+        return;
+    }
+    if (shift) { browsing = true; cursor = st.song >= 0 ? st.song : cursor; dirty = true; return; }
+    if (i < 8) {                                      /* a preset */
+        vals.preset = PRESETS[i];
+        setp("preset", i);
+        lastEdit = tickN - 40;                        /* it moves other knobs: read them back soon */
+        showOverlay(1);
+    }
 }
 
 function songAt(i) {
@@ -283,6 +408,10 @@ globalThis.onMidiMessageInternal = function (data) {
         }
         return;
     }
+    if ((status === 0x90 || status === 0x80 || status === 0xA0) && d1 >= PAD0 && d1 < PAD0 + 32) {
+        if (status === 0x90 && d2 > 0) padPress(d1 - PAD0);
+        return;
+    }
     if ((status === 0x90 || status === 0x80) && d1 >= MoveKnob1Touch && d1 < MoveKnob1Touch + 8) {
         const i = d1 - MoveKnob1Touch, on = status === 0x90 && d2 > 63;
         if (on) {
@@ -336,7 +465,7 @@ function drawHud() {
 
     let line;
     if (st.loading) line = clip(st.msg || "Loading...", W);
-    else if (st.song < 0 && !(st.dur > 0)) line = st.count ? "Turn the jog: pick a song" : clip(st.msg || "No songs", W);
+    else if (st.song < 0 && !(st.dur > 0)) line = st.count ? "Turn jog: pick a song" : clip(st.msg || "No songs", W);
     else if (st.buffering) line = "Buffering...";
     else if (st.ended) line = "Finished";
     else line = st.playing ? "> Playing" : "|| Paused";
@@ -363,7 +492,75 @@ function drawLyrics() {
     }
 }
 
+/* the song list shows one song at a time, big: Schwung's Tamzen fonts (largest that fits) */
+const FONT_DIR = "/data/UserData/schwung/host/fonts/tamzen-", DEFAULT_FONT = "/data/UserData/schwung/host/font.png";
+const BIG = [20, 16, 13];
+function useFont(h) {
+    if (typeof set_font !== "function") return false;
+    try { return !!set_font(h ? FONT_DIR + h + ".png" : DEFAULT_FONT); } catch (e) { return false; }
+}
+
+/* "VSPH04-611 - Michael Jackson - Thriller" -> ["Michael Jackson", "Thriller"] (the disc code goes) */
+function splitName(n) {
+    n = n.replace(/^[A-Z]{2,}[A-Z0-9]*[-_. ]?\d+[A-Z0-9]*\s*-\s+/, "");
+    const i = n.indexOf(" - ");
+    return i > 0 ? [n.slice(0, i), n.slice(i + 3)] : ["", n];
+}
+
+/* words onto lines no wider than w (in the current font); a word too long is broken */
+function wrap(text, w) {
+    const lines = [];
+    let cur = "";
+    for (let word of text.split(/\s+/).filter(Boolean)) {
+        while (text_width(word) > w && word.length > 1) {
+            let k = word.length - 1;
+            while (k > 1 && text_width(word.slice(0, k)) > w) k--;
+            if (cur) { lines.push(cur); cur = ""; }
+            lines.push(word.slice(0, k));
+            word = word.slice(k);
+        }
+        const t = cur ? cur + " " + word : word;
+        if (!cur || text_width(t) <= w) cur = t;
+        else { lines.push(cur); cur = word; }
+    }
+    if (cur) lines.push(cur);
+    return lines;
+}
+
+function drawBigSong() {
+    const [artist, title0] = splitName(songAt(cursor));
+    const title = title0 || artist;
+    const here = cursor === st.song;
+    /* a small line: the artist, and where we are (inverted on the song that is playing) */
+    const pos = (cursor + 1) + "/" + st.count;
+    if (here) fill_rect(0, 0, W, 10, 1);
+    const pw = text_width(pos);
+    print(W - pw - 1, 1, pos, here ? 0 : 1);
+    const who = title0 ? artist : "";
+    if (who) print(1, 1, clip(who, W - pw - 6), here ? 0 : 1);
+    /* the title, as big as fits */
+    const top = 12, room = H - top;
+    for (let f = 0; f < BIG.length; f++) {
+        if (!useFont(BIG[f])) continue;
+        const fh = get_font_height() || BIG[f];
+        const lines = wrap(title, W - 2);
+        if (lines.length * fh > room && f < BIG.length - 1) continue;
+        const n = Math.max(1, Math.min(lines.length, Math.floor(room / fh)));
+        let y = top + Math.max(0, (room - n * fh) >> 1);
+        for (let i = 0; i < n; i++, y += fh) {
+            const t = i === n - 1 && n < lines.length ? clip(lines.slice(i).join(" "), W - 2) : lines[i];
+            print(Math.max(0, (W - text_width(t)) >> 1), y, t, 1);
+        }
+        useFont(0);
+        return true;
+    }
+    useFont(0);
+    return false;
+}
+
 function drawBrowser() {
+    if (st.count > 0 && drawBigSong()) return;
+    drawTopBar();
     print(0, 12, "Songs " + (st.count ? cursor + 1 : 0) + "/" + st.count, 1);
     const rows = 4, top = Math.max(0, Math.min(cursor - 1, st.count - rows));
     for (let r = 0; r < rows; r++) {
@@ -415,9 +612,10 @@ function drawPrompt() {
 function draw() {
     clear_screen();
     if (!browsing && showLyrics && lyrInk && st.song >= 0) drawLyrics();      /* full screen */
+    else if (browsing) drawBrowser();             /* the top bar only if the big view can't draw */
     else {
         drawTopBar();
-        if (browsing) drawBrowser(); else drawHud();
+        drawHud();
     }
     if (overlay >= 0) drawOverlay();
     if (toast) drawToast();
@@ -428,6 +626,7 @@ function draw() {
 globalThis.init = function () {
     tickN = 0;
     dirty = true;
+    padSent.fill(-1);
     lastEdit = -1000;
     dismissed = 0;
     muteReqSeen = null;
@@ -436,7 +635,7 @@ globalThis.init = function () {
 
 globalThis.onUnload = function () { if (ours) unmuteOurs(); };
 
-globalThis.onResume = function () { dirty = true; st.rev = -1; };
+globalThis.onResume = function () { dirty = true; st.rev = -1; padSent.fill(-1); };
 
 globalThis.tick = function () {
     tickN++;
@@ -446,6 +645,9 @@ globalThis.tick = function () {
     if (tickN % 120 === 9) scanSlots();           /* slot reads are slow round trips: every few seconds */
     if (tickN % 60 === 3) pollState();
     if (tickN % 3 === 2 && (st.song >= 0 || lyrInk)) pollLyrics();
+    if (!browsing && tickN % 2 === 0) pollPads();
+    if (tickN % 2 === 0) { if (browsing) padsSongs(); else padsPlaying(); }
+    sendPads();
     if (overlay >= 0 && touched.size === 0 && tickN > overlayUntil) { overlay = -1; dirty = true; }
     if (toast && tickN > toastUntil) { toast = ""; dirty = true; }
     if (songName && tickN % 8 === 0) dirty = true;           /* marquee */

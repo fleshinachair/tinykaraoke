@@ -60,6 +60,7 @@ typedef struct {
     int lines;                        /* lines on the screen */
     int zoom;                         /* screen pixels per OLED pixel, x100 */
     int sung_x;                       /* OLED x where the underline ends */
+    int prog;                         /* how much of the sung line is sung, 0..1000; -1 none being sung */
     int settled;                      /* nothing is moving (always 1: the layout jumps line to line) */
 } cdg_view;
 

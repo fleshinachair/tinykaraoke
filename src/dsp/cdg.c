@@ -193,6 +193,7 @@ void cdg_view_reset(cdg_view *v)
 {
     memset(v, 0, sizeof(*v));
     v->cur = -1;
+    v->prog = -1;
 }
 
 /* ---------------------------------------------------------------- the OLED window
@@ -287,6 +288,7 @@ int cdg_render_oled(const cdg_t *c, cdg_view *v, uint8_t *bits)
     v->settled = 1;
     v->lines = 0;
     v->sung_x = 0;
+    v->prog = -1;
     if (!n) { v->cur = -1; return 0; }
 
     /* the line being sung: the one the wipe is in (or the first, before any singing) */
@@ -331,6 +333,8 @@ int cdg_render_oled(const cdg_t *c, cdg_view *v, uint8_t *bits)
                 if (ux1 > ox0 + w) ux1 = ox0 + w;
                 for (int x = ox0; x < ux1; x++) { set_bit(bits, x, oy + 1); set_bit(bits, x, oy + 2); }
                 v->sung_x = ux1;
+                const int pr = (wx - b[i].x0 + 1) * 1000 / (b[i].x1 - b[i].x0 + 1);
+                v->prog = pr < 0 ? 0 : pr > 1000 ? 1000 : pr;
             }
             oy += UL_ROWS;
         }
