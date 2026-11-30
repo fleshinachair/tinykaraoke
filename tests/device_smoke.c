@@ -1,0 +1,128 @@
+/* Copyright (c) 2026 Mathew Taylor — Licensed under GPL-3.0-only */
+/*
+ * On-device smoke test (scripts/smoke_on_device.sh): dlopen the installed
+ * tinykaraoke.so through the real ABI, outside Schwung. It scans, loads each
+ * song, renders it with a synthetic mic, and times the render against the
+ * host's ~2370 us budget per 128-frame block. Run it with the Move's audio
+ * running: it is a separate process and does not touch the Move's audio.
+ */
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "plugin_api_v1.h"
+
+static uint8_t g_mem[8192];
+static void hlog(const char *m) { printf("host log: %s\n", m); }
+
+static double cpu_us(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
+    return t.tv_sec * 1e6 + t.tv_nsec / 1e3;
+}
+
+static double now_us(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec * 1e6 + t.tv_nsec / 1e3;
+}
+
+int main(int argc, char **argv)
+{
+    const char *dir = argc > 1 ? argv[1] : "/data/UserData/schwung/modules/overtake/tinykaraoke";
+    char so[512];
+    snprintf(so, sizeof(so), "%s/tinykaraoke.so", dir);
+    void *h = dlopen(so, RTLD_NOW | RTLD_LOCAL);
+    if (!h) { printf("FAIL dlopen: %s\n", dlerror()); return 1; }
+    move_plugin_init_v2_fn init = (move_plugin_init_v2_fn)dlsym(h, MOVE_PLUGIN_INIT_V2_SYMBOL);
+    if (!init) { printf("FAIL no %s\n", MOVE_PLUGIN_INIT_V2_SYMBOL); return 1; }
+
+    host_api_v1_t host;
+    memset(&host, 0, sizeof(host));
+    host.api_version = MOVE_PLUGIN_API_VERSION;
+    host.sample_rate = MOVE_SAMPLE_RATE;
+    host.frames_per_block = MOVE_FRAMES_PER_BLOCK;
+    host.mapped_memory = g_mem;
+    host.audio_in_offset = MOVE_AUDIO_IN_OFFSET;
+    host.audio_out_offset = MOVE_AUDIO_OUT_OFFSET;
+    host.log = hlog;
+    plugin_api_v2_t *api = init(&host);
+    if (!api || api->api_version != 2) { printf("FAIL api\n"); return 1; }
+
+    double t0 = now_us();
+    void *inst = api->create_instance(dir, NULL);
+    printf("create_instance: %.0f us\n", now_us() - t0);
+    if (!inst) { printf("FAIL create_instance\n"); return 1; }
+
+    char buf[2048];
+    int16_t out[2 * MOVE_FRAMES_PER_BLOCK];
+    int16_t *mic = (int16_t *)(g_mem + MOVE_AUDIO_IN_OFFSET);
+    int count = 0;
+    for (int i = 0; i < 400 && count == 0; i++) {
+        api->render_block(inst, out, MOVE_FRAMES_PER_BLOCK);
+        if (api->get_param(inst, "song_count", buf, sizeof(buf)) > 0) count = atoi(buf);
+        usleep(2900);
+    }
+    api->get_param(inst, "module_id", buf, sizeof(buf));
+    printf("module_id: %s, songs: %d\n", buf, count);
+    if (count == 0) { api->get_param(inst, "status", buf, sizeof(buf)); printf("FAIL no songs (status %s)\n", buf); return 1; }
+
+    int fails = 0;
+    for (int s = 0; s < count; s++) {
+        char key[24], name[256];
+        snprintf(key, sizeof(key), "song:%d", s);
+        api->get_param(inst, key, name, sizeof(name));
+        snprintf(key, sizeof(key), "%d", s);
+        double tl = now_us();
+        api->set_param(inst, "load", key);
+        api->set_param(inst, "preset", "90s Hard Tune");
+        api->set_param(inst, "harmony", "+5th");
+        api->set_param(inst, "echo", "60");
+        api->set_param(inst, "reverb", "60");
+        double sum = 0, worst = 0, first_sound = -1, cpu_worst = 0, cpu_sum = 0;
+        int worst_block = -1, cpu_worst_block = -1;
+        long blocks = 0;
+        double peak = 0;
+        for (int b = 0; b < 344 * 8; b++) {                 /* 8 s of audio, in real time */
+            for (int i = 0; i < MOVE_FRAMES_PER_BLOCK; i++) {
+                float v = 0.25f * sinf(2 * 3.14159265f * 196.0f * (b * 128 + i) / 44100.0f);
+                mic[2 * i] = mic[2 * i + 1] = (int16_t)(v * 32767);
+            }
+            double a = now_us(), ca = cpu_us();
+            api->render_block(inst, out, MOVE_FRAMES_PER_BLOCK);
+            double d = now_us() - a, cd = cpu_us() - ca;
+            sum += d;
+            cpu_sum += cd;
+            if (d > worst) { worst = d; worst_block = b; }
+            if (cd > cpu_worst) { cpu_worst = cd; cpu_worst_block = b; }
+            blocks++;
+            for (int i = 0; i < 2 * MOVE_FRAMES_PER_BLOCK; i++) if (abs(out[i]) > peak) peak = abs(out[i]);
+            if (first_sound < 0) {
+                api->get_param(inst, "status", buf, sizeof(buf));
+                if (strtod(strchr(buf, '|') ? strchr(strchr(buf, '|') + 1, '|') + 1 : buf, NULL) > 0.0) first_sound = (now_us() - tl) / 1000.0;
+            }
+            double sleep_left = 2902 - d;
+            if (sleep_left > 0) usleep((useconds_t)sleep_left);
+        }
+        api->get_param(inst, "status", buf, sizeof(buf));
+        printf("%-30s wall avg %4.0f worst %4.0f us (block %d) | cpu avg %4.0f worst %4.0f us (block %d) | playing after %3.0f ms, peak %5.0f\n",
+               name, sum / blocks, worst, worst_block, cpu_sum / blocks, cpu_worst, cpu_worst_block, first_sound, peak);
+        printf("  status %s\n", buf);
+        float pos = 0, dur = 0;
+        sscanf(buf, "%*u|%*d|%f|%f", &pos, &dur);
+        if (pos < 7.0f || dur < 30.0f) { printf("  FAIL pos %.2f dur %.2f\n", pos, dur); fails++; }
+        if (cpu_worst > 1500) { printf("  FAIL a block used %.0f us of CPU (the whole device has ~2370)\n", cpu_worst); fails++; }
+    }
+    t0 = now_us();
+    api->destroy_instance(inst);
+    printf("destroy_instance: %.0f us\n", now_us() - t0);
+    printf(fails ? "SMOKE FAILED\n" : "SMOKE OK\n");
+    return fails ? 1 : 0;
+}
