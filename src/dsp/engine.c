@@ -8,6 +8,7 @@
 #include "dsp.h"               /* vt_scale */
 #include "cdg.h"
 #include "speaker.h"
+#include "blend.h"
 
 #include <pthread.h>
 #include <stdio.h>
@@ -68,6 +69,9 @@ struct kar {
     vocal_t vocal;
     spk_t spk;                       /* speaker mode: on while vp.speaker */
     uint32_t spk_seen;               /* catches already announced (rev) */
+    blend_t blend;                   /* auto blend: the voice's level and room in the music */
+    int   blend_on;
+    int   blend_seen_db;             /* the voice gain last put in "state" (whole dB) */
     float mic_lvl;                   /* pads: mic peak after the input gain, falling 300 ms */
     int   mic_clip;                  /* pads: samples left to show a clip */
     float cents_avg;                 /* pads: sung cents from the nearest in-key note, averaged ~150 ms */
@@ -106,6 +110,7 @@ struct kar {
     uint32_t rec_pos;
     vocal_params rec_vp;             /* the settings in force when the test started */
     float rec_mix;
+    int   rec_blend;
     int   rec_preset, rec_mute;
     _Atomic int rec_state;
     char  rec_dir[KAR_PATH_MAX];
@@ -332,10 +337,18 @@ void kar_render(kar_t *k, const int16_t *mic_in, int16_t *out, int frames)
             if (!k->playing && k->play_gain <= 0.0f && k->stop_pending) { k->pos = 0; k->stop_pending = 0; }
             float a = fabsf(tl) + fabsf(tr);
             k->track_env += (a > k->track_env ? env_a : env_r) * (a - k->track_env);
+            k->ol[i] = tl;                                 /* the music, for the blend */
+            k->orr[i] = tr;
+        }
+        /* auto blend: ducks the music's word band in place, and gives the voice's level */
+        k->blend.boost_max = k->vp.speaker ? BLEND_SPEAKER_DB : BLEND_RANGE_DB;
+        const float vauto = blend_process(&k->blend, k->blend_on, k->mic_mute ? 0.0f : k->vocal.meter_in_rms,
+                                          k->vocal.meter_voiced, k->ol, k->orr, n);
+        for (int i = 0; i < n; i++) {
             k->vgain += gsm * (vg_goal - k->vgain);
             k->tgain += gsm * (tg_goal - k->tgain);
-            k->ol[i] = k->vl[i] * k->vgain + tl * k->tgain;
-            k->orr[i] = k->vr[i] * k->vgain + tr * k->tgain;
+            k->ol[i] = k->vl[i] * k->vgain * vauto + k->ol[i] * k->tgain;
+            k->orr[i] = k->vr[i] * k->vgain * vauto + k->orr[i] * k->tgain;
         }
         lim_process(&k->lim, k->ol, k->orr, n);
         for (int i = 0; i < n; i++) {
@@ -355,6 +368,10 @@ void kar_render(kar_t *k, const int16_t *mic_in, int16_t *out, int frames)
         done += n;
     }
     if (k->spk.catches != k->spk_seen) { k->spk_seen = k->spk.catches; k->rev++; }   /* the page shows the notches */
+    {   /* and the auto blend's voice gain, in whole dB */
+        const int gdb = (int)lrintf(k->blend.gain_db);
+        if (gdb != k->blend_seen_db) { k->blend_seen_db = gdb; k->rev++; }
+    }
     /* health: blocks that waited for the decoder, the slowest render, the hardest limiting */
     if (k->playing && k->buffering) atomic_fetch_add_explicit(&k->h_underrun, 1, memory_order_relaxed);
     const uint32_t us = (uint32_t)(mono_us() - t_in);
@@ -418,6 +435,8 @@ static int set_param_rt(kar_t *k, const char *key, const char *val)
         k->vp.harmony = i;
     } else if (!strcmp(key, "mic_mute")) {
         k->mic_mute = (atoi(val) != 0 || !kar_strcasecmp(val, "on"));
+    } else if (!strcmp(key, "blend")) {
+        k->blend_on = !strcmp(val, "toggle") ? !k->blend_on : (atoi(val) != 0 || !kar_strcasecmp(val, "on"));
     } else if (!strcmp(key, "speaker")) {
         k->vp.speaker = !strcmp(val, "toggle") ? !k->vp.speaker : (atoi(val) != 0 || !kar_strcasecmp(val, "on"));
     } else if (!strcmp(key, "mic_gain")) {
@@ -484,6 +503,7 @@ static int set_param_rt(kar_t *k, const char *key, const char *val)
         if (!k->rec || atomic_load_explicit(&k->rec_state, memory_order_acquire) != REC_IDLE) return -1;
         k->rec_vp = k->vp;
         k->rec_mix = k->mix;
+        k->rec_blend = k->blend_on;
         k->rec_preset = k->preset;
         k->rec_mute = k->mic_mute;
         k->rec_pos = 0;
@@ -524,7 +544,7 @@ static int set_param_rt(kar_t *k, const char *key, const char *val)
             memcpy(vv, c, (size_t)(ve - c));
             vv[ve - c] = '\0';
             static const char *const restorable[] = { "key", "polish", "tune", "harmony", "echo", "reverb", "mix",
-                                                      "mic_mute", "mic_gain", "vkey", "vscale", "speaker" };
+                                                      "mic_mute", "mic_gain", "vkey", "vscale", "speaker", "blend" };
             for (size_t j = 0; j < sizeof(restorable) / sizeof(restorable[0]); j++)
                 if (strcmp(kk, restorable[j]) == 0) set_param_rt(k, kk, vv);
             p = (*ve == '"') ? ve + 1 : ve;
@@ -572,12 +592,13 @@ static int get_param_rt(kar_t *k, const char *key, char *buf, int len)
         v->meter_out_peak = 0.0f;
     } else if (!strcmp(key, "pads")) {
         /* mic dB | clipped in the last second | gate (-1 speaker mode off, 0 closed, 1 open) | howls caught |
-         * voiced | cents from the nearest in-key note | count-in pads | line sung (0..1000, -1 none) */
+         * voiced | cents from the nearest in-key note | count-in pads | line sung (0..1000, -1 none) |
+         * auto blend: voice gain dB, music word band dB (0 when off) */
         const vocal_t *v = &k->vocal;
-        n = snprintf(buf, (size_t)len, "%.1f|%d|%d|%u|%d|%.0f|%d|%d", kar_lin_to_db(k->mic_lvl), k->mic_clip > 0,
+        n = snprintf(buf, (size_t)len, "%.1f|%d|%d|%u|%d|%.0f|%d|%d|%.1f|%.1f", kar_lin_to_db(k->mic_lvl), k->mic_clip > 0,
                      k->spk.on ? k->spk.gate_g > 0.5f : -1, k->spk.catches, v->meter_voiced, k->cents_avg,
                      atomic_load_explicit(&k->pad_cue, memory_order_relaxed),
-                     atomic_load_explicit(&k->pad_prog, memory_order_relaxed));
+                     atomic_load_explicit(&k->pad_prog, memory_order_relaxed), k->blend.gain_db, blend_duck_db(&k->blend));
     } else if (!strcmp(key, "key")) n = snprintf(buf, (size_t)len, "%d", k->key_shift);
     else if (!strcmp(key, "preset")) n = snprintf(buf, (size_t)len, "%s", kar_presets[k->preset].name);
     else if (!strcmp(key, "polish")) n = snprintf(buf, (size_t)len, "%d", pct(k->vp.polish));
@@ -589,6 +610,7 @@ static int get_param_rt(kar_t *k, const char *key, char *buf, int len)
     else if (!strcmp(key, "mic_mute")) n = snprintf(buf, (size_t)len, "%d", k->mic_mute);
     else if (!strcmp(key, "mic_gain")) n = snprintf(buf, (size_t)len, "%.0f", k->vp.mic_gain_db);
     else if (!strcmp(key, "speaker")) n = snprintf(buf, (size_t)len, "%d", k->vp.speaker);
+    else if (!strcmp(key, "blend")) n = snprintf(buf, (size_t)len, "%d", k->blend_on);
     else if (!strcmp(key, "vkey")) n = snprintf(buf, (size_t)len, "%s", k_root_names[k->vp.root]);
     else if (!strcmp(key, "vscale")) n = snprintf(buf, (size_t)len, "%s", k_scale_names[k->vp.scale]);
     else if (!strncmp(key, "lyrics", 6) && (key[6] == '\0' || key[6] == ':')) {
@@ -625,12 +647,12 @@ static int get_param_rt(kar_t *k, const char *key, char *buf, int len)
         n = snprintf(buf, (size_t)len,
                      "{\"rev\":\"%u\",\"key\":\"%d\",\"preset\":\"%s\",\"polish\":\"%d\",\"tune\":\"%d\","
                      "\"harmony\":\"%s\",\"echo\":\"%d\",\"reverb\":\"%d\",\"mix\":\"%d\",\"mic_mute\":\"%d\","
-                     "\"mic_gain\":\"%.0f\",\"speaker\":\"%d\",\"notches\":\"%d\",\"vkey\":\"%s\",\"vscale\":\"%s\",\"playing\":\"%d\",\"pos\":\"%.2f\","
+                     "\"mic_gain\":\"%.0f\",\"speaker\":\"%d\",\"blend\":\"%d\",\"blendDb\":\"%d\",\"notches\":\"%d\",\"vkey\":\"%s\",\"vscale\":\"%s\",\"playing\":\"%d\",\"pos\":\"%.2f\","
                      "\"dur\":\"%.2f\",\"song\":\"%d\",\"songs\":\"%d\",\"loading\":\"%d\",\"clash\":\"%d\",\"clashMuted\":\"%d\",\"muteReq\":\"%u\","
                      "\"cdg\":\"%u\",\"name\":\"%s\",\"msg\":\"%s\"",
                      k->rev, k->key_shift, kar_presets[k->preset].name, pct(k->vp.polish), pct(k->vp.tune),
                      kar_harmony_names[k->vp.harmony], pct(k->vp.echo), pct(k->vp.reverb), pct(k->mix), k->mic_mute,
-                     k->vp.mic_gain_db, k->vp.speaker, spk_notches(&k->spk), k_root_names[k->vp.root], k_scale_names[k->vp.scale], k->playing, pos_s,
+                     k->vp.mic_gain_db, k->vp.speaker, k->blend_on, k->blend_seen_db, spk_notches(&k->spk), k_root_names[k->vp.root], k_scale_names[k->vp.scale], k->playing, pos_s,
                      dur_s, s ? s->lib_index : -1, k->lib ? k->lib->count : 0, k->status_loading, k->mic_clash,
                      k->mic_clash_muted, k->mute_req, k->web_cdg_seen, name, msg);
         if (n < 0 || n >= len) return -1;
@@ -864,10 +886,10 @@ static int save_mic_test(kar_t *k)
     if (f) {
         const vocal_params *p = &k->rec_vp;
         fprintf(f, "preset=%s polish=%.2f tune=%.2f harmony=%s echo=%.2f reverb=%.2f mix=%.2f mic_mute=%d\n"
-                   "mic_gain=%.1f shift=%.1f formant=%.1f follow=%.1f root=%d scale=%d speaker=%d\n",
+                   "mic_gain=%.1f shift=%.1f formant=%.1f follow=%.1f root=%d scale=%d speaker=%d blend=%d\n",
                 kar_presets[k->rec_preset].name, p->polish, p->tune, kar_harmony_names[p->harmony], p->echo,
                 p->reverb, k->rec_mix, k->rec_mute, p->mic_gain_db, p->shift_st, p->formant_st, p->follow_st,
-                p->root, p->scale, p->speaker);
+                p->root, p->scale, p->speaker, k->rec_blend);
         fclose(f);
     }
     set_status(k, 0, "%s", ok ? "Mic test saved" : "Mic test: could not save");
@@ -1083,6 +1105,8 @@ kar_t *kar_create(const char *module_dir, const char *extra_dir, int start_threa
     snprintf(k->dirs[1], KAR_PATH_MAX, "%s", extra_dir ? extra_dir : "");
     vocal_init(&k->vocal, k->sr);
     spk_init(&k->spk, k->sr);
+    blend_init(&k->blend, k->sr);
+    k->blend_on = 1;
     lim_init(&k->lim, k->sr, -1.0f);
     k->vp = k->vocal.p;
     k->vp.scale = VT_SCALE_CHROMATIC;

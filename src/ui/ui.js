@@ -73,6 +73,7 @@ let lyrRows = [];
 let showLyrics = true;
 
 let speakerOn = false;
+let blendOn = true, blendDb = 0;        /* auto blend, and the voice gain it gives (from "pads") */
 let toast = "", toastUntil = 0;
 
 /* pads: 68 is bottom left, rows of 8 going up. Colours are Move palette indices:
@@ -133,6 +134,7 @@ function pollState() {
         const o = JSON.parse(s);
         for (const e of ENC) if (o[e.key] !== undefined) vals[e.key] = e.kind === "enum" ? o[e.key] : parseInt(o[e.key], 10);
         if (o.speaker !== undefined) speakerOn = o.speaker === "1";
+        if (o.blend !== undefined) blendOn = o.blend === "1";
         if (o.muteReq !== undefined) {
             const n = parseInt(o.muteReq, 10);
             if (muteReqSeen !== null && n !== muteReqSeen) toggleMute();
@@ -166,6 +168,7 @@ function pollPads() {
     if (padCatches >= 0 && catches > padCatches) flashUntil = tickN + 24;
     padCatches = catches;
     pad.voiced = f[4] === "1" && pad.db > -50; pad.cents = +f[5]; pad.cue = +f[6];
+    if (f.length > 8) blendDb = +f[8];
     /* line progress only goes forward, or back to the start of a new line: a small step
      * back is the page turning at the end of a line, and would flick a pad off and on */
     const pr = +f[7];
@@ -597,7 +600,9 @@ function drawOverlay() {
     const v = vals[e.key];
     fill_rect(4, 13, W - 8, 46, 0);
     draw_rect(4, 13, W - 8, 46, 1);
-    print(10, 17, e.label, 1);
+    let label = e.label;
+    if (e.key === "mix" && blendOn) label = "Mix  auto " + (blendDb >= 0 ? "+" : "") + Math.round(blendDb) + " dB";
+    print(10, 17, clip(label, W - 20), 1);
     const txt = e.fmt ? e.fmt(v) : e.kind === "pct" ? v + "%" : String(v);
     print(10, 31, clip(txt, W - 20), 1);
     let frac;

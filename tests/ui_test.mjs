@@ -221,6 +221,11 @@ assert.equal(slots[3]["slot:muted"], "0", "next start restores a slot left muted
     tick(30);
     assert.deepEqual(row(3), [86, 86, 86, 86, 86, 78, 78, 1], "gate shut: dim; clipped: red: " + row(3));
 
+    padsReading = "-30.0|0|1|0|1|0|0|-1|3.4|-4.0";         // auto blend: the voice up 3.4 dB
+    tick(4);
+    note(7, 127); tick(2);                                   // touch the Mix knob
+    assert.ok(screen.includes("Mix  auto +3 dB"), "Mix shows the auto gain: " + screen.join(" / "));
+    note(7, 0); tick(40);
     note(68 + 4, 100); tick(2);
     dspState = { ...dspState, preset: "90s Hard Tune" };        // as the DSP would report it
     assert.equal(last("preset"), "4", "a preset pad picks it");

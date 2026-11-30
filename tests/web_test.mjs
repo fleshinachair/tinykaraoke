@@ -107,4 +107,16 @@ assert.deepEqual(sent, [["overtake_dsp:delete_song", "1|B | Two"]]);
     onParams({ "overtake_dsp:cdg": "0" });
     assert.equal(els.lyr.hidden, true, "no song: hidden");
 }
+// auto blend: the switch shows the voice gain, and toggles
+{
+    onParams({ "overtake_dsp:blend": "1", "overtake_dsp:blendDb": "3" });
+    assert.equal(els.blend.textContent, "Auto blend · voice +3 dB");
+    assert.equal(els.blend.className, "on");
+    sent.length = 0;
+    press(els.blend);
+    assert.deepEqual(sent[0], ["overtake_dsp:blend", "0"], "a click turns it off");
+    onParams({ "overtake_dsp:blend": "0", "overtake_dsp:blendDb": "0" });
+    assert.equal(els.blend.textContent, "Auto blend");
+    assert.equal(els.blend.className, "");
+}
 console.log("web_ui.html: ok");

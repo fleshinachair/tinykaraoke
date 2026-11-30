@@ -22,6 +22,7 @@
 #include "resample.h"
 #include "vocal.h"
 #include "speaker.h"
+#include "blend.h"
 #include "dsp.h"
 
 /* ---------------------------------------------------------------- alloc hook */
@@ -619,14 +620,16 @@ static void test_engine(void)
         int16_t mic[256], o[256];
         for (int i = 0; i < 256; i++) mic[i] = (int16_t)(3000 * sin(i * 0.3));
         for (int i = 0; i < 40; i++) rt_render(k, mic, o, 128);
-        CHECK(k != NULL && rt_get(k, "state", state_probe, sizeof(state_probe)) > 0 && strstr(state_probe, "\"speaker\":\"1\",\"notches\":\"0\""),
+        CHECK(k != NULL && rt_get(k, "state", state_probe, sizeof(state_probe)) > 0 && strstr(state_probe, "\"speaker\":\"1\"") &&
+              strstr(state_probe, "\"notches\":\"0\""),
               "state has speaker mode");
     }
+    CHECK(rt_set(k, "blend", "0") == 0, "auto blend off (restored below: on by default)");
     char state[1024];
     CHECK(rt_get(k, "state", state, sizeof(state)) > 0, "state");
     kar_t *k2 = kar_create("tests/fixtures", NULL, 0);
     CHECK(rt_set(k2, "state", state) == 0, "restore state");
-    const char *keys[] = { "key", "preset", "polish", "tune", "harmony", "echo", "reverb", "mix", "vkey", "vscale", "speaker" };
+    const char *keys[] = { "key", "preset", "polish", "tune", "harmony", "echo", "reverb", "mix", "vkey", "vscale", "speaker", "blend" };
     for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
         char a1[64], a2[64];
         rt_get(k, keys[i], a1, sizeof(a1));
@@ -762,6 +765,65 @@ static void test_cdg(void)
     uint32_t before = c.pkt;
     cdg_packet(&c, p);
     CHECK(c.pkt == before + 1, "non-CD+G packet counted");
+}
+
+/* auto blend: run `secs` of 128-sample blocks of a music sine (amplitude ma, hz) and a dry voice
+ * of mean square vms; returns the music's output RMS (dB) over the last half second */
+static float blend_run(blend_t *b, int on, float secs, float ma, float hz, float vms, int voiced, double *ph)
+{
+    static float tl[128], tr[128];
+    const int blocks = (int)(secs * 44100.0f / 128.0f), tail = (int)(0.5f * 44100.0f / 128.0f);
+    double acc = 0.0;
+    long cnt = 0;
+    for (int k = 0; k < blocks; k++) {
+        for (int i = 0; i < 128; i++, *ph += hz / 44100.0) tl[i] = tr[i] = ma * (float)sin(2.0 * 3.14159265358979 * *ph);
+        blend_process(b, on, vms, voiced, tl, tr, 128);
+        if (k >= blocks - tail) for (int i = 0; i < 128; i++, cnt++) acc += (double)tl[i] * tl[i];
+    }
+    return cnt ? (float)(10.0 * log10(acc / (double)cnt + 1e-20)) : -200.0f;
+}
+
+static void test_blend(void)
+{
+    printf("auto blend\n");
+    static blend_t b;
+    double ph = 0.0;
+    const float music = 0.1414f;                        /* a sine at -20 dBFS RMS */
+    blend_init(&b, 44100.0f);
+    blend_run(&b, 1, 4.0f, music, 300.0f, 0.0f, 0, &ph);
+    CHECK(fabsf(b.gain_db) < 0.01f, "music, no voice: gain stays 0 (%.2f)", b.gain_db);
+    blend_run(&b, 1, 5.0f, music, 300.0f, 2.512e-3f, 1, &ph);       /* the voice at -26 dB */
+    CHECK(fabsf(b.gain_db - 8.0f) < 1.0f, "a quiet voice is brought up to the music +2: %.1f dB (want ~8)", b.gain_db);
+    const float held = b.gain_db;
+    blend_run(&b, 1, 3.0f, music, 300.0f, 1e-8f, 0, &ph);            /* a pause: room noise */
+    CHECK(fabsf(b.gain_db - held) < 0.01f, "between phrases the gain holds (%.2f vs %.2f)", b.gain_db, held);
+    blend_run(&b, 1, 6.0f, music, 300.0f, 0.0398f, 1, &ph);          /* a loud voice, -14 dB */
+    CHECK(fabsf(b.gain_db + 4.0f) < 1.0f, "a loud voice is brought down: %.1f dB (want ~-4)", b.gain_db);
+    blend_run(&b, 1, 4.0f, music, 300.0f, 1.0f, 1, &ph);             /* shouting at 0 dB: limited */
+    CHECK(b.gain_db >= -BLEND_RANGE_DB - 0.01f, "the cut is limited to %.0f dB (%.1f)", BLEND_RANGE_DB, b.gain_db);
+    b.boost_max = BLEND_SPEAKER_DB;                                    /* speaker mode: boost capped */
+    blend_run(&b, 1, 5.0f, music, 300.0f, 2.512e-3f, 1, &ph);
+    CHECK(fabsf(b.gain_db - BLEND_SPEAKER_DB) < 0.1f, "speaker mode: a quiet voice gets only +%.0f dB (%.1f)", BLEND_SPEAKER_DB, b.gain_db);
+    b.boost_max = BLEND_RANGE_DB;
+    blend_run(&b, 1, 6.0f, 0.0f, 300.0f, 2.512e-3f, 1, &ph);         /* the song ends: back to 0 */
+    CHECK(fabsf(b.gain_db) < 0.5f, "no music: home to 0 dB (%.1f)", b.gain_db);
+
+    /* room for the words: the 2.5 kHz band dips 4 dB while singing, the bass doesn't */
+    blend_init(&b, 44100.0f);
+    const float ref = blend_run(&b, 1, 1.0f, music, 2500.0f, 0.0f, 0, &ph);
+    const float sung = blend_run(&b, 1, 1.0f, music, 2500.0f, 2.512e-3f, 1, &ph);
+    CHECK(fabsf(sung - ref + 4.0f) < 0.5f, "2.5 kHz while singing: %.1f dB (want -4)", sung - ref);
+    const float after = blend_run(&b, 1, 2.0f, music, 2500.0f, 1e-8f, 0, &ph);
+    CHECK(fabsf(after - ref) < 0.3f, "and back after: %.2f dB", after - ref);
+    blend_init(&b, 44100.0f);
+    const float bref = blend_run(&b, 1, 1.0f, music, 200.0f, 0.0f, 0, &ph);
+    const float bsung = blend_run(&b, 1, 1.0f, music, 200.0f, 2.512e-3f, 1, &ph);
+    CHECK(fabsf(bsung - bref) < 0.6f, "200 Hz while singing: %.2f dB (want ~0)", bsung - bref);
+    blend_init(&b, 44100.0f);
+    const float oref = blend_run(&b, 0, 1.0f, music, 2500.0f, 0.0f, 0, &ph);
+    const float osung = blend_run(&b, 0, 1.0f, music, 2500.0f, 2.512e-3f, 1, &ph);
+    CHECK(fabsf(osung - oref) < 0.05f && fabsf(b.gain_db) < 0.01f, "off: no dip, no gain (%.2f dB, %.2f)", osung - oref, b.gain_db);
+    printf("  voice gain: -26 dB voice -> %+.1f dB; word band dip while singing %.1f dB\n", held, sung - ref);
 }
 
 /* the pads: count-in arithmetic, and the mic meter */
@@ -933,8 +995,29 @@ static void test_real_songs(void)
             rt_render(k, NULL, out, 128);
             drain(k);
             rt_get(k, "pads", pb, sizeof(pb));
-            const char *f = strrchr(pb, '|');
-            CHECK(f && atoi(f + 1) == -1, "%s: no line progress over the title card (%s)", name, pb);
+            const char *f = pb;
+            for (int j = 0; j < 7 && f; j++) { f = strchr(f, '|'); if (f) f++; }
+            CHECK(f && atoi(f) == -1, "%s: no line progress over the title card (%s)", name, pb);
+        }
+        {   /* auto blend on a real song: sing a steady note at -15 dBFS for 6 s */
+            static int16_t mic[256];
+            char pb[96];
+            double ph = 0.0;
+            rt_set(k, "seek", "30");
+            rt_set(k, "transport", "play");
+            for (int j = 0; j < 2067; j++) {
+                for (int i = 0; i < 128; i++, ph += 196.0 / 44100.0) mic[2 * i] = mic[2 * i + 1] = (int16_t)(8192.0 * sin(2.0 * 3.14159265 * ph));
+                rt_render(k, mic, out, 128);
+                if (j % 64 == 0) kar_worker_step(k);
+            }
+            rt_get(k, "pads", pb, sizeof(pb));
+            float g = 0.0f, d = 0.0f;
+            const char *f = pb;
+            for (int j = 0; j < 8 && f; j++) { f = strchr(f, '|'); if (f) f++; }
+            if (f) sscanf(f, "%f|%f", &g, &d);
+            printf("  auto blend singing over it: voice %+.1f dB, word band %.1f dB (%s)\n", g, d, pb);
+            CHECK(d < -3.0f && g != 0.0f, "%s: auto blend works over a real song (%s)", name, pb);
+            rt_set(k, "transport", "stop");
         }
         /* 21 s in, a line is being sung in every test song */
         rt_set(k, "seek", "21");
@@ -954,6 +1037,7 @@ int main(void)
     test_limiter();
     test_vocal();
     test_speaker();
+    test_blend();
     test_library();
     test_engine();
     test_threaded();

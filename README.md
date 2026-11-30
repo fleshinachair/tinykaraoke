@@ -38,7 +38,7 @@ If a Schwung slot is also using the mic (for example Line In with effects), you 
 | Knob 5 **Harmony / Formant** | Off, −1 Oct, +3rd, +5th, Formant −, Formant + (on Monster/Chipmunk: Formant + is Chipmunk) |
 | Knob 6 **Echo / Delay** | Stereo slapback |
 | Knob 7 **Reverb** | Plate |
-| Knob 8 **Mic / Track Mix** | Centre: both at full level. Left: track only. Right: mic only |
+| Knob 8 **Mic / Track Mix** | Centre: both at full level (with Auto blend, your voice levelled just above the music; touching the knob shows by how much). Left: track only. Right: mic only |
 | Touch a knob | Shows its value. **Shift + touch**: reset it |
 | Shift + Volume + Jog click | Exit (Schwung's own escape) |
 
@@ -56,6 +56,15 @@ While a song plays, the four rows of pads are, from the bottom:
 | 4 (top) | Mic level, green to red. The top pad stays red for a second if the mic clipped. In speaker mode the meter dims while the gate is shut, and the row flashes violet when a howl is caught |
 
 With the song list open (turn the jog, or **Shift + any pad**) the 32 pads are songs, from the top left: tap one to pick it (it shows on the screen), tap it again to play it. White is the one picked, green the one playing; more than 32 songs page with the jog.
+
+## Auto blend
+
+On unless you turn it off (the **Auto blend** button in the browser remote). It keeps your voice sitting in the song:
+
+- **Level:** it listens to the music and to your voice while you sing, and turns your voice up or down (by up to 9 dB, a few dB a second) to sit just above the music. Between phrases it holds still, so it never turns up the room. In speaker mode it boosts by 3 dB at most, so it can't push the room into feedback.
+- **Room for the words:** while you sing, the music dips by 4 dB around 2.5 kHz, where words carry, so you don't fight the guide melody or backing vocals. The music doesn't sound quieter, and it comes back within half a second of you stopping.
+
+The Mix knob still sets the balance on top of that.
 
 ## Speaker mode
 
