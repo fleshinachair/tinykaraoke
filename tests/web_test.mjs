@@ -19,6 +19,11 @@ function element() {
     };
 }
 let onParams = null;
+let lastImg = null, cdgFile = null;
+els.cdg = Object.assign(element(), {
+    getContext: () => ({ createImageData: (w, h) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }),
+                         putImageData: img => { lastImg = img; } })
+});
 const sent = [], posts = [];
 let fail = null;
 const ctx = {
@@ -31,6 +36,10 @@ const ctx = {
     window: { schwungRemote: { setParam: (k, v) => sent.push([k, v]), onParamChange: f => { onParams = f; } } },
     FormData: class { constructor() { this.d = {}; } append(k, v) { this.d[k] = v; } },
     fetch: (url, o) => {
+        if (String(url).startsWith("now-playing.cdg")) {
+            posts.push({ url, o });
+            return Promise.resolve(cdgFile ? { ok: true, arrayBuffer: () => Promise.resolve(cdgFile.buffer) } : { ok: false, status: 404 });
+        }
         posts.push({ url, o });
         return Promise.resolve(o.body.d.file.name === fail ? { type: "basic", ok: false, status: 403 } : { type: "opaqueredirect", ok: false, status: 0 });
     },
@@ -76,4 +85,26 @@ assert.equal(row(1)[1].textContent, "Delete", "Keep cancels");
 press(row(1)[1]);
 press(row(1)[1]);
 assert.deepEqual(sent, [["overtake_dsp:delete_song", "1|B | Two"]]);
+// lyrics: the page fetches the song's CD+G and draws it at the playhead
+{
+    const pk = (ins, d) => { const p = new Uint8Array(24); p[0] = 9; p[1] = ins; d.forEach((v, i) => { p[4 + i] = v; }); return p; };
+    const packets = [
+        pk(30, [0, 0, (15 << 2) | 3, (3 << 4) | 15]),                 /* colour 0 black, 1 white */
+        pk(1, [0]),
+        pk(6, [0, 1, 6, 10, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63]),   /* a white tile at row 6, column 10 */
+    ];
+    cdgFile = new Uint8Array(300 * 24);
+    packets.forEach((p, i) => cdgFile.set(p, i * 24));
+    posts.length = 0;
+    onParams({ "overtake_dsp:cdg": "7", "overtake_dsp:pos": "0.5", "overtake_dsp:playing": "0", "overtake_dsp:dur": "1" });
+    for (let i = 0; i < 20; i++) await new Promise(r => setImmediate(r));
+    assert.equal(posts[0].url, "now-playing.cdg?g=7", "fetches the song's CD+G");
+    assert.equal(els.lyr.hidden, false, "lyrics shown");
+    assert.ok(lastImg, "drawn");
+    const at = (x, y) => lastImg.data[(y * 288 + x) * 4];
+    assert.equal(at(10 * 6 - 6 + 2, 6 * 12 - 12 + 3), 255, "the tile is white");
+    assert.equal(at(5, 5), 0, "the rest is black");
+    onParams({ "overtake_dsp:cdg": "0" });
+    assert.equal(els.lyr.hidden, true, "no song: hidden");
+}
 console.log("web_ui.html: ok");

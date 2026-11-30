@@ -5,3 +5,7 @@ __pycache__/
 testdata/
 *.exe
 *.pdb
+# written by the module next to itself (tests run it in place)
+now-playing.cdg
+health.log
+debug-capture.*

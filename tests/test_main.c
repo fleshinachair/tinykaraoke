@@ -736,16 +736,16 @@ static void test_cdg(void)
     CHECK(c.px[72][12] == 2 && c.hl == 2 && c.wipe_row_lo == 6 && c.wipe_row_hi == 7 && c.wipe_x == 71,
           "wipe: hl %d rows %d-%d x %d", c.hl, c.wipe_row_lo, c.wipe_row_hi, c.wipe_x);
 
-    /* the window: the sung part is an inverted bar, the rest is text on black */
+    /* the window: the line (228 x 24 screen px) zoomed to fill the width, the sung part underlined */
     cdg_view v;
     uint8_t bits[CDG_OLED_ROW * CDG_OLED_H];
     cdg_view_reset(&v);
-    for (int i = 0; i < 40 && !v.settled; i++) cdg_render_oled(&c, &v, bits);
-    CHECK(cdg_render_oled(&c, &v, bits) == 1 && v.settled && v.top == 6 * 12 - 8, "window follows the line: top %d", v.top);
-    const int oy = (6 * 12 - v.top) / 2 + 4;                       /* a row inside the line */
+    CHECK(cdg_render_oled(&c, &v, bits) == 1 && v.cur == 0 && v.lines == 1 && v.zoom > 175 && v.zoom < 185,
+          "one line, zoom %d", v.zoom);
 #define BIT(x, y) ((bits[(y) * CDG_OLED_ROW + ((x) >> 3)] >> (7 - ((x) & 7))) & 1)
-    CHECK(BIT(10, oy) == 0 && BIT(40, oy) == 1 && BIT(115, oy) == 0, "sung text inverted, unsung solid, beyond the line dark: %d %d %d",
-          BIT(10, oy), BIT(40, oy), BIT(115, oy));
+    CHECK(BIT(10, 0) == 0 && BIT(10, 5) == 1 && BIT(120, 5) == 1 && BIT(10, 15) == 0, "text from row 1 to 14, full width");
+    CHECK(BIT(10, 16) == 1 && BIT(30, 17) == 1 && BIT(45, 16) == 0 && v.sung_x > 30 && v.sung_x < 38,
+          "underline under the sung part, to x %d", v.sung_x);
     char runs[4096];
     int n = cdg_oled_runs(bits, runs, sizeof(runs));
     CHECK(n > 0 && strchr(runs, '/') && strspn(runs, "0123456789abcdef/") == (size_t)n, "runs text");
@@ -792,6 +792,14 @@ static void test_lyrics_engine(void)
     for (int i = 0; i < 300; i++) { rt_render(k, NULL, out, 128); if (i % 8 == 0) kar_worker_step(k); }   /* ~0.87 s */
     drain(k);
     CHECK(rt_get(k, "lyrics", b, sizeof(b)) > 0 && strstr(b, "|1|") && strchr(b, '/'), "lyrics show: %.40s", b);
+    {   /* the browser's copy */
+        FILE *w = fopen("build/lyr/now-playing.cdg", "rb");
+        long sz = -1;
+        if (w) { fseek(w, 0, SEEK_END); sz = ftell(w); fclose(w); }
+        CHECK(sz == 300 * CDG_PACKET, "now-playing.cdg written (%ld bytes)", sz);
+        CHECK(rt_get(k, "state", state_probe, sizeof(state_probe)) > 0 && strstr(state_probe, "\"cdg\":\"") &&
+              !strstr(state_probe, "\"cdg\":\"0\""), "state names it");
+    }
     char key[32];
     snprintf(key, sizeof(key), "lyrics:%lu", strtoul(b, NULL, 10));
     CHECK(rt_get(k, key, b, sizeof(b)) == 1 && b[0] == '=', "same rev: \"=\"");

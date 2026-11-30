@@ -96,8 +96,8 @@ assert.equal(last("reset"), "key");
 // lyrics: shown once the DSP has ink, Menu flips to the HUD and back, Shift+Menu rescans
 lyrics = "7|1|0a05/" + "/".repeat(10) + "0010";
 tick(4);
-assert.ok(rects.some(([x, y, w, h]) => x === 10 && y === 10 && w === 5 && h === 1), "lyric run drawn: " + JSON.stringify(rects.slice(0, 4)));
-assert.ok(rects.some(([x, y, w]) => x === 0 && y === 21 && w === 16), "row 11 run");
+assert.ok(rects.some(([x, y, w, h]) => x === 10 && y === 0 && w === 5 && h === 1), "lyric run drawn: " + JSON.stringify(rects.slice(0, 4)));
+assert.ok(rects.some(([x, y, w]) => x === 0 && y === 11 && w === 16), "row 11 run");
 assert.ok(!screen.some(t => t.includes("Playing")), "no HUD under the lyrics");
 cc(50, 127); tick(1);
 assert.ok(screen.some(t => t.includes("Playing")), "Menu: back to the HUD: " + screen.join(" / "));

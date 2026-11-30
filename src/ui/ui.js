@@ -57,7 +57,7 @@ let namesCount = -1;
 let songName = "";
 let marquee = 0;
 
-/* lyrics: the DSP draws the window (128 x 54 under the title bar) and sends it as runs */
+/* lyrics: the DSP draws the whole screen (128 x 64) and sends it as runs */
 let lyrRev = "0";
 let lyrInk = false;
 let lyrRows = [];
@@ -354,11 +354,11 @@ function drawHud() {
 }
 
 function drawLyrics() {
-    for (let y = 0; y < lyrRows.length && y < 54; y++) {
+    for (let y = 0; y < lyrRows.length && y < H; y++) {
         const row = lyrRows[y];
         for (let i = 0; i + 3 < row.length; i += 4) {
             const x = parseInt(row.substr(i, 2), 16), w = parseInt(row.substr(i + 2, 2), 16);
-            if (x >= 0 && w > 0 && x + w <= W) fill_rect(x, 10 + y, w, 1, 1);
+            if (x >= 0 && w > 0 && x + w <= W) fill_rect(x, y, w, 1, 1);
         }
     }
 }
@@ -414,10 +414,11 @@ function drawPrompt() {
 
 function draw() {
     clear_screen();
-    drawTopBar();
-    if (browsing) drawBrowser();
-    else if (showLyrics && lyrInk && st.song >= 0) drawLyrics();
-    else drawHud();
+    if (!browsing && showLyrics && lyrInk && st.song >= 0) drawLyrics();      /* full screen */
+    else {
+        drawTopBar();
+        if (browsing) drawBrowser(); else drawHud();
+    }
     if (overlay >= 0) drawOverlay();
     if (toast) drawToast();
     if (prompt) drawPrompt();

@@ -15,11 +15,12 @@
  * is not that, so a "recolour" of text pixels marks the wipe: where it is
  * (wipe_x, the line's tile rows) and which colour sung text turns (hl).
  *
- * The OLED window is the full width of the visible area squeezed onto 128
- * columns (x 2.25) and 108 rows halved to 54, moved up and down to keep the
- * line being sung near its top with the next line under it. Text is "ink": a
- * colour with a channel far from the background's (outlines and shadows are
- * not). The part of the line already sung is drawn inverted, as a bar.
+ * The OLED window is the whole 128 x 64 screen. Text is "ink": a colour with
+ * a channel far from the background's (outlines and shadows are not). The
+ * lines are found from the ink; the line being sung goes at the top, the lines
+ * after it below while they fit, zoomed so the widest fills the screen (short
+ * lines come out bigger), sampled by area so letters keep their gaps. A
+ * 2-pixel underline grows under the sung line as it is sung.
  */
 #ifndef TINYKARAOKE_CDG_H
 #define TINYKARAOKE_CDG_H
@@ -36,7 +37,7 @@
 #define CDG_VIS_H      192
 
 #define CDG_OLED_W     128
-#define CDG_OLED_H     54
+#define CDG_OLED_H     64
 #define CDG_OLED_ROW   (CDG_OLED_W / 8)
 
 typedef struct {
@@ -55,8 +56,11 @@ typedef struct {
 } cdg_t;
 
 typedef struct {
-    int top, left;                    /* window position in screen pixels (even) */
-    int settled;                      /* reached its target */
+    int cur;                          /* the line being sung (index among the lines found), -1 none */
+    int lines;                        /* lines on the screen */
+    int zoom;                         /* screen pixels per OLED pixel, x100 */
+    int sung_x;                       /* OLED x where the underline ends */
+    int settled;                      /* nothing is moving (always 1: the layout jumps line to line) */
 } cdg_view;
 
 void cdg_reset(cdg_t *c);
@@ -66,8 +70,8 @@ void cdg_packet(cdg_t *c, const uint8_t *p);
 uint32_t cdg_run(cdg_t *c, const uint8_t *data, uint32_t len, uint32_t upto, uint32_t budget);
 
 void cdg_view_reset(cdg_view *v);
-/* Move the window one step toward the line being sung and draw it: 1 bit per
- * pixel, MSB first, CDG_OLED_ROW bytes per row. Returns 1 if any ink shows. */
+/* Lay out and draw the window: 1 bit per pixel, MSB first, CDG_OLED_ROW bytes
+ * per row. Returns 1 if any ink shows. */
 int  cdg_render_oled(const cdg_t *c, cdg_view *v, uint8_t *bits);
 
 /* The bitmap as text for ui.js: rows separated by '/', each row a list of

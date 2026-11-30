@@ -17,7 +17,7 @@ Any sample rate works (songs are converted to the Move's 44.1 kHz as they load).
 
 ## Browser remote
 
-With TinyKaraoke open on the Move, go to `http://move.local:7700`, **Remote UI**, **Tool** tab. It has play / pause / stop and seek, the song list with search, and the voice controls (including mic gain and the tuning key and scale), kept in step with the knobs. **Import songs** (or drop files on the song list) takes `.zip` files, and `.mp3` + `.cdg` pairs with the same name picked together; a file with the same name as one already there replaces it. **Delete** beside a song (then **Delete from Move**) removes its files from the Move. It does not show lyrics yet.
+With TinyKaraoke open on the Move, go to `http://move.local:7700`, **Remote UI**, **Tool** tab. It has play / pause / stop and seek, the song list with search, and the voice controls (including mic gain and the tuning key and scale), kept in step with the knobs. **Import songs** (or drop files on the song list) takes `.zip` files, and `.mp3` + `.cdg` pairs with the same name picked together; a file with the same name as one already there replaces it. **Delete** beside a song (then **Delete from Move**) removes its files from the Move. The lyrics play on its screen in the disc's own colours, in step with the song; **⛶** (or double-click) makes them full screen, where the browser allows it.
 
 ## Another slot on your mic
 
@@ -30,7 +30,7 @@ If a Schwung slot is also using the mic (for example Line In with effects), you 
 | Jog wheel | Turn: browse songs. Click: load the song (it plays) / play-pause |
 | Play | Play / pause. **Shift + Play**: stop and rewind |
 | Back | Close the song list. **Shift + Back**: speaker mode on / off |
-| Menu | Lyrics / song info. **Shift + Menu**: rescan the song folders |
+| Menu | Lyrics (full screen) / song info. **Shift + Menu**: rescan the song folders |
 | Knob 1 **Track Key** | −6 … +6 semitones *(the key shifter arrives in a later version)* |
 | Knob 2 **Vocal Preset** | Clean Studio, Classic Pub K, Arena Ballad, Pop Polish, 90s Hard Tune, Octave Duet, Vocoder, Monster/Chipmunk |
 | Knob 3 **Polish / Comp** | High-pass, compression, de-esser, presence and air |

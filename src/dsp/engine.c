@@ -24,7 +24,7 @@
 #define DECODE_STEP    (KAR_SR)        /* source frames decoded per worker step (~1 s) */
 #define MAX_RETIRED    16
 #define FADE_FRAMES    441             /* 10 ms play / pause fade */
-#define LYR_MAX        16384           /* the OLED lyric window as runs text (worst case ~14 KB) */
+#define LYR_MAX        16512           /* the OLED lyric window as runs text: 64 rows x 64 runs x 4 + 63 */
 #define LYR_BUDGET     30000           /* CD+G packets per worker step while catching up (100 s of song) */
 #define HEALTH_SECS    10              /* playback seconds per health.log line */
 
@@ -84,6 +84,8 @@ struct kar {
     /* lyrics: RT says where the song is, the worker draws the OLED window and publishes it (seqlock) */
     _Atomic uint32_t pub_pos, pub_gen;   /* playhead and the playing song's gen (0 = none) */
     _Atomic uint32_t lyr_seq;
+    _Atomic uint32_t web_cdg_gen;        /* the song now-playing.cdg holds, for the browser (0 = none) */
+    uint32_t web_cdg_seen;               /* RT: last value put in "state" */
     uint32_t lyr_rev;
     int   lyr_ink, lyr_len;
     char  lyr_text[LYR_MAX];
@@ -183,6 +185,8 @@ static void rt_sync(kar_t *k)
 {
     kar_library *lib = atomic_load_explicit(&k->pub_lib, memory_order_acquire);
     if (lib != k->lib) { k->lib = lib; k->rev++; }
+    const uint32_t wg = atomic_load_explicit(&k->web_cdg_gen, memory_order_acquire);
+    if (wg != k->web_cdg_seen) { k->web_cdg_seen = wg; k->rev++; }
     kar_song *s = atomic_load_explicit(&k->pub_song, memory_order_acquire);
     if (s != k->cur) {
         k->cur = s;
@@ -583,12 +587,12 @@ static int get_param_rt(kar_t *k, const char *key, char *buf, int len)
                      "\"harmony\":\"%s\",\"echo\":\"%d\",\"reverb\":\"%d\",\"mix\":\"%d\",\"mic_mute\":\"%d\","
                      "\"mic_gain\":\"%.0f\",\"speaker\":\"%d\",\"notches\":\"%d\",\"vkey\":\"%s\",\"vscale\":\"%s\",\"playing\":\"%d\",\"pos\":\"%.2f\","
                      "\"dur\":\"%.2f\",\"song\":\"%d\",\"songs\":\"%d\",\"loading\":\"%d\",\"clash\":\"%d\",\"clashMuted\":\"%d\",\"muteReq\":\"%u\","
-                     "\"name\":\"%s\",\"msg\":\"%s\"",
+                     "\"cdg\":\"%u\",\"name\":\"%s\",\"msg\":\"%s\"",
                      k->rev, k->key_shift, kar_presets[k->preset].name, pct(k->vp.polish), pct(k->vp.tune),
                      kar_harmony_names[k->vp.harmony], pct(k->vp.echo), pct(k->vp.reverb), pct(k->mix), k->mic_mute,
                      k->vp.mic_gain_db, k->vp.speaker, spk_notches(&k->spk), k_root_names[k->vp.root], k_scale_names[k->vp.scale], k->playing, pos_s,
                      dur_s, s ? s->lib_index : -1, k->lib ? k->lib->count : 0, k->status_loading, k->mic_clash,
-                     k->mic_clash_muted, k->mute_req, name, msg);
+                     k->mic_clash_muted, k->mute_req, k->web_cdg_seen, name, msg);
         if (n < 0 || n >= len) return -1;
         /* the song list goes last (restore stops at long values) and only if it fits */
         int ll = k->lib && k->lib->list ? k->lib->list_len : 0;
@@ -846,6 +850,24 @@ static void lyr_publish(kar_t *k, int ink)
     atomic_fetch_add_explicit(&k->lyr_seq, 1, memory_order_release);          /* even: stable */
 }
 
+/* Worker: copy the song's CD+G to <module>/now-playing.cdg, where the manager serves it to the
+ * browser remote (it decodes and draws the lyrics in full colour itself). */
+static void write_web_cdg(kar_t *k, const kar_song *s)
+{
+    char path[KAR_PATH_MAX + 24], tmp[KAR_PATH_MAX + 24];
+    snprintf(path, sizeof(path), "%s/now-playing.cdg", k->rec_dir);
+    snprintf(tmp, sizeof(tmp), "%s/now-playing.cdg.tmp", k->rec_dir);
+    atomic_store_explicit(&k->web_cdg_gen, 0u, memory_order_release);
+    if (!s || !s->cdg || s->cdg_len < CDG_PACKET) { remove(path); return; }
+    FILE *f = fopen(tmp, "wb");
+    if (!f) return;
+    int ok = fwrite(s->cdg, 1, s->cdg_len, f) == s->cdg_len;
+    ok = fclose(f) == 0 && ok;
+    remove(path);                                    /* Windows' rename won't replace */
+    if (ok && rename(tmp, path) == 0) atomic_store_explicit(&k->web_cdg_gen, s->gen, memory_order_release);
+    else remove(tmp);
+}
+
 /* Worker: follow the playhead through the song's CD+G and redraw the window when it changes. */
 static int lyrics_step(kar_t *k)
 {
@@ -858,6 +880,7 @@ static int lyrics_step(kar_t *k)
         k->lyr_drawn_pkt = 0;
         memset(k->lyr_prev, 0, sizeof(k->lyr_prev));
         lyr_publish(k, 0);
+        write_web_cdg(k, s);
         return 1;
     }
     if (!s || !s->cdg || s->cdg_len < CDG_PACKET) return 0;

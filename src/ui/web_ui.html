@@ -26,6 +26,18 @@
             padding:28px 20px 14px; text-align:center; box-shadow:0 0 0 1px var(--line), inset 0 0 40px rgba(0,0,0,.6); }
   #title { font-size:clamp(20px, 5vw, 32px); font-weight:800; line-height:1.2; overflow-wrap:anywhere;
            text-shadow:0 0 18px var(--cyan-soft); }
+  .lyrics { position:relative; margin:-16px -8px 16px; border-radius:10px; overflow:hidden; background:#000;
+            box-shadow:0 0 0 1px #000, 0 0 30px rgba(63,224,255,.12); }
+  .lyrics[hidden] { display:none; }
+  #cdg { display:block; width:100%; height:auto; aspect-ratio:3 / 2; image-rendering:pixelated; cursor:zoom-in; }
+  #cdg_full { position:absolute; right:8px; bottom:8px; padding:4px 10px; font-size:16px; line-height:1; opacity:.55;
+              background:rgba(0,0,0,.55); }
+  #cdg_full:hover, #cdg_full:focus-visible { opacity:1; }
+  #cdg_full[hidden] { display:none; }
+  .lyrics:fullscreen { display:flex; align-items:center; justify-content:center; margin:0; border-radius:0; }
+  .lyrics:fullscreen #cdg { width:auto; height:100%; max-width:100%; cursor:zoom-out; }
+  .screen.has-lyrics { padding-top:20px; }
+  .screen.has-lyrics #title { font-size:clamp(16px, 3.5vw, 20px); }
   #msg { color:var(--dim); font-size:12px; min-height:18px; margin-top:6px; }
   .time { display:flex; justify-content:space-between; color:var(--cyan); font:12px/1 ui-monospace, Consolas, monospace; }
   #seek { -webkit-appearance:none; appearance:none; width:100%; height:18px; background:transparent; margin:12px 0 4px; cursor:pointer; }
@@ -119,7 +131,11 @@
   </div>
 
   <section>
-    <div class="screen">
+    <div class="screen" id="screen">
+      <div class="lyrics" id="lyr" hidden>
+        <canvas id="cdg" width="288" height="192" role="img" aria-label="Lyrics"></canvas>
+        <button id="cdg_full" type="button" title="Full screen (Esc to leave)" aria-label="Lyrics full screen" hidden>&#x26F6;</button>
+      </div>
       <div id="title">Connecting to the Move&hellip;</div>
       <div id="msg"></div>
       <input id="seek" type="range" min="0" max="1" step="0.1" value="0" aria-label="Position in song" disabled>
@@ -421,6 +437,112 @@ function importFiles(files) {
   });
 }
 
+/* ---------- lyrics: the song's CD+G (the Move copies it to now-playing.cdg), decoded and drawn here
+   in its own colours. 24-byte packets, 300 a second; the same instructions as src/dsp/cdg.c. */
+function Cdg() { this.px = new Uint8Array(300 * 216); this.pal = new Uint16Array(16); this.reset(); }
+Cdg.prototype.reset = function () { this.px.fill(0); this.pal.fill(0); this.pkt = 0; this.h = 0; this.v = 0; this.dirty = true; };
+Cdg.prototype.packet = function (b, o) {
+  this.pkt++;
+  if ((b[o] & 63) !== 9) return;
+  var ins = b[o + 1] & 63, d = o + 4, px = this.px, x, y, c;
+  if (ins === 1) px.fill(b[d] & 15);                                     /* memory preset */
+  else if (ins === 2) {                                                  /* border preset */
+    c = b[d] & 15;
+    for (y = 0; y < 216; y++) for (x = 0; x < 300; x++) if (y < 12 || y >= 204 || x < 6 || x >= 294) px[y * 300 + x] = c;
+  } else if (ins === 6 || ins === 38) {                                  /* tile, tile XOR */
+    var c0 = b[d] & 15, c1 = b[d + 1] & 15, row = b[d + 2] & 31, col = b[d + 3] & 63;
+    if (row >= 18 || col >= 50) return;
+    for (y = 0; y < 12; y++) {
+      var bits = b[d + 4 + y] & 63, at = (row * 12 + y) * 300 + col * 6;
+      for (x = 0; x < 6; x++) {
+        c = (bits >> (5 - x)) & 1 ? c1 : c0;
+        px[at + x] = ins === 38 ? (px[at + x] ^ c) & 15 : c;
+      }
+    }
+  } else if (ins === 20 || ins === 24) this.scroll(b, d, ins === 24);   /* scroll preset, scroll copy */
+  else if (ins === 30 || ins === 31) {                                   /* colour table, low / high */
+    var base = ins === 31 ? 8 : 0;
+    for (var i = 0; i < 8; i++) {
+      var hi = b[d + 2 * i] & 63, lo = b[d + 2 * i + 1] & 63;
+      this.pal[base + i] = (((hi >> 2) & 15) << 8) | ((((hi & 3) << 2) | ((lo >> 4) & 3)) << 4) | (lo & 15);
+    }
+  } else return;
+  this.dirty = true;
+};
+Cdg.prototype.scroll = function (b, d, copy) {
+  var colour = b[d] & 15, hs = b[d + 1] & 63, vs = b[d + 2] & 63, hc = (hs >> 4) & 3, vc = (vs >> 4) & 3;
+  this.h = Math.min(5, hs & 7);
+  this.v = Math.min(11, vs & 15);
+  var dx = hc === 1 ? 6 : hc === 2 ? -6 : 0, dy = vc === 1 ? 12 : vc === 2 ? -12 : 0;
+  if (!dx && !dy) return;
+  var src = this.px.slice(), px = this.px;
+  for (var y = 0; y < 216; y++) {
+    for (var x = 0; x < 300; x++) {
+      var sy = y - dy, sx = x - dx;
+      px[y * 300 + x] = sy >= 0 && sy < 216 && sx >= 0 && sx < 300 ? src[sy * 300 + sx]
+        : copy ? src[((sy + 216) % 216) * 300 + (sx + 300) % 300] : colour;
+    }
+  }
+};
+/* the 288 x 192 inside the border, moved by the scroll offsets */
+Cdg.prototype.draw = function (img) {
+  var out = img.data, px = this.px, pal = this.pal, k = 0;
+  for (var y = 0; y < 192; y++) {
+    var r = (12 + y + this.v) * 300 + 6 + this.h;
+    for (var x = 0; x < 288; x++) {
+      var c = pal[px[r + x]];
+      out[k++] = ((c >> 8) & 15) * 17; out[k++] = ((c >> 4) & 15) * 17; out[k++] = (c & 15) * 17; out[k++] = 255;
+    }
+  }
+  this.dirty = false;
+};
+
+var cdg = new Cdg(), cdgData = null, cdgGen = "0", cdgCtx = null, cdgImg = null;
+var CDG_LEAD = 0.05;                   /* s: the playhead reaches us a little late */
+function playhead() {
+  var p = playing ? pos + (now() - posAt) / 1000 : pos;
+  return dur > 0 && p > dur ? dur : p;
+}
+function showLyrics(on) {
+  $("lyr").hidden = !on;
+  $("screen").className = on ? "screen has-lyrics" : "screen";
+}
+function loadLyrics(gen) {
+  cdgGen = gen;
+  cdgData = null;
+  cdg.reset();
+  if (gen === "0") { showLyrics(false); return; }
+  fetch("now-playing.cdg?g=" + encodeURIComponent(gen), { cache: "no-store", credentials: "same-origin" })
+    .then(function (r) { if (!r.ok) throw new Error(String(r.status)); return r.arrayBuffer(); })
+    .then(function (buf) {
+      if (gen !== cdgGen) return;                    /* another song since */
+      cdgData = new Uint8Array(buf);
+      showLyrics(true);
+      drawLyrics();
+    })
+    .catch(function () { if (gen === cdgGen) showLyrics(false); });
+}
+function drawLyrics() {
+  if (!cdgData) return;
+  var end = Math.floor(cdgData.length / 24);
+  var target = Math.min(end, Math.max(0, Math.floor((playhead() + (playing ? CDG_LEAD : 0)) * 300)));
+  if (target < cdg.pkt) cdg.reset();                 /* went back: replay from the start (a whole song takes a few ms) */
+  while (cdg.pkt < target) cdg.packet(cdgData, cdg.pkt * 24);
+  if (!cdg.dirty) return;
+  if (!cdgCtx) {
+    var cv = $("cdg");
+    cdgCtx = cv.getContext ? cv.getContext("2d") : null;
+    if (!cdgCtx) return;
+    cdgImg = cdgCtx.createImageData(288, 192);
+  }
+  cdg.draw(cdgImg);
+  cdgCtx.putImageData(cdgImg, 0, 0);
+}
+function toggleFullscreen() {
+  if (document.fullscreenElement) document.exitFullscreen();
+  else if ($("lyr").requestFullscreen) $("lyr").requestFullscreen().catch(function () {});
+}
+
 /* ---------- what the Move says */
 function onParams(params) {
   var s = {};
@@ -463,6 +585,7 @@ function onParams(params) {
   if (redraw) drawSongs();
 
   if (s.name !== undefined) $("title").textContent = s.name || "Pick a song";
+  if (s.cdg !== undefined && s.cdg !== cdgGen) loadLyrics(s.cdg);
   if (s.dur !== undefined) {
     dur = Number(s.dur);
     $("seek").max = dur || 1;
@@ -536,9 +659,17 @@ $("mictest").addEventListener("click", function () {
 });
 
 Object.keys(KNOBS).forEach(function (key) { setKnob(key, key === "mic_gain" ? 0 : key === "mix" ? 50 : 0); });
+$("cdg_full").hidden = !(document.fullscreenEnabled && $("lyr").requestFullscreen);
+$("cdg_full").addEventListener("click", toggleFullscreen);
+$("cdg").addEventListener("dblclick", toggleFullscreen);
 if (R) {
   R.onParamChange(onParams);
   setInterval(drawPosition, 250);
+  if (window.requestAnimationFrame) {
+    (function frame() { drawLyrics(); window.requestAnimationFrame(frame); })();
+  } else {
+    setInterval(drawLyrics, 40);
+  }
 } else {
   $("title").textContent = "Open this page from Schwung Manager (Remote UI, Tool tab).";
 }

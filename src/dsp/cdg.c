@@ -18,8 +18,6 @@
 #define LINE_GAP_PKTS    150          /* recolours further apart than 0.5 s start a new line */
 #define WIPE_FRESH_PKTS  (CDG_RATE * 4) /* follow a wipe for 4 s after it last moved */
 
-#define WIN_W  (CDG_OLED_W * 2)
-#define WIN_H  (CDG_OLED_H * 2)
 
 /* Text is a colour with one channel far from the background's: white or yellow
  * on blue, and also dark blue on black (a sung colour on some discs, though
@@ -193,77 +191,150 @@ uint32_t cdg_run(cdg_t *c, const uint8_t *data, uint32_t len, uint32_t upto, uin
 
 void cdg_view_reset(cdg_view *v)
 {
-    v->top = (CDG_VIS_Y + (CDG_VIS_H - WIN_H) / 2) & ~1;
-    v->left = CDG_VIS_X;
-    v->settled = 0;
+    memset(v, 0, sizeof(*v));
+    v->cur = -1;
 }
 
-static int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
+/* ---------------------------------------------------------------- the OLED window
+ * Text lines are found from the ink itself: rows of the visible area with ink,
+ * gaps of up to LINE_JOIN rows closed. The line being sung goes at the top,
+ * then the lines after it while they fit, all at one zoom (k screen pixels per
+ * OLED pixel, never closer than K_MIN) so the widest of them fills the width. */
+#define LINE_JOIN   3
+#define MAX_LINES   18
+#define K_MIN_X100  140          /* at most 1 OLED pixel per 1.4 screen pixels */
+#define LINE_GAP    3            /* OLED rows between lines */
+#define UL_ROWS     3            /* under the sung line: a gap and a 2-row underline */
+#define TOP_ROWS    1            /* margin above the first line */
 
-/* one step of an ease toward t, in even steps (odd positions shimmer when halved) */
-static int ease(int at, int t)
+typedef struct { int y0, y1, x0, x1; } band;
+
+static int ink_at(const cdg_t *c, int dx, int dy)
 {
-    int d = t - at;
-    if (d == 0) return at;
-    int s = (d / 3) & ~1;
-    if (s == 0) s = d > 0 ? 2 : -2;
-    if ((d > 0 && s > d) || (d < 0 && s < d)) s = d;
-    return at + s;
+    const int sx = CDG_VIS_X + dx + c->h_off, sy = CDG_VIS_Y + dy + c->v_off;
+    return sx < CDG_W && sy < CDG_H && c->ink[c->px[sy][sx]];
 }
 
-/* OLED column -> the two screen columns it samples: 288 visible columns onto 128 (x 2.25) */
-static int col_a(int ox) { return CDG_VIS_X + (ox * 9) / 4; }
-static int col_b(int ox) { return CDG_VIS_X + (ox * 9 + 4) / 4; }
+static int find_bands(const cdg_t *c, band *b)
+{
+    int n = 0, gap = 0;
+    for (int dy = 0; dy < CDG_VIS_H; dy++) {
+        int x0 = CDG_VIS_W, x1 = -1;
+        for (int dx = 0; dx < CDG_VIS_W; dx++)
+            if (ink_at(c, dx, dy)) { if (dx < x0) x0 = dx; x1 = dx; }
+        if (x1 < 0) { gap++; continue; }
+        if (n && gap <= LINE_JOIN) {
+            band *t = &b[n - 1];
+            t->y1 = dy;
+            if (x0 < t->x0) t->x0 = x0;
+            if (x1 > t->x1) t->x1 = x1;
+        } else if (n < MAX_LINES) {
+            b[n].y0 = b[n].y1 = dy; b[n].x0 = x0; b[n].x1 = x1;
+            n++;
+        }
+        gap = 0;
+    }
+    return n;
+}
+
+/* zoom (x100) that fits these lines across the screen, each no taller than it */
+static int zoom_for(const band *b, int from, int to)
+{
+    int k = K_MIN_X100;
+    for (int i = from; i <= to; i++) {
+        const int kw = ((b[i].x1 - b[i].x0 + 1) * 100 + CDG_OLED_W - 3) / (CDG_OLED_W - 2);
+        const int kh = ((b[i].y1 - b[i].y0 + 1) * 100 + CDG_OLED_H - TOP_ROWS - UL_ROWS - 1) / (CDG_OLED_H - TOP_ROWS - UL_ROWS);
+        if (kw > k) k = kw;
+        if (kh > k) k = kh;
+    }
+    return k;
+}
+
+static int rows_for(const band *b, int k) { return ((b->y1 - b->y0 + 1) * 100 + k - 1) / k; }
+
+static void set_bit(uint8_t *bits, int x, int y)
+{
+    if (x >= 0 && x < CDG_OLED_W && y >= 0 && y < CDG_OLED_H) bits[y * CDG_OLED_ROW + (x >> 3)] |= (uint8_t)(0x80 >> (x & 7));
+}
+
+/* one line at zoom k, its top-left at OLED (ox0, oy0): on where >= 4 of 9 samples in the pixel's footprint are ink */
+static int draw_band(const cdg_t *c, const band *b, int k, int ox0, int oy0, uint8_t *bits)
+{
+    const int w = ((b->x1 - b->x0 + 1) * 100 + k - 1) / k, h = rows_for(b, k);
+    int any = 0;
+    for (int oy = 0; oy < h; oy++) {
+        for (int ox = 0; ox < w; ox++) {
+            int hits = 0;
+            for (int j = 0; j < 3; j++) {
+                const int dy = b->y0 + (oy * k + (2 * j + 1) * k / 6) / 100;
+                if (dy > b->y1) continue;
+                for (int i = 0; i < 3; i++) {
+                    const int dx = b->x0 + (ox * k + (2 * i + 1) * k / 6) / 100;
+                    if (dx <= b->x1) hits += ink_at(c, dx, dy);
+                }
+            }
+            if (hits >= 4) { set_bit(bits, ox0 + ox, oy0 + oy); any = 1; }
+        }
+    }
+    return any;
+}
 
 int cdg_render_oled(const cdg_t *c, cdg_view *v, uint8_t *bits)
 {
-    const int wiping = c->wipe_pkt && c->pkt - c->wipe_pkt < WIPE_FRESH_PKTS;
-    int tt;
-    if (wiping) {
-        tt = c->wipe_row_lo * 12 - 8;                                 /* the sung line near the top, the next one below */
-    } else {
-        cdg_view dflt;
-        cdg_view_reset(&dflt);
-        tt = dflt.top;
-    }
-    tt = clampi(tt, CDG_VIS_Y, CDG_VIS_Y + CDG_VIS_H - WIN_H) & ~1;
-    v->top = ease(v->top, tt);
-    v->left = CDG_VIS_X;
-    v->settled = v->top == tt;
-
-    /* the part of the sung line already sung: an inverted bar, in OLED pixels */
-    int by0 = 1, by1 = 0, bx0 = 0, bx1 = -1;
-    if (wiping && c->hl >= 0) {
-        by0 = (c->wipe_row_lo * 12 - v->top) / 2 - 1;
-        by1 = ((c->wipe_row_hi + 1) * 12 - v->top) / 2;
-        bx1 = ((c->wipe_x - CDG_VIS_X) * 4) / 9;
-        bx0 = bx1 + 1;
-        for (int oy = by0 < 0 ? 0 : by0; oy <= by1 && oy < CDG_OLED_H; oy++) {       /* where the line starts */
-            const int sy = v->top + 2 * oy + c->v_off;
-            for (int ox = 0; ox < bx0 && ox < CDG_OLED_W; ox++) {
-                const int sx = col_a(ox) + c->h_off;
-                if (sy + 1 < CDG_H && sx < CDG_W && (c->ink[c->px[sy][sx]] || c->ink[c->px[sy + 1][sx]])) { bx0 = ox; break; }
-            }
-        }
-        bx0 -= 2;
-    }
-
     memset(bits, 0, CDG_OLED_ROW * CDG_OLED_H);
-    int any = 0;
-    for (int oy = 0; oy < CDG_OLED_H; oy++) {
-        const int sy = v->top + 2 * oy + c->v_off;
-        if (sy < 0 || sy + 1 >= CDG_H) continue;
-        const uint8_t *r0 = c->px[sy], *r1 = c->px[sy + 1];
-        const int in_band = oy >= by0 && oy <= by1;
-        uint8_t *out = bits + oy * CDG_OLED_ROW;
-        for (int ox = 0; ox < CDG_OLED_W; ox++) {
-            const int sa = col_a(ox) + c->h_off, sb = col_b(ox) + c->h_off;
-            int on = 0;
-            if (sb < CDG_W) on = c->ink[r0[sa]] + c->ink[r0[sb]] + c->ink[r1[sa]] + c->ink[r1[sb]] >= 2;
-            if (on) any = 1;
-            if (in_band && ox >= bx0 && ox <= bx1) on = !on;
-            if (on) out[ox >> 3] |= (uint8_t)(0x80 >> (ox & 7));
+    band b[MAX_LINES];
+    const int n = find_bands(c, b);
+    v->settled = 1;
+    v->lines = 0;
+    v->sung_x = 0;
+    if (!n) { v->cur = -1; return 0; }
+
+    /* the line being sung: the one the wipe is in (or the first, before any singing) */
+    const int wiping = c->wipe_pkt && c->pkt - c->wipe_pkt < WIPE_FRESH_PKTS && c->hl >= 0;
+    int cur = 0;
+    if (wiping) {
+        const int wy0 = c->wipe_row_lo * 12 - CDG_VIS_Y - c->v_off;
+        const int wy1 = (c->wipe_row_hi + 1) * 12 - 1 - CDG_VIS_Y - c->v_off;
+        int best = -1, overlap = 0;
+        for (int i = 0; i < n; i++) {
+            const int o = (b[i].y1 < wy1 ? b[i].y1 : wy1) - (b[i].y0 > wy0 ? b[i].y0 : wy0);
+            if (o >= 0 && (best < 0 || o > overlap)) { best = i; overlap = o; }
         }
+        if (best >= 0) cur = best;
+        else while (cur < n - 1 && b[cur].y1 < wy0) cur++;       /* the wiped line is gone: the one after */
+    }
+
+    /* the lines after it, while they fit at a shared zoom */
+    int last = cur, k = zoom_for(b, cur, cur);
+    while (last + 1 < n) {
+        const int k2 = zoom_for(b, cur, last + 1);
+        int h = TOP_ROWS + UL_ROWS;
+        for (int i = cur; i <= last + 1; i++) h += rows_for(&b[i], k2) + (i > cur ? LINE_GAP : 0);
+        if (h > CDG_OLED_H) break;
+        last++;
+        k = k2;
+    }
+    v->cur = cur;
+    v->lines = last - cur + 1;
+    v->zoom = k;
+
+    int any = 0, oy = TOP_ROWS;
+    for (int i = cur; i <= last; i++) {
+        const int w = ((b[i].x1 - b[i].x0 + 1) * 100 + k - 1) / k;
+        const int ox0 = (CDG_OLED_W - w) / 2;
+        any |= draw_band(c, &b[i], k, ox0, oy, bits);
+        oy += rows_for(&b[i], k);
+        if (i == cur) {
+            if (wiping) {                                 /* how far it has been sung: an underline */
+                const int wx = c->wipe_x - CDG_VIS_X - c->h_off;
+                int ux1 = ox0 + ((wx - b[i].x0 + 1) * 100) / k;
+                if (ux1 > ox0 + w) ux1 = ox0 + w;
+                for (int x = ox0; x < ux1; x++) { set_bit(bits, x, oy + 1); set_bit(bits, x, oy + 2); }
+                v->sung_x = ux1;
+            }
+            oy += UL_ROWS;
+        }
+        oy += LINE_GAP;
     }
     return any;
 }

@@ -3,7 +3,7 @@
  * Lyric preview (scripts/cdg_preview.sh): decode a song's CD+G the way the
  * worker does (advance, redraw the OLED window every 6 packets) and, at each
  * requested time, write the full screen (PPM, palette colours) and the OLED
- * window (PGM, 128 x 54) to OUT_DIR. Lets a person check the decoder and the
+ * window (PGM, 128 x 64) to OUT_DIR. Lets a person check the decoder and the
  * window by eye; tools/cdg_sheet.py lays them out side by side.
  *
  *   cdg_preview SONG.zip|SONG.mp3 OUT_DIR t1 [t2 ...]     (seconds)
@@ -77,8 +77,8 @@ int main(int argc, char **argv)
         }
         int any = cdg_render_oled(&c, &v, bits);
         write_frames(&c, bits, argv[2], t);
-        printf("t=%7.2f pkt=%u wipe x=%d rows=%d-%d hl=%d view top=%d left=%d ink=%d\n", t, c.pkt, c.wipe_x,
-               c.wipe_row_lo, c.wipe_row_hi, c.hl, v.top, v.left, any);
+        printf("t=%7.2f pkt=%u wipe x=%d rows=%d-%d hl=%d line %d of the page, %d shown, zoom %d, ink=%d\n", t, c.pkt, c.wipe_x,
+               c.wipe_row_lo, c.wipe_row_hi, c.hl, v.cur, v.lines, v.zoom, any);
         shots++;
     }
     free(cdgd);
