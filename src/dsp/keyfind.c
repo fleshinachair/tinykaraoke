@@ -22,6 +22,15 @@
 /* a key is clear */
 #define KF_R_MIN    0.55f
 #define KF_M_MIN    0.04f
+/* chords */
+#define KC_BASS_LO  40.0f             /* the bass chroma's band */
+#define KC_BASS_HI  220.0f
+#define KC_BASS_W   0.25f             /* the bass on a chord's root, added to its fit */
+#define KC_KEY_W    0.10f             /* a chord in the section's key, added to its fit (half for bVII and III) */
+#define KC_NONE     0.30f             /* no chord's fit: a triad must beat it */
+#define KC_SWITCH   0.60f             /* the cost of a chord change, in frame fits */
+#define KC_STATES   25                /* 24 triads and no chord */
+#define KC_SCALE    65535.0f          /* stored chroma: shares of a frame, as uint16 */
 
 /* Krumhansl-Kessler key profiles, from the tonic up */
 static const float k_major[12] = { 6.35f, 2.23f, 3.48f, 2.33f, 4.38f, 4.09f, 2.52f, 5.19f, 2.39f, 3.66f, 2.29f, 2.88f };
@@ -36,6 +45,11 @@ struct keyfind {
     int   bitrev[KF_N];
     float *fine;                      /* cap x KF_FINE */
     int   *nf;                        /* frames of evidence per window */
+    int   kbmin, kbmax;               /* the bass band's bins */
+    uint16_t *fr;                     /* per frame: KF_FINE treble then KF_FINE bass chroma (zero: no evidence) */
+    int   nfr, frcap;
+    chord_seg *ch;                    /* the chord timeline, after kf_finish */
+    int   ch_n;
 };
 
 /* ---------------------------------------------------------------- scoring */
@@ -95,6 +109,27 @@ int kf_key_at(const key_map *m, uint32_t ms)
     return k;
 }
 
+int kf_chord_at(const chord_seg *c, int n, uint32_t ms, int *hint)
+{
+    if (!c || n <= 0) return -1;
+    int i = hint ? *hint : 0;
+    if (i < 0 || i >= n) i = 0;
+    if (c[i].ms > ms) {                               /* went back: from the start */
+        if (i > 0 && c[i - 1].ms <= ms) i--;
+        else i = 0;
+    }
+    while (i + 1 < n && c[i + 1].ms <= ms) i++;
+    if (hint) *hint = i;
+    return c[i].ms <= ms ? c[i].chord : -1;
+}
+
+int kf_chord_has(int chord, int pc)
+{
+    if (chord < 0 || chord > 23) return 0;
+    const int d = ((pc - chord % 12) % 12 + 12) % 12;
+    return d == 0 || d == 7 || d == (chord < 12 ? 4 : 3);
+}
+
 /* ---------------------------------------------------------------- analysis */
 keyfind_t *kf_new(int sr)
 {
@@ -115,6 +150,9 @@ keyfind_t *kf_new(int sr)
         f->twc[i] = cosf(2.0f * KAR_PI * (float)i / (float)KF_N);
         f->tws[i] = -sinf(2.0f * KAR_PI * (float)i / (float)KF_N);
     }
+    f->kbmin = (int)(KC_BASS_LO * KF_N / f->rate);
+    f->kbmax = (int)(KC_BASS_HI * KF_N / f->rate) + 1;
+    if (f->kbmin < 2) f->kbmin = 2;
     f->kmin = (int)(KF_LO_HZ * KF_N / f->rate);
     f->kmax = (int)(KF_HI_HZ * KF_N / f->rate) + 1;
     if (f->kmin < 2) f->kmin = 2;
@@ -127,6 +165,8 @@ void kf_free(keyfind_t *f)
     if (!f) return;
     free(f->fine);
     free(f->nf);
+    free(f->fr);
+    free(f->ch);
     free(f);
 }
 
@@ -147,6 +187,43 @@ static int grow(keyfind_t *f, int w)
     return 0;
 }
 
+static int grow_fr(keyfind_t *f, int i)
+{
+    if (i < f->frcap) return 0;
+    int nc = f->frcap ? f->frcap * 2 : 1024;
+    while (nc <= i) nc *= 2;
+    uint16_t *n = realloc(f->fr, (size_t)nc * 2 * KF_FINE * sizeof(uint16_t));
+    if (!n) return -1;
+    memset(n + (size_t)f->frcap * 2 * KF_FINE, 0, (size_t)(nc - f->frcap) * 2 * KF_FINE * sizeof(uint16_t));
+    f->fr = n;
+    f->frcap = nc;
+    return 0;
+}
+
+/* the spectral peaks of bins lo..hi within KF_PEAK of the loudest, by 10-cent pitch class, weighted sqrt(mag);
+ * returns their total weight */
+static float peaks(const keyfind_t *f, int lo, int hi, float out[KF_FINE])
+{
+    float mx = 0.0f, sum = 0.0f;
+    for (int k = lo; k <= hi; k++) if (f->mag[k] > mx) mx = f->mag[k];
+    const float thr = mx * KF_PEAK;
+    for (int k = lo; k <= hi; k++) {
+        const float m = f->mag[k];
+        if (m <= thr || m <= f->mag[k - 1] || m < f->mag[k + 1]) continue;
+        const float a = logf(f->mag[k - 1] + 1e-12f), b = logf(m), c = logf(f->mag[k + 1] + 1e-12f);
+        const float den = a - 2.0f * b + c;
+        const float d = den < 0.0f ? kar_clampf(0.5f * (a - c) / den, -0.5f, 0.5f) : 0.0f;
+        const float hz = ((float)k + d) * f->rate / (float)KF_N;
+        const float p = 69.0f + 12.0f * log2f(hz / 440.0f);
+        int fb = (int)lrintf(p * 10.0f) % KF_FINE;
+        if (fb < 0) fb += KF_FINE;
+        const float wt = sqrtf(m);
+        out[fb] += wt;
+        sum += wt;
+    }
+    return sum;
+}
+
 static void fft(keyfind_t *f)
 {
     for (int len = 2; len <= KF_N; len <<= 1) {
@@ -164,38 +241,29 @@ static void fft(keyfind_t *f)
 
 static void frame(keyfind_t *f)
 {
-    const int w = f->frame++ / KF_WINF;
-    if (grow(f, w) != 0) return;
+    const int fi = f->frame++;
+    const int w = fi / KF_WINF;
+    if (grow(f, w) != 0 || grow_fr(f, fi) != 0) return;
     if (w >= f->nwin) f->nwin = w + 1;
+    f->nfr = fi + 1;
     float ms = 0.0f;
     for (int i = 0; i < KF_N; i++) ms += f->buf[i] * f->buf[i];
     if (ms / KF_N < KF_SILENT) return;
     for (int i = 0; i < KF_N; i++) { f->re[f->bitrev[i]] = f->buf[i] * f->win[i]; f->im[i] = 0.0f; }
     fft(f);
-    float mx = 0.0f;
-    for (int k = f->kmin - 1; k <= f->kmax + 1; k++) {
-        f->mag[k] = sqrtf(f->re[k] * f->re[k] + f->im[k] * f->im[k]);
-        if (k >= f->kmin && k <= f->kmax && f->mag[k] > mx) mx = f->mag[k];
-    }
-    const float thr = mx * KF_PEAK;
-    float tmp[KF_FINE] = {0}, sum = 0.0f;
-    for (int k = f->kmin; k <= f->kmax; k++) {
-        const float m = f->mag[k];
-        if (m <= thr || m <= f->mag[k - 1] || m < f->mag[k + 1]) continue;
-        const float a = logf(f->mag[k - 1] + 1e-12f), b = logf(m), c = logf(f->mag[k + 1] + 1e-12f);
-        const float den = a - 2.0f * b + c;
-        const float d = den < 0.0f ? kar_clampf(0.5f * (a - c) / den, -0.5f, 0.5f) : 0.0f;
-        const float hz = ((float)k + d) * f->rate / (float)KF_N;
-        const float p = 69.0f + 12.0f * log2f(hz / 440.0f);
-        int fb = (int)lrintf(p * 10.0f) % KF_FINE;
-        if (fb < 0) fb += KF_FINE;
-        const float wt = sqrtf(m);
-        tmp[fb] += wt;
-        sum += wt;
-    }
+    const int lo = f->kbmin < f->kmin ? f->kbmin : f->kmin;
+    for (int k = lo - 1; k <= f->kmax + 1; k++) f->mag[k] = sqrtf(f->re[k] * f->re[k] + f->im[k] * f->im[k]);
+    float tmp[KF_FINE] = {0}, bass[KF_FINE] = {0};
+    const float sum = peaks(f, f->kmin, f->kmax, tmp);
     if (sum <= 0.0f) return;
+    const float bsum = peaks(f, f->kbmin, f->kbmax, bass);
     float *d = f->fine + (size_t)w * KF_FINE;
-    for (int i = 0; i < KF_FINE; i++) d[i] += tmp[i] / sum;
+    uint16_t *q = f->fr + (size_t)fi * 2 * KF_FINE;
+    for (int i = 0; i < KF_FINE; i++) {
+        d[i] += tmp[i] / sum;
+        q[i] = (uint16_t)lrintf(tmp[i] / sum * KC_SCALE);
+        if (bsum > 0.0f) q[KF_FINE + i] = (uint16_t)lrintf(bass[i] / bsum * KC_SCALE);
+    }
     f->nf[w]++;
 }
 
@@ -246,6 +314,93 @@ static void absorb(sect_t *s, int *n, int i, const float (*c)[12], const int *nf
     if (i == *n - 1) { sect_merge(s, n, i - 1, c, nf); return; }
     const float lp = kf_score(s[i].c, s[i - 1].key), ln = kf_score(s[i].c, s[i + 1].key);
     sect_merge(s, n, lp >= ln ? i - 1 : i, c, nf);
+}
+
+/* ---------------------------------------------------------------- chords */
+/* how well a frame's chroma t (sums to 1) fits a triad: Pearson r with its 3-note template */
+static float triad_fit(const float t[12], float sd, int chord)
+{
+    const int r = chord % 12, third = chord < 12 ? 4 : 3;
+    const float in = t[r] + t[(r + third) % 12] + t[(r + 7) % 12];
+    return (in - 0.25f) / (sd * 1.5f);                 /* sqrt(sum (T - 1/4)^2) = 1.5 */
+}
+
+/* a chord's place in the major key k (its note set): 2 = I ii iii IV V vi, 1 = bVII or III, 0 = other */
+static int in_key(int chord, int k)
+{
+    const int d = ((chord % 12 - k) % 12 + 12) % 12;
+    if (chord < 12) return d == 0 || d == 5 || d == 7 ? 2 : d == 10 || d == 4 ? 1 : 0;
+    return d == 2 || d == 4 || d == 9 ? 2 : 0;
+}
+
+static void find_chords(keyfind_t *f, const int pc_of[KF_FINE], const key_map *m)
+{
+    const int n = f->nfr;
+    if (n <= 0) return;
+    const float hop_ms = (float)KF_HOP * 1000.0f / f->rate;
+    float (*sc)[KC_STATES] = malloc((size_t)n * sizeof(*sc));
+    unsigned char (*bk)[KC_STATES] = malloc((size_t)n * sizeof(*bk));
+    signed char *path = malloc((size_t)n);
+    if (!sc || !bk || !path) goto out;
+    for (int i = 0; i < n; i++) {
+        const uint16_t *q = f->fr + (size_t)i * 2 * KF_FINE;
+        float t[12] = {0}, b[12] = {0}, ts = 0.0f, bs = 0.0f;
+        for (int j = 0; j < KF_FINE; j++) { t[pc_of[j]] += q[j]; b[pc_of[j]] += q[KF_FINE + j]; }
+        for (int j = 0; j < 12; j++) { ts += t[j]; bs += b[j]; }
+        sc[i][24] = KC_NONE;
+        if (ts <= 0.0f) { for (int c = 0; c < 24; c++) sc[i][c] = 0.0f; continue; }
+        float var = 0.0f;
+        for (int j = 0; j < 12; j++) { t[j] /= ts; var += (t[j] - 1.0f / 12.0f) * (t[j] - 1.0f / 12.0f); }
+        const float sd = sqrtf(var > 1e-9f ? var : 1e-9f);
+        /* the key at the frame's middle */
+        const int key = kf_key_at(m, (uint32_t)(((float)i * KF_HOP + KF_N / 2) * 1000.0f / f->rate));
+        const int ks = key < 0 ? -1 : key_set(key);
+        for (int c = 0; c < 24; c++) {
+            float v = triad_fit(t, sd, c);
+            if (bs > 0.0f) v += KC_BASS_W * b[c % 12] / bs;
+            if (ks >= 0) v += KC_KEY_W * 0.5f * (float)in_key(c, ks);
+            sc[i][c] = v;
+        }
+    }
+    /* the best path, a change costing KC_SWITCH */
+    float dp[KC_STATES], nd[KC_STATES];
+    for (int c = 0; c < KC_STATES; c++) dp[c] = sc[0][c];
+    for (int i = 1; i < n; i++) {
+        int bp = 0;
+        for (int c = 1; c < KC_STATES; c++) if (dp[c] > dp[bp]) bp = c;
+        for (int c = 0; c < KC_STATES; c++) {
+            const float stay = dp[c], jump = dp[bp] - KC_SWITCH;
+            nd[c] = (stay >= jump ? stay : jump) + sc[i][c];
+            bk[i][c] = (unsigned char)(stay >= jump ? c : bp);
+        }
+        memcpy(dp, nd, sizeof(dp));
+    }
+    int c = 0;
+    for (int j = 1; j < KC_STATES; j++) if (dp[j] > dp[c]) c = j;
+    for (int i = n - 1; i >= 0; i--) { path[i] = (signed char)(c == 24 ? -1 : c); c = bk[i][c]; }
+    /* the timeline: a change starts halfway between the two frames' middles */
+    int cnt = 0;
+    for (int i = 0; i < n; i++) if (!i || path[i] != path[i - 1]) cnt++;
+    if (cnt > KF_CHORDS_MAX) cnt = KF_CHORDS_MAX;
+    f->ch = malloc((size_t)cnt * sizeof(*f->ch));
+    if (!f->ch) goto out;
+    f->ch_n = 0;
+    for (int i = 0; i < n && f->ch_n < cnt; i++) {
+        if (i && path[i] == path[i - 1]) continue;
+        f->ch[f->ch_n].ms = i ? (uint32_t)(((float)i + 0.5f) * hop_ms) : 0u;
+        f->ch[f->ch_n].chord = path[i];
+        f->ch_n++;
+    }
+out:
+    free(sc);
+    free(bk);
+    free(path);
+}
+
+int kf_chords(const keyfind_t *f, const chord_seg **out)
+{
+    if (out) *out = f ? f->ch : NULL;
+    return f && f->ch ? f->ch_n : 0;
 }
 
 void kf_finish(keyfind_t *f, key_map *m, kf_info *info)
@@ -371,6 +526,10 @@ void kf_finish(keyfind_t *f, key_map *m, kf_info *info)
         info->tuning_cents = off * 10.0f;
         info->windows = windows;
     }
+    free(f->ch);
+    f->ch = NULL;
+    f->ch_n = 0;
+    find_chords(f, pc_of, m);
 out:
     free(c);
     free(score);

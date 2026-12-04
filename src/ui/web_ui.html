@@ -105,6 +105,15 @@
   #songs .kt { flex:none; order:1; min-width:3.2em; text-align:right; font:12px/1 ui-monospace, Consolas, monospace; color:var(--cyan); }
   #songs .sure { flex:none; font-size:12px; background:var(--pink); color:#1c0410; font-weight:700; order:2; }
 
+  #scorecard { margin:-12px -4px 16px; padding:16px 14px 14px; border-radius:12px; background:rgba(255,61,148,.08);
+               border:1px solid var(--pink); box-shadow:0 0 24px var(--pink-soft); }
+  #scorecard[hidden] { display:none; }
+  #sc_word { font-size:12px; letter-spacing:.24em; text-transform:uppercase; color:var(--pink); }
+  #sc_num { font-size:56px; font-weight:800; line-height:1.1; text-shadow:0 0 22px var(--pink-soft); }
+  #sc_parts { color:var(--cyan); font:13px/1.4 ui-monospace, Consolas, monospace; }
+  #sc_best { color:var(--dim); font-size:13px; margin:2px 0 10px; }
+  #sc_best.new { color:var(--ink); font-weight:700; }
+
   #clash { border:1px solid var(--pink); border-radius:14px; padding:12px 14px; display:flex; gap:12px; align-items:center; justify-content:space-between; flex-wrap:wrap; }
   #clash[hidden] { display:none; }
 
@@ -133,6 +142,13 @@
 
   <section>
     <div class="screen" id="screen">
+      <div id="scorecard" role="status" hidden>
+        <div id="sc_word"></div>
+        <div id="sc_num"></div>
+        <div id="sc_parts"></div>
+        <div id="sc_best"></div>
+        <button id="sc_close" type="button">Close</button>
+      </div>
       <div class="lyrics" id="lyr" hidden>
         <canvas id="cdg" width="288" height="192" role="img" aria-label="Lyrics"></canvas>
         <button id="cdg_full" type="button" title="Full screen (Esc to leave)" aria-label="Lyrics full screen" hidden>&#x26F6;</button>
@@ -188,10 +204,12 @@
     </div>
     <details>
       <summary>Help and mic test</summary>
-      <p>Drag a knob up or down (hold Shift for fine steps), scroll on it, or use the arrow keys. Double-click resets it. Pitch tune and the 3rd / 5th harmonies follow the tuning key and scale.</p>
+      <p>Drag a knob up or down (hold Shift for fine steps), scroll on it, or use the arrow keys. Double-click resets it. Pitch tune and the 3rd / 5th harmonies follow the tuning key and scale (and with Auto key, the harmonies follow the chords too).</p>
       <p>Speaker mode is for a mic and loudspeakers. It cuts the mic between phrases, notches out any tone that starts to howl, shifts the voice up by 3 Hz so the room can't ring, and trims the low end, reverb and echo repeats. Keep the speakers in front of you, facing away. Leave it off with headphones.</p>
       <p>Auto blend keeps your voice just above the music: it turns a quiet singer up and a loud one down (up to 9 dB, slowly, and only while you sing, so it never turns up the room), and while you sing it dips the music by 4 dB around 2.5 kHz, where words carry, so your voice sits in the song instead of on top of it. The Mix slider still moves the balance from there.</p>
       <p>Auto key: TinyKaraoke listens to each song once (in the background, after it starts) to find its key, and shows it in the song book. When a song plays, the tuning key and scale follow it, including key changes partway through. A song without a clear key stays chromatic. Picking a key or scale yourself overrides it for the rest of that song.</p>
+      <p>Score: sing a song to the end (or stop it most of the way through) and you get a score out of 100. In tune is how much of what you sang was on a note of the song's key (within a fifth of a semitone counts in full); Words is how much of the time the words were colouring in you were singing. Each song's best is kept on the Move. MP3+G has no melody in it, so it can't tell a right note from a wrong one in the same key.</p>
+      <p>Harmony: with Auto key on, the +3rd and +5th voices follow the song's chords, which TinyKaraoke works out when it finds the key: on a note of the chord, the harmony sings the chord's next note up (+3rd) or the one after (+5th). Between chord notes, and in songs not listened to yet, they follow the scale.</p>
       <p>The mic test saves your voice, before and after processing, to debug-capture.wav in TinyKaraoke's folder on the Move. Each test replaces the last.</p>
       <button id="mictest" type="button">Record a 6-second mic test</button>
     </details>
@@ -221,6 +239,7 @@ var SELECTS = ["harmony", "vkey", "vscale"];
 var PRESETS = ["Clean Studio", "Classic Pub K", "Arena Ballad", "Pop Polish", "90s Hard Tune", "Octave Duet", "Vocoder", "Monster/Chipmunk"];
 var $ = function (id) { return document.getElementById(id); };
 
+var scoreSeen = null;                  /* the last score id seen: a new one shows the card */
 var song = -1, playing = false, pos = 0, posAt = 0, dur = 0, muted = false, speakerOn = false, blendOn = true, autokeyOn = true;
 var keysText = "";                    /* each song's key, one letter: a-x (C, Db, ... Bbm, Bm), "-" none, "?" not yet */
 var KEY_NAMES = ["C", "D♭", "D", "E♭", "E", "F", "F♯", "G", "A♭", "A", "B♭", "B",
@@ -560,6 +579,17 @@ function toggleFullscreen() {
   else if ($("lyr").requestFullscreen) $("lyr").requestFullscreen().catch(function () {});
 }
 
+function scoreWord(n) { return n >= 90 ? "Superstar!" : n >= 75 ? "Great singing!" : n >= 60 ? "Nice one!" : "Keep at it!"; }
+function showScore(s) {
+  var sc = Number(s.score), tu = Number(s.scoreTune), wo = Number(s.scoreWords), best = Number(s.scoreBest), isNew = s.scoreNew === "1";
+  $("sc_word").textContent = scoreWord(sc);
+  $("sc_num").textContent = String(sc);
+  $("sc_parts").textContent = "In tune " + tu + "%" + (wo >= 0 ? " · Words " + wo + "%" : "");
+  $("sc_best").textContent = isNew ? (best >= 0 ? "New best! (was " + best + ")" : "Your first score for this song") : "Best " + best;
+  $("sc_best").className = isNew ? "new" : "";
+  $("scorecard").hidden = false;
+}
+
 /* ---------- what the Move says */
 function onParams(params) {
   var s = {};
@@ -599,11 +629,16 @@ function onParams(params) {
       : sk ? "Auto key · " + sk.replace("b", "♭").replace("#", "♯") : "Auto key on";
     $("autokey").setAttribute("aria-pressed", String(autokeyOn));
   }
+  if (s.scoreId !== undefined) {
+    var sid = Number(s.scoreId);
+    if (scoreSeen !== null && sid !== scoreSeen && Number(s.score) >= 0) showScore(s);
+    scoreSeen = sid;
+  }
   if (s.clash !== undefined) { clash = Number(s.clash); clashMuted = Number(s.clashMuted); drawClash(); }
   if (s.msg !== undefined) $("msg").textContent = s.msg === s.name ? "" : s.msg;
 
   var redraw = false;
-  if (s.song !== undefined && Number(s.song) !== song) { song = Number(s.song); redraw = true; }
+  if (s.song !== undefined && Number(s.song) !== song) { song = Number(s.song); redraw = true; $("scorecard").hidden = true; }
   if (s.songs !== undefined) {
     $("count").textContent = "(" + s.songs + ")";
     if (s.songs === "0") { s.list = ""; }
@@ -651,14 +686,15 @@ PRESETS.forEach(function (name, i) {
     send("preset", name);
   });
 });
-$("play").addEventListener("click", function () { send("transport", "toggle"); });
-$("restart").addEventListener("click", function () { send("transport", "restart"); });
+$("play").addEventListener("click", function () { $("scorecard").hidden = true; send("transport", "toggle"); });
+$("restart").addEventListener("click", function () { $("scorecard").hidden = true; send("transport", "restart"); });
 $("stop").addEventListener("click", function () { send("transport", "stop"); });
 $("rescan").addEventListener("click", function () { send("rescan", "1"); });
 $("mute").addEventListener("click", function () { send("mic_mute", muted ? "0" : "1"); });
 $("speaker").addEventListener("click", function () { send("speaker", speakerOn ? "0" : "1"); });
 $("blend").addEventListener("click", function () { send("blend", blendOn ? "0" : "1"); });
 $("autokey").addEventListener("click", function () { send("autokey", autokeyOn ? "0" : "1"); });
+$("sc_close").addEventListener("click", function () { $("scorecard").hidden = true; });
 $("seek").addEventListener("input", function () {
   var p = Number($("seek").value);
   hold("seek"); $("pos").textContent = clock(p); drawProgress(p);

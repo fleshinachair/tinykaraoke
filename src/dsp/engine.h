@@ -53,7 +53,10 @@ typedef struct kar_song {
     uint32_t bytes;                    /* its file size (the key cache's check) */
     uint32_t gen;                      /* load number: tells two songs at one address apart */
     key_map keymap;                    /* the song's keys: valid once key_ready (release-stored by the worker) */
+    chord_seg *chords;                 /* and its chords (n_chords, may be 0): also valid once key_ready */
+    int  n_chords;
     _Atomic int key_ready;
+    int  best;                         /* its best score (-1 none): set by the worker before publishing, then RT's */
 } kar_song;
 
 typedef struct {
@@ -68,7 +71,7 @@ typedef struct {
 extern const kar_preset kar_presets[KAR_PRESETS];
 extern const char *const kar_harmony_names[KAR_HARM_COUNT];
 
-enum { KAR_CMD_NONE = 0, KAR_CMD_RESCAN, KAR_CMD_LOAD };
+enum { KAR_CMD_NONE = 0, KAR_CMD_RESCAN, KAR_CMD_LOAD, KAR_CMD_SCORE };
 
 typedef struct { int op; int arg; int flag; } kar_cmd;
 
@@ -101,5 +104,21 @@ int  kar_debug_retired(const kar_t *k);
 #define KAR_CUE_LEAD  1200            /* 4 s */
 #define KAR_CUE_STEP  150             /* 0.5 s a pad */
 int  kar_cue_count(const uint32_t *a, const uint32_t *b, int n, uint32_t t);
+
+/* The score (exposed for tests). While a song plays: seconds sung on a note (voiced) and, of
+ * those, how close (cents from the nearest note of the voice key, averaged ~150 ms: within
+ * SCORE_SHARP_C counts whole, SCORE_OFF_C or more counts nothing); and seconds of words being
+ * coloured in, and of those, sung. In tune = the share in tune, Words = the share sung, Score =
+ * SCORE_TUNE_W x In tune + the rest x Words (only In tune if the song has no words to follow).
+ * Fewer than min_s seconds sung (SCORE_MIN_S, or a quarter of a short song): no score (-1). */
+#define SCORE_SHARP_C 20.0f
+#define SCORE_OFF_C   50.0f
+#define SCORE_TUNE_W  0.6f
+#define SCORE_MIN_S   10.0f
+#define SCORE_WORDS_S 5.0f            /* less of words than this: no Words part */
+#define SCORE_END     0.6f            /* stopped this far through: it still counts */
+typedef struct { float voiced, tune, words, words_sung; } kar_score_acc;
+float kar_score_acc_cents(float cents);                          /* 0..1 */
+void  kar_score_result(const kar_score_acc *a, float min_s, int *score, int *tune, int *words);
 
 #endif

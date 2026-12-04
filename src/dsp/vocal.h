@@ -37,6 +37,7 @@ typedef struct {
     float echo;            /* 0..1 */
     float reverb;          /* 0..1 */
     int   root, scale;     /* the key tuning and the harmony intervals follow (vt_scale) */
+    int   chord;           /* the chord playing (keyfind.h numbering), -1 none: +3rd / +5th sing its notes */
     /* preset character (not on an encoder) */
     float shift_st;        /* lead pitch shift, semitones */
     float formant_st;      /* lead formant shift, semitones */
@@ -86,8 +87,11 @@ void vocal_init(vocal_t *v, float sample_rate);
 void vocal_set(vocal_t *v, const vocal_params *p);
 /* in: n mono samples; out_l/out_r receive the vocal bus (overwritten). */
 void vocal_process(vocal_t *v, const float *in, float *out_l, float *out_r, int n);
-/* Harmony interval in semitones for a lead note, given the key (exposed for tests). */
-int  vocal_harmony_interval(int harmony, int note, int root, int scale);
+/* Harmony interval in semitones for a lead note, given the key and the chord (-1 none) (exposed
+ * for tests). With a chord, a lead on one of its notes gets the next chord note up (+3rd) or the
+ * one after (+5th), so lead and harmony make the chord; a lead off the chord, or no chord, gets
+ * the scale's third or fifth. */
+int  vocal_harmony_interval(int harmony, int note, int root, int scale, int chord);
 
 #ifdef __cplusplus
 }

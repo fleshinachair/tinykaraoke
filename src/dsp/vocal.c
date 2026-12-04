@@ -1,6 +1,7 @@
 /* Copyright (c) 2026 Mathew Taylor — Licensed under GPL-3.0-only */
 #include "vocal.h"
 #include "dsp.h"            /* vt_scale (src/tv stand-in) */
+#include "keyfind.h"         /* kf_chord_has */
 
 #include <string.h>
 
@@ -27,14 +28,21 @@ void vocal_init(vocal_t *v, float sr)
     p.echo_ms_r = 165.0f;
     p.echo_fb = 0.25f;
     p.scale = VT_SCALE_CHROMATIC;
+    p.chord = -1;
     v->p.polish = -1.0f;            /* force the first vocal_set to build the filters */
     vocal_set(v, &p);
     v->echo_len[0] = p.echo_ms_l * 0.001f * sr;
     v->echo_len[1] = p.echo_ms_r * 0.001f * sr;
 }
 
-int vocal_harmony_interval(int harmony, int note, int root, int scale)
+int vocal_harmony_interval(int harmony, int note, int root, int scale, int chord)
 {
+    if ((harmony == KAR_HARM_THIRD || harmony == KAR_HARM_FIFTH) && note >= 0 && kf_chord_has(chord, note % 12)) {
+        int h = note;
+        for (int steps = harmony == KAR_HARM_THIRD ? 1 : 2; steps > 0; steps--)
+            do h++; while (!kf_chord_has(chord, h % 12));
+        return h - note;
+    }
     switch (harmony) {
     case KAR_HARM_OCT_DOWN: return -12;
     case KAR_HARM_THIRD:
@@ -56,6 +64,7 @@ void vocal_set(vocal_t *v, const vocal_params *np)
     p.reverb = kar_clampf(p.reverb, 0.0f, 1.0f);
     p.mic_gain_db = kar_clampf(p.mic_gain_db, -12.0f, 24.0f);
     if (p.harmony < 0 || p.harmony >= KAR_HARM_COUNT) p.harmony = KAR_HARM_OFF;
+    if (p.chord < -1 || p.chord > 23) p.chord = -1;
     if (p.echo_ms_l < 20.0f) p.echo_ms_l = 20.0f;
     if (p.echo_ms_r < 20.0f) p.echo_ms_r = 20.0f;
     if (p.echo_ms_l > 1400.0f) p.echo_ms_l = 1400.0f;
@@ -193,7 +202,7 @@ void vocal_process(vocal_t *v, const float *in, float *out_l, float *out_r, int 
         v->harm_mix += xf * (hgoal - v->harm_mix);
         if (harm_on || v->harm_mix > 0.0005f) {
             int note = c->note;
-            interval = vocal_harmony_interval(p->harmony, note, p->root, p->scale);
+            interval = vocal_harmony_interval(p->harmony, note, p->root, p->scale, p->chord);
             float hr = powf(2.0f, lead_lr + (float)interval / 12.0f);
             harm = psola_process(&v->harm, c, t0, hr, formant_ratio, 0.0f) * v->harm_mix * HARM_LEVEL;
         }

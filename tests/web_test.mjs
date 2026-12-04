@@ -137,4 +137,27 @@ assert.deepEqual(sent, [["overtake_dsp:delete_song", "1|B | Two"]]);
     onParams({ "overtake_dsp:autokey": "0", "overtake_dsp:songKey": "C" });
     assert.equal(els.autokey.textContent, "Auto key");
 }
+// the score: a new one shows the card (not one from before the page opened); Close and Play hide it
+{
+    const el = id => ctx.document.getElementById(id);
+    el("scorecard").hidden = true;                                       // as the page starts (the hidden attribute)
+    onParams({ "overtake_dsp:scoreId": "3", "overtake_dsp:score": "70", "overtake_dsp:scoreTune": "70", "overtake_dsp:scoreWords": "-1",
+               "overtake_dsp:scoreBest": "-1", "overtake_dsp:scoreNew": "1" });
+    assert.equal(el("scorecard").hidden, true, "an old score doesn't show");
+    onParams({ "overtake_dsp:scoreId": "4", "overtake_dsp:score": "87", "overtake_dsp:scoreTune": "91", "overtake_dsp:scoreWords": "80",
+               "overtake_dsp:scoreBest": "72", "overtake_dsp:scoreNew": "1" });
+    assert.equal(el("scorecard").hidden, false, "a new score shows");
+    assert.equal(el("sc_num").textContent, "87");
+    assert.equal(el("sc_word").textContent, "Great singing!");
+    assert.equal(el("sc_parts").textContent, "In tune 91% · Words 80%");
+    assert.equal(el("sc_best").textContent, "New best! (was 72)");
+    press(el("sc_close"));
+    assert.equal(el("scorecard").hidden, true, "Close hides it");
+    onParams({ "overtake_dsp:scoreId": "5", "overtake_dsp:score": "55", "overtake_dsp:scoreTune": "55", "overtake_dsp:scoreWords": "-1",
+               "overtake_dsp:scoreBest": "87", "overtake_dsp:scoreNew": "0" });
+    assert.equal(el("sc_parts").textContent, "In tune 55%");
+    assert.equal(el("sc_best").textContent, "Best 87");
+    press(el("play"));
+    assert.equal(el("scorecard").hidden, true, "Play hides it");
+}
 console.log("web_ui.html: ok");

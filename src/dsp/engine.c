@@ -33,9 +33,13 @@
 #define MIC_CLIP       32440           /* |sample| of the raw mic that counts as clipping (-0.1 dBFS) */
 #define HEALTH_SECS    10              /* playback seconds per health.log line */
 #define KEY_FILE       "keys.txt"      /* found song keys, in the module folder */
-#define KEY_HEADER     "# TinyKaraoke song keys v1: bytes|main key|ms:key,...|path (keys: 0-11 C-B major, 12-23 minor, -1 none)"
+#define KEY_HEADER     "# TinyKaraoke song keys v2: bytes|main key|ms:key,...|chords: centiseconds then a-x (0-23) or - none, ...|path (keys: 0-11 C-B major, 12-23 minor, -1 none)"
+#define KEY_LINE_MAX   (KF_CHORDS_MAX * 9 + KAR_PATH_MAX + 256)
 #define KEY_PCM_STEP   (5 * KAR_SR)    /* frames of a loaded song listened to per worker step */
 #define KEY_REST_MS    4               /* the worker rests this long after each step of the key scan */
+#define SCORE_FILE     "scores.txt"    /* best scores: bytes|score|path, later lines win */
+#define WORDS_PKTS     (CDG_RATE * 3 / 4)   /* words are being sung while the wipe moved within 0.75 s */
+#define SING_HOLD_S    0.4f            /* sung through consonants and breaths */
 
 /* ---------------------------------------------------------------- presets
  *               polish tune  harmony            echo  reverb shift form follow tight echoL echoR fb */
@@ -84,6 +88,11 @@ struct kar {
     int   key_user;                  /* the user set Key or Scale during this song: leave them be */
     int   key_applied;               /* the key last set: -1 chromatic, -2 none yet */
     int   restoring;                 /* in a "state" restore: not the user's hand */
+    int   chord_hint;                /* the song's chord list, where the playhead was */
+    kar_score_acc sc;                /* the score so far, this play of the song */
+    float sc_hold;                   /* seconds left of "singing" after the voice stops */
+    int   score_id;                  /* results given (0 none yet) */
+    int   score, score_tune, score_words, score_best, score_new;   /* the last result; best before it */
     uint32_t keys_seen;              /* keys_rev last seen (rev) */
     limiter_t lim;
     float mic[KAR_MAX_BLOCK], vl[KAR_MAX_BLOCK], vr[KAR_MAX_BLOCK], ol[KAR_MAX_BLOCK], orr[KAR_MAX_BLOCK];
@@ -105,6 +114,7 @@ struct kar {
     /* lyrics: RT says where the song is, the worker draws the OLED window and publishes it (seqlock) */
     _Atomic uint32_t pub_pos, pub_gen;   /* playhead and the playing song's gen (0 = none) */
     _Atomic int pad_cue, pad_prog;       /* worker -> pads: count-in pads (0 = none), line sung 0..1000 (-1 none) */
+    _Atomic int pad_words;               /* worker -> score: words are being coloured in now */
     _Atomic uint32_t lyr_seq;
     _Atomic uint32_t web_cdg_gen;        /* the song now-playing.cdg holds, for the browser (0 = none) */
     uint32_t web_cdg_seen;               /* RT: last value put in "state" */
@@ -172,12 +182,15 @@ struct kar {
     int   kj_pcm, kj_next;             /* listening to the loaded song's PCM, or decoding a file; next library entry */
     uint32_t kj_gen, kj_pos, kj_bytes;
     char  kj_path[KAR_PATH_MAX];
+    struct score_ent *best;          /* scores.txt */
+    int   best_n, best_cap, best_loaded;
     drmp3 kj_mp3;
     uint8_t *kj_buf;                 /* the file's MP3 while kj_mp3 is open */
     int16_t kj_in[DECODE_CHUNK * 2];
 };
 
-struct key_ent { uint64_t h; uint32_t bytes; key_map map; };
+struct key_ent { uint64_t h; uint32_t bytes; key_map map; chord_seg *ch; int ch_n; };
+struct score_ent { uint64_t h; uint32_t bytes; int best; };
 
 /* ================================================================ helpers */
 static void sleep_ms(int ms)
@@ -218,6 +231,7 @@ static void song_free(kar_song *s)
     if (!s) return;
     free(s->pcm);
     free(s->cdg);
+    free(s->chords);
     free(s);
 }
 
@@ -238,6 +252,8 @@ static void rt_sync(kar_t *k)
         k->ended = 0;
         k->key_user = 0;                                 /* a new song: its own key */
         k->key_applied = -2;
+        k->chord_hint = 0;
+        memset(&k->sc, 0, sizeof(k->sc));
         k->rev++;
     }
     const uint32_t kr = atomic_load_explicit(&k->keys_rev, memory_order_relaxed);
@@ -297,6 +313,47 @@ static double mono_us(void)
 #endif
 }
 
+float kar_score_acc_cents(float cents)
+{
+    const float a = fabsf(cents);
+    return a <= SCORE_SHARP_C ? 1.0f : a >= SCORE_OFF_C ? 0.0f : (SCORE_OFF_C - a) / (SCORE_OFF_C - SCORE_SHARP_C);
+}
+
+void kar_score_result(const kar_score_acc *a, float min_s, int *score, int *tune, int *words)
+{
+    *score = *tune = *words = -1;
+    if (a->voiced < min_s || a->voiced <= 0.0f) return;
+    const float t = 100.0f * a->tune / a->voiced;
+    *tune = (int)lrintf(t);
+    if (a->words >= SCORE_WORDS_S) {
+        const float w = 100.0f * a->words_sung / a->words;
+        *words = (int)lrintf(w);
+        *score = (int)lrintf(SCORE_TUNE_W * t + (1.0f - SCORE_TUNE_W) * w);
+    } else *score = *tune;
+}
+
+/* RT: the song ended (or was stopped far enough in): the result, and the worker keeps a best */
+static void score_finish(kar_t *k)
+{
+    kar_song *s = k->cur;
+    int sc, tu, wo;
+    const float dur = s ? (float)song_total(s) / KAR_SR : 0.0f;
+    kar_score_result(&k->sc, dur * 0.25f < SCORE_MIN_S ? dur * 0.25f : SCORE_MIN_S, &sc, &tu, &wo);
+    memset(&k->sc, 0, sizeof(k->sc));
+    if (!s || sc < 0) return;                          /* nobody sang: no score */
+    k->score = sc;
+    k->score_tune = tu;
+    k->score_words = wo;
+    k->score_best = s->best;
+    k->score_new = sc > s->best;
+    k->score_id++;
+    k->rev++;
+    if (k->score_new) {
+        s->best = sc;
+        send_cmd(k, KAR_CMD_SCORE, sc, (int)s->gen);
+    }
+}
+
 void kar_render(kar_t *k, const int16_t *mic_in, int16_t *out, int frames)
 {
     const double t_in = mono_us();
@@ -313,6 +370,10 @@ void kar_render(kar_t *k, const int16_t *mic_in, int16_t *out, int frames)
             k->rev++;
         }
     }
+    /* and the harmony on the song's chords (even with a key of the user's: the chords are the music's) */
+    k->vp.chord = -1;
+    if (k->autokey && k->cur && atomic_load_explicit(&k->cur->key_ready, memory_order_acquire))
+        k->vp.chord = kf_chord_at(k->cur->chords, k->cur->n_chords, (uint32_t)((uint64_t)k->pos * 1000u / KAR_SR), &k->chord_hint);
     vocal_set(&k->vocal, &k->vp);
     if (k->spk.on != k->vp.speaker) { spk_set(&k->spk, k->vp.speaker); k->spk_seen = 0; }
     const float vg_goal = k->mic_mute ? 0.0f : (k->mix < 0.5f ? 2.0f * k->mix : 1.0f);
@@ -320,7 +381,7 @@ void kar_render(kar_t *k, const int16_t *mic_in, int16_t *out, int frames)
     const float gsm = kar_onepole_coef(20.0f, k->sr);
     const float env_a = kar_onepole_coef(5.0f, k->sr), env_r = kar_onepole_coef(120.0f, k->sr);
 
-    int done = 0;
+    int done = 0, fin = 0;
     while (done < frames) {
         int n = frames - done;
         if (n > KAR_MAX_BLOCK) n = KAR_MAX_BLOCK;
@@ -361,7 +422,7 @@ void kar_render(kar_t *k, const int16_t *mic_in, int16_t *out, int frames)
             else if (k->play_gain > goal) { k->play_gain -= 1.0f / FADE_FRAMES; if (k->play_gain < goal) k->play_gain = goal; }
             if (s && (k->playing || k->play_gain > 0.0f)) {
                 if (sdone && k->pos >= total) {
-                    if (k->playing) { k->playing = 0; k->ended = 1; k->rev++; }
+                    if (k->playing) { k->playing = 0; k->ended = 1; k->rev++; fin = 1; }
                     k->play_gain = 0.0f;
                 } else if (k->pos < ready) {
                     tl = s->pcm[2 * (size_t)k->pos] * (1.0f / 32768.0f) * k->play_gain;
@@ -381,6 +442,19 @@ void kar_render(kar_t *k, const int16_t *mic_in, int16_t *out, int frames)
         k->blend.boost_max = k->vp.speaker ? BLEND_SPEAKER_DB : BLEND_RANGE_DB;
         const float vauto = blend_process(&k->blend, k->blend_on, k->mic_mute ? 0.0f : k->vocal.meter_in_rms,
                                           k->vocal.meter_voiced, k->ol, k->orr, n);
+        if (s && k->playing && !k->buffering) {          /* the score: on a note, in tune; singing the words */
+            const float dt = (float)n / k->sr;
+            if (k->blend.singing) k->sc_hold = SING_HOLD_S;
+            else if (k->sc_hold > 0.0f) k->sc_hold -= dt;
+            if (k->blend.singing && k->vocal.meter_voiced && k->cents_on) {
+                k->sc.voiced += dt;
+                k->sc.tune += dt * kar_score_acc_cents(k->cents_avg);
+            }
+            if (atomic_load_explicit(&k->pad_words, memory_order_relaxed)) {
+                k->sc.words += dt;
+                if (k->sc_hold > 0.0f) k->sc.words_sung += dt;
+            }
+        }
         for (int i = 0; i < n; i++) {
             k->vgain += gsm * (vg_goal - k->vgain);
             k->tgain += gsm * (tg_goal - k->tgain);
@@ -404,6 +478,7 @@ void kar_render(kar_t *k, const int16_t *mic_in, int16_t *out, int frames)
         }
         done += n;
     }
+    if (fin) score_finish(k);
     if (k->spk.catches != k->spk_seen) { k->spk_seen = k->spk.catches; k->rev++; }   /* the page shows the notches */
     {   /* and the auto blend's voice gain, in whole dB */
         const int gdb = (int)lrintf(k->blend.gain_db);
@@ -494,8 +569,14 @@ static int set_param_rt(kar_t *k, const char *key, const char *val)
         if (!strcmp(val, "play")) k->playing = k->cur != NULL;
         else if (!strcmp(val, "pause")) k->playing = 0;
         else if (!strcmp(val, "toggle")) k->playing = k->cur ? !k->playing : 0;
-        else if (!strcmp(val, "stop")) { k->playing = 0; k->stop_pending = 1; }
-        else if (!strcmp(val, "restart")) { k->pos = 0; k->play_gain = 0.0f; k->playing = k->cur != NULL; }
+        else if (!strcmp(val, "stop")) {
+            /* most of the way through: that counts as singing the song */
+            if (k->cur && !k->ended && (float)k->pos >= SCORE_END * (float)song_total(k->cur)) score_finish(k);
+            memset(&k->sc, 0, sizeof(k->sc));
+            k->playing = 0;
+            k->stop_pending = 1;
+        }
+        else if (!strcmp(val, "restart")) { k->pos = 0; k->play_gain = 0.0f; k->playing = k->cur != NULL; memset(&k->sc, 0, sizeof(k->sc)); }
         else return -1;
         if (k->playing && k->ended) { k->ended = 0; k->pos = 0; }
     } else if (!strcmp(key, "seek")) {
@@ -662,6 +743,11 @@ static int get_param_rt(kar_t *k, const char *key, char *buf, int len)
     else if (!strcmp(key, "speaker")) n = snprintf(buf, (size_t)len, "%d", k->vp.speaker);
     else if (!strcmp(key, "blend")) n = snprintf(buf, (size_t)len, "%d", k->blend_on);
     else if (!strcmp(key, "autokey")) n = snprintf(buf, (size_t)len, "%d", k->autokey);
+    else if (!strcmp(key, "chord")) n = snprintf(buf, (size_t)len, "%s", kf_name(k->vp.chord));
+    else if (!strcmp(key, "score"))
+        /* the last result: id (0 none yet) | score | in tune % | words % (-1 none) | best before (-1 none) | new best */
+        n = snprintf(buf, (size_t)len, "%d|%d|%d|%d|%d|%d", k->score_id, k->score, k->score_tune, k->score_words,
+                     k->score_best, k->score_new);
     else if (!strcmp(key, "vkey")) n = snprintf(buf, (size_t)len, "%s", k_root_names[k->vp.root]);
     else if (!strcmp(key, "vscale")) n = snprintf(buf, (size_t)len, "%s", k_scale_names[k->vp.scale]);
     else if (!strncmp(key, "lyrics", 6) && (key[6] == '\0' || key[6] == ':')) {
@@ -703,12 +789,14 @@ static int get_param_rt(kar_t *k, const char *key, char *buf, int len)
                      "\"harmony\":\"%s\",\"echo\":\"%d\",\"reverb\":\"%d\",\"mix\":\"%d\",\"mic_mute\":\"%d\","
                      "\"mic_gain\":\"%.0f\",\"speaker\":\"%d\",\"blend\":\"%d\",\"blendDb\":\"%d\",\"autokey\":\"%d\",\"songKey\":\"%s\",\"notches\":\"%d\",\"vkey\":\"%s\",\"vscale\":\"%s\",\"playing\":\"%d\",\"pos\":\"%.2f\","
                      "\"dur\":\"%.2f\",\"song\":\"%d\",\"songs\":\"%d\",\"loading\":\"%d\",\"clash\":\"%d\",\"clashMuted\":\"%d\",\"muteReq\":\"%u\","
-                     "\"cdg\":\"%u\",\"name\":\"%s\",\"msg\":\"%s\"",
+                     "\"cdg\":\"%u\",\"scoreId\":\"%d\",\"score\":\"%d\",\"scoreTune\":\"%d\",\"scoreWords\":\"%d\",\"scoreBest\":\"%d\",\"scoreNew\":\"%d\","
+                     "\"name\":\"%s\",\"msg\":\"%s\"",
                      k->rev, k->key_shift, kar_presets[k->preset].name, pct(k->vp.polish), pct(k->vp.tune),
                      kar_harmony_names[k->vp.harmony], pct(k->vp.echo), pct(k->vp.reverb), pct(k->mix), k->mic_mute,
                      k->vp.mic_gain_db, k->vp.speaker, k->blend_on, k->blend_seen_db, k->autokey, skey, spk_notches(&k->spk), k_root_names[k->vp.root], k_scale_names[k->vp.scale], k->playing, pos_s,
                      dur_s, s ? s->lib_index : -1, k->lib ? k->lib->count : 0, k->status_loading, k->mic_clash,
-                     k->mic_clash_muted, k->mute_req, k->web_cdg_seen, name, msg);
+                     k->mic_clash_muted, k->mute_req, k->web_cdg_seen, k->score_id, k->score, k->score_tune, k->score_words,
+                     k->score_best, k->score_new, name, msg);
         if (n < 0 || n >= len) return -1;
         /* the song list goes last (restore stops at long values) and only if it fits */
         int ll = k->lib && k->lib->list ? k->lib->list_len : 0;
@@ -819,14 +907,28 @@ static int kc_find(const kar_t *k, uint64_t h, uint32_t bytes)
     return i < k->kc_n && k->kc[i].h == h && k->kc[i].bytes == bytes ? i : -1;
 }
 
-static void kc_put(kar_t *k, uint64_t h, uint32_t bytes, const key_map *m)
+static chord_seg *chords_dup(const chord_seg *c, int n)
 {
+    if (!c || n <= 0) return NULL;
+    chord_seg *d = malloc((size_t)n * sizeof(*d));
+    if (d) memcpy(d, c, (size_t)n * sizeof(*d));
+    return d;
+}
+
+static void kc_put(kar_t *k, uint64_t h, uint32_t bytes, const key_map *m, const chord_seg *ch, int ch_n)
+{
+    chord_seg *cd = chords_dup(ch, ch_n);
+    if (!cd) ch_n = 0;
     const int i = kc_slot(k, h);
-    if (i < k->kc_n && k->kc[i].h == h) { k->kc[i].bytes = bytes; k->kc[i].map = *m; return; }
+    if (i < k->kc_n && k->kc[i].h == h) {
+        free(k->kc[i].ch);
+        k->kc[i].bytes = bytes; k->kc[i].map = *m; k->kc[i].ch = cd; k->kc[i].ch_n = ch_n;
+        return;
+    }
     if (k->kc_n == k->kc_cap) {
         const int nc = k->kc_cap ? k->kc_cap * 2 : 256;
         struct key_ent *ne = realloc(k->kc, (size_t)nc * sizeof(*ne));
-        if (!ne) return;
+        if (!ne) { free(cd); return; }
         k->kc = ne;
         k->kc_cap = nc;
     }
@@ -834,20 +936,34 @@ static void kc_put(kar_t *k, uint64_t h, uint32_t bytes, const key_map *m)
     k->kc[i].h = h;
     k->kc[i].bytes = bytes;
     k->kc[i].map = *m;
+    k->kc[i].ch = cd;
+    k->kc[i].ch_n = ch_n;
     k->kc_n++;
 }
 
-/* "bytes|main|ms:key,ms:key|path"; later lines win */
+static void kc_free(kar_t *k)
+{
+    for (int i = 0; i < k->kc_n; i++) free(k->kc[i].ch);
+    free(k->kc);
+    k->kc = NULL;
+    k->kc_n = k->kc_cap = 0;
+}
+
+/* "bytes|main|ms:key,ms:key|cs<a-x or ->...|path"; later lines win */
 static void kc_load(kar_t *k)
 {
     k->kc_loaded = 1;
-    char path[KAR_PATH_MAX + 16], line[KAR_PATH_MAX + 256];
+    char path[KAR_PATH_MAX + 16];
     snprintf(path, sizeof(path), "%s/" KEY_FILE, k->rec_dir);
     FILE *f = fopen(path, "rb");
     if (!f) return;
-    if (!fgets(line, sizeof(line), f) || strncmp(line, KEY_HEADER, strlen(KEY_HEADER)) != 0) { fclose(f); return; }
+    char *line = malloc(KEY_LINE_MAX);
+    chord_seg *ch = malloc(KF_CHORDS_MAX * sizeof(*ch));
+    if (!line || !ch || !fgets(line, KEY_LINE_MAX, f) || strncmp(line, KEY_HEADER, strlen(KEY_HEADER)) != 0) {
+        free(line); free(ch); fclose(f); return;
+    }
     k->kc_file_ok = 1;
-    while (fgets(line, sizeof(line), f)) {
+    while (fgets(line, KEY_LINE_MAX, f)) {
         char *nl = strpbrk(line, "\r\n");
         if (nl) *nl = '\0';
         char *p = line, *end;
@@ -873,13 +989,26 @@ static void kc_load(kar_t *k)
             p = end;
             if (*p == ',') p++;
         }
-        if (!ok || *p != '|' || !m.n || !p[1]) continue;
-        kc_put(k, path_hash(p + 1), (uint32_t)bytes, &m);
+        if (!ok || *p != '|' || !m.n) continue;
+        p++;
+        int nc = 0;
+        while (ok && *p && *p != '|') {
+            const unsigned long cs = strtoul(p, &end, 10);
+            if (end == p || !(*end == '-' || (*end >= 'a' && *end <= 'x')) || nc >= KF_CHORDS_MAX) { ok = 0; break; }
+            ch[nc].ms = (uint32_t)cs * 10u;
+            ch[nc].chord = (int8_t)(*end == '-' ? -1 : *end - 'a');
+            nc++;
+            p = end + 1;
+        }
+        if (!ok || *p != '|' || !p[1]) continue;
+        kc_put(k, path_hash(p + 1), (uint32_t)bytes, &m, ch, nc);
     }
+    free(line);
+    free(ch);
     fclose(f);
 }
 
-static void kc_append(kar_t *k, const char *path, uint32_t bytes, const key_map *m)
+static void kc_append(kar_t *k, const char *path, uint32_t bytes, const key_map *m, const chord_seg *ch, int ch_n)
 {
     char fp[KAR_PATH_MAX + 16];
     snprintf(fp, sizeof(fp), "%s/" KEY_FILE, k->rec_dir);
@@ -888,15 +1017,17 @@ static void kc_append(kar_t *k, const char *path, uint32_t bytes, const key_map 
     if (!k->kc_file_ok) fputs(KEY_HEADER "\n", f);
     fprintf(f, "%u|%d|", bytes, m->main);
     for (int i = 0; i < m->n; i++) fprintf(f, "%s%u:%d", i ? "," : "", m->seg[i].ms, m->seg[i].key);
+    fputc('|', f);
+    for (int i = 0; i < ch_n; i++) fprintf(f, "%u%c", ch[i].ms / 10u, ch[i].chord < 0 ? '-' : 'a' + ch[i].chord);
     fprintf(f, "|%s\n", path);
     k->kc_file_ok = fclose(f) == 0;
 }
 
-/* a song's keys are known: remember them, and tell the library and the loaded song */
-static void key_found(kar_t *k, const char *path, uint32_t bytes, const key_map *m)
+/* a song's keys (and chords) are known: remember them, and tell the library and the loaded song */
+static void key_found(kar_t *k, const char *path, uint32_t bytes, const key_map *m, const chord_seg *ch, int ch_n)
 {
-    kc_put(k, path_hash(path), bytes, m);
-    kc_append(k, path, bytes, m);
+    kc_put(k, path_hash(path), bytes, m, ch, ch_n);
+    kc_append(k, path, bytes, m, ch, ch_n);
     kar_library *lib = k->w_lib;
     if (lib)
         for (int i = 0; i < lib->count; i++)
@@ -905,9 +1036,79 @@ static void key_found(kar_t *k, const char *path, uint32_t bytes, const key_map 
     kar_song *s = k->w_song;
     if (s && !atomic_load_explicit(&s->key_ready, memory_order_relaxed) && strcmp(s->path, path) == 0) {
         s->keymap = *m;
+        s->chords = chords_dup(ch, ch_n);
+        s->n_chords = s->chords ? ch_n : 0;
         atomic_store_explicit(&s->key_ready, 1, memory_order_release);
     }
     atomic_fetch_add_explicit(&k->keys_rev, 1, memory_order_relaxed);
+}
+
+/* ---------------------------------------------------------------- best scores (worker)
+ * scores.txt in the module folder: "bytes|score|path", later lines win. */
+static int best_find(const kar_t *k, uint64_t h, uint32_t bytes)
+{
+    for (int i = 0; i < k->best_n; i++) if (k->best[i].h == h && k->best[i].bytes == bytes) return i;
+    return -1;
+}
+
+static void best_put(kar_t *k, uint64_t h, uint32_t bytes, int score)
+{
+    int i = best_find(k, h, bytes);
+    if (i < 0) {
+        if (k->best_n == k->best_cap) {
+            const int nc = k->best_cap ? k->best_cap * 2 : 64;
+            struct score_ent *ne = realloc(k->best, (size_t)nc * sizeof(*ne));
+            if (!ne) return;
+            k->best = ne;
+            k->best_cap = nc;
+        }
+        i = k->best_n++;
+        k->best[i].h = h;
+        k->best[i].bytes = bytes;
+    }
+    k->best[i].best = score;
+}
+
+static void best_load(kar_t *k)
+{
+    k->best_loaded = 1;
+    char path[KAR_PATH_MAX + 16], line[KAR_PATH_MAX + 64];
+    snprintf(path, sizeof(path), "%s/" SCORE_FILE, k->rec_dir);
+    FILE *f = fopen(path, "rb");
+    if (!f) return;
+    while (fgets(line, sizeof(line), f)) {
+        char *nl = strpbrk(line, "\r\n"), *end;
+        if (nl) *nl = '\0';
+        const unsigned long bytes = strtoul(line, &end, 10);
+        if (end == line || *end != '|') continue;
+        char *p = end + 1;
+        const long sc = strtol(p, &end, 10);
+        if (end == p || *end != '|' || sc < 0 || sc > 100 || !end[1]) continue;
+        best_put(k, path_hash(end + 1), (uint32_t)bytes, (int)sc);
+    }
+    fclose(f);
+}
+
+static int best_of(kar_t *k, const char *path, uint32_t bytes)
+{
+    if (!k->best_loaded) best_load(k);
+    const int i = best_find(k, path_hash(path), bytes);
+    return i < 0 ? -1 : k->best[i].best;
+}
+
+/* RT gave a new best for the song of load gen */
+static void best_save(kar_t *k, int score, uint32_t gen)
+{
+    const kar_song *s = k->w_song;
+    if (!s || s->gen != gen || score < 0 || score > 100) return;
+    if (!k->best_loaded) best_load(k);
+    best_put(k, path_hash(s->path), s->bytes, score);
+    char fp[KAR_PATH_MAX + 16];
+    snprintf(fp, sizeof(fp), "%s/" SCORE_FILE, k->rec_dir);
+    FILE *f = fopen(fp, "ab");
+    if (!f) return;
+    fprintf(f, "%u|%d|%s\n", s->bytes, score, s->path);
+    fclose(f);
 }
 
 static void kj_stop(kar_t *k)
@@ -942,7 +1143,7 @@ static void key_start_file(kar_t *k, int i)
         memset(&none, 0, sizeof(none));
         none.n = 1;
         none.main = none.seg[0].key = -1;
-        key_found(k, e->path, e->bytes, &none);
+        key_found(k, e->path, e->bytes, &none, NULL, 0);
     }
 }
 
@@ -987,8 +1188,10 @@ static int key_step(kar_t *k)
     if (fin) {
         key_map m;
         kf_finish(k->kj, &m, NULL);
+        const chord_seg *ch;
+        const int nc = kf_chords(k->kj, &ch);
+        key_found(k, k->kj_path, k->kj_bytes, &m, ch, nc);
         kj_stop(k);
-        key_found(k, k->kj_path, k->kj_bytes, &m);
     }
     if (k->th_on) sleep_ms(KEY_REST_MS);                         /* leave the cores to the Move */
     return 1;
@@ -1077,8 +1280,14 @@ static void do_load(kar_t *k, int idx, int autoplay)
     s->bytes = e->bytes;
     {
         const int c = kc_find(k, path_hash(e->path), e->bytes);
-        if (c >= 0) { s->keymap = k->kc[c].map; atomic_store_explicit(&s->key_ready, 1, memory_order_relaxed); }
+        if (c >= 0) {
+            s->keymap = k->kc[c].map;
+            s->chords = chords_dup(k->kc[c].ch, k->kc[c].ch_n);
+            s->n_chords = s->chords ? k->kc[c].ch_n : 0;
+            atomic_store_explicit(&s->key_ready, 1, memory_order_relaxed);
+        }
     }
+    s->best = best_of(k, e->path, e->bytes);
     s->gen = ++k->gen_next ? k->gen_next : ++k->gen_next;
     s->autoplay = autoplay;
     s->src_rate = (int)k->mp3.sampleRate;
@@ -1268,6 +1477,7 @@ static int cue_step(kar_t *k)
     if (!s || !s->cdg || s->cdg_len < CDG_PACKET || atomic_load_explicit(&k->pub_gen, memory_order_acquire) != gen) {
         atomic_store_explicit(&k->pad_cue, 0, memory_order_relaxed);
         atomic_store_explicit(&k->pad_prog, -1, memory_order_relaxed);
+        atomic_store_explicit(&k->pad_words, 0, memory_order_relaxed);
         return 0;
     }
     int did = 0;
@@ -1294,6 +1504,10 @@ static int cue_step(kar_t *k)
     const int title = k->cue_n && k->cue_a[0] < KAR_CUE_GAP && k->cue_b[0] - k->cue_a[0] < CUE_TITLE &&
                       k->cue_n >= 2 && t < k->cue_a[1];
     atomic_store_explicit(&k->pad_prog, title ? -1 : k->view.prog, memory_order_relaxed);
+    /* the score's words: the lyrics decoder (at the playhead) saw the wipe move just now */
+    const cdg_t *lc = &k->cdg;
+    atomic_store_explicit(&k->pad_words, !title && k->cdg_gen == gen && lc->wipe_pkt && lc->hl >= 0 &&
+                          lc->pkt - lc->wipe_pkt < WORDS_PKTS, memory_order_relaxed);
     return did;
 }
 
@@ -1347,6 +1561,7 @@ int kar_worker_step(kar_t *k)
         atomic_store_explicit(&k->cmd_r, r + 1, memory_order_release);
         if (c.op == KAR_CMD_RESCAN) do_rescan(k);
         else if (c.op == KAR_CMD_LOAD) do_load(k, c.arg, c.flag);
+        else if (c.op == KAR_CMD_SCORE) best_save(k, c.arg, (uint32_t)c.flag);
         return 1;
     }
     if (k->dec_active) { dec_step(k); return 1; }
@@ -1420,7 +1635,8 @@ void kar_destroy(kar_t *k)
     if (k->th_on) pthread_join(k->th, NULL);
     dec_stop(k);
     kj_stop(k);
-    free(k->kc);
+    kc_free(k);
+    free(k->best);
     /* the audio thread is gone: everything can go */
     void *seen[MAX_RETIRED + 4];
     int ns = 0;

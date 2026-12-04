@@ -233,12 +233,33 @@ static void test_vocal(void)
     CHECK(fabsf(f0 - 226.0f) < 1.5f, "untuned voice at %.1f Hz", f0);
 
     /* harmony intervals: chromatic fixed, in a key diatonic */
-    CHECK(vocal_harmony_interval(KAR_HARM_OCT_DOWN, 60, 0, VT_SCALE_MAJOR) == -12, "octave down");
-    CHECK(vocal_harmony_interval(KAR_HARM_THIRD, 60, 0, VT_SCALE_CHROMATIC) == 4, "chromatic third = 4");
-    CHECK(vocal_harmony_interval(KAR_HARM_THIRD, 60, 0, VT_SCALE_MAJOR) == 4, "C major: C -> E = 4");
-    CHECK(vocal_harmony_interval(KAR_HARM_THIRD, 62, 0, VT_SCALE_MAJOR) == 3, "C major: D -> F = 3");
-    CHECK(vocal_harmony_interval(KAR_HARM_FIFTH, 71, 0, VT_SCALE_MAJOR) == 6, "C major: B -> F = 6");
-    CHECK(vocal_harmony_interval(KAR_HARM_FIFTH, 60, 0, VT_SCALE_CHROMATIC) == 7, "chromatic fifth = 7");
+    CHECK(vocal_harmony_interval(KAR_HARM_OCT_DOWN, 60, 0, VT_SCALE_MAJOR, -1) == -12, "octave down");
+    CHECK(vocal_harmony_interval(KAR_HARM_THIRD, 60, 0, VT_SCALE_CHROMATIC, -1) == 4, "chromatic third = 4");
+    CHECK(vocal_harmony_interval(KAR_HARM_THIRD, 60, 0, VT_SCALE_MAJOR, -1) == 4, "C major: C -> E = 4");
+    CHECK(vocal_harmony_interval(KAR_HARM_THIRD, 62, 0, VT_SCALE_MAJOR, -1) == 3, "C major: D -> F = 3");
+    CHECK(vocal_harmony_interval(KAR_HARM_FIFTH, 71, 0, VT_SCALE_MAJOR, -1) == 6, "C major: B -> F = 6");
+    CHECK(vocal_harmony_interval(KAR_HARM_FIFTH, 60, 0, VT_SCALE_CHROMATIC, -1) == 7, "chromatic fifth = 7");
+    /* on a chord: the next chord note up (+3rd), the one after (+5th); off it, the scale's */
+    {
+        static const struct { int harm, note, scale, chord, want; const char *what; } hc[] = {
+            { KAR_HARM_THIRD, 60, VT_SCALE_MAJOR, 0, 4, "C over C: E" },
+            { KAR_HARM_THIRD, 64, VT_SCALE_MAJOR, 0, 3, "E over C: G" },
+            { KAR_HARM_THIRD, 67, VT_SCALE_MAJOR, 0, 5, "G over C: C" },
+            { KAR_HARM_FIFTH, 60, VT_SCALE_MAJOR, 0, 7, "+5th, C over C: G" },
+            { KAR_HARM_FIFTH, 64, VT_SCALE_MAJOR, 0, 8, "+5th, E over C: C" },
+            { KAR_HARM_FIFTH, 67, VT_SCALE_MAJOR, 0, 9, "+5th, G over C: E" },
+            { KAR_HARM_THIRD, 60, VT_SCALE_MAJOR, 21, 4, "C over Am: E" },
+            { KAR_HARM_THIRD, 57, VT_SCALE_MAJOR, 21, 3, "A over Am: C" },
+            { KAR_HARM_THIRD, 57, VT_SCALE_MAJOR, 9, 4, "A over A major (C major has C): C#" },
+            { KAR_HARM_THIRD, 71, VT_SCALE_CHROMATIC, 7, 3, "chromatic, B over G: D" },
+            { KAR_HARM_THIRD, 62, VT_SCALE_MAJOR, 0, 3, "D over C (off the chord): the scale's F" },
+            { KAR_HARM_OCT_DOWN, 64, VT_SCALE_MAJOR, 0, -12, "the octave ignores the chord" },
+        };
+        for (size_t i = 0; i < sizeof(hc) / sizeof(hc[0]); i++) {
+            const int got = vocal_harmony_interval(hc[i].harm, hc[i].note, 0, hc[i].scale, hc[i].chord);
+            CHECK(got == hc[i].want, "%s: %d (want %d)", hc[i].what, got, hc[i].want);
+        }
+    }
 
     /* Harmony on a 220 Hz tone. PSOLA keeps the spectral envelope, so on a pure sine the octave-down
      * voice shows as odd multiples of 110 Hz (330 Hz) rather than a strong 110; the fifth sits at 330. */
@@ -593,7 +614,7 @@ static void test_engine(void)
         snprintf(from, sizeof(from), "%s.CDG", src); copy_file(from, "build/rescan/songs/zz.cdg");
         kar_t *r = kar_create("build/rescan", NULL, 0);
         int16_t o[256];
-        char b[512];
+        char b[2048];
         for (int i = 0; i < 20; i++) { kar_worker_step(r); kar_render(r, NULL, o, 128); }
         CHECK(rt_set(r, "play_song", "0") == 0, "load for rescan");
         for (int i = 0; i < 200; i++) { kar_worker_step(r); kar_render(r, NULL, o, 128); }
@@ -914,6 +935,48 @@ static void test_keyfind(void)
     }
     CHECK(!strcmp(kf_name(0), "C") && !strcmp(kf_name(10), "Bb") && !strcmp(kf_name(21), "Am") && !strcmp(kf_name(13), "C#m") &&
           !strcmp(kf_name(-1), ""), "key names");
+
+    /* chords: the progression read back, every chord, its changes within 0.3 s */
+    static const struct { int sr, transpose; float chord_s; int want[4]; const char *what; } cc[] = {
+        { 44100, 0, 2.0f, { 0, 7, 21, 5 }, "C G Am F, 2 s each" },
+        { 48000, 7, 2.0f, { 7, 2, 16, 0 }, "G D Em C at 48 kHz" },
+        { 44100, 0, 1.0f, { 0, 7, 21, 5 }, "C G Am F, 1 s each" },
+    };
+    for (size_t j = 0; j < sizeof(cc) / sizeof(cc[0]); j++) {
+        keyfind_t *f = kf_new(cc[j].sr);
+        const float secs = 16.0f * cc[j].chord_s;
+        kf_play(f, cc[j].sr, pc, cc[j].chord_s, secs, cc[j].transpose, 0.0f);
+        kf_finish(f, &m, &inf);
+        const chord_seg *ch;
+        const int nc = kf_chords(f, &ch);
+        const uint32_t per = (uint32_t)(cc[j].chord_s * 1000.0f);
+        int right = 0, tot = 0, hint = 0, on_time = 0;
+        for (uint32_t t = 50; t < (uint32_t)(secs * 1000.0f); t += 50) {
+            const uint32_t in = t % per;
+            if (in < 300 || in > per - 300) continue;                   /* a change is on_time */
+            tot++;
+            right += kf_chord_at(ch, nc, t, &hint) == cc[j].want[(t / per) % 4];
+        }
+        for (int i = 1; i < nc; i++) { const uint32_t d = ch[i].ms % per; on_time += d <= 300 || d >= per - 300; }
+        CHECK(right == tot && on_time == nc - 1 && nc == 16, "%s: %d/%d right, %d changes (%d on time)", cc[j].what, right, tot, nc - 1, on_time);
+        kf_free(f);
+    }
+    {   /* silence then music: no chord, then the first */
+        keyfind_t *f = kf_new(44100);
+        static int16_t z[44100 * 2];
+        for (int i = 0; i < 4; i++) kf_push(f, z, 44100, 2);
+        kf_play(f, 44100, pc, 2.0f, 8.0f, 0, 0.0f);
+        kf_finish(f, &m, &inf);
+        const chord_seg *ch;
+        const int nc = kf_chords(f, &ch);
+        CHECK(nc >= 2 && ch[0].chord == -1 && ch[1].chord == 0 && fabsf(ch[1].ms / 1000.0f - 4.0f) < 0.3f,
+              "silence: no chord, then C at %.2f s", nc >= 2 ? ch[1].ms / 1000.0f : 0.0f);
+        CHECK(kf_chord_at(ch, nc, 1000, NULL) == -1 && kf_chord_at(ch, nc, 5000, NULL) == 0 && kf_chord_at(NULL, 0, 5000, NULL) == -1,
+              "chord at a time");
+        kf_free(f);
+    }
+    CHECK(kf_chord_has(0, 4) && kf_chord_has(0, 7) && !kf_chord_has(0, 3) && kf_chord_has(21, 0) && kf_chord_has(21, 4) &&
+          !kf_chord_has(21, 1) && !kf_chord_has(-1, 0), "chord notes");
 }
 
 /* songs' keys in the engine: found once, remembered in keys.txt, and Key/Scale set from them as the song plays */
@@ -937,11 +1000,12 @@ static void test_keys_engine(void)
     if (f) fclose(f);
     CHECK(lines == 3, "keys.txt: a header and both songs (%d lines)", lines);
 
-    /* a song in C that goes to D minor at 0.5 s (written by hand: the fixture is a 1 s tone) */
+    /* a song in C that goes to D minor at 0.5 s, its chords C then F from 0.3 s, and none from 0.8 s
+     * (written by hand: the fixture is a 1 s tone) */
     struct stat st;
     stat(song, &st);
     f = fopen("build/keys/keys.txt", "ab");
-    fprintf(f, "%ld|0|0:0,500:14|%s\n", (long)st.st_size, song);
+    fprintf(f, "%ld|0|0:0,500:14|0a30f80-|%s\n", (long)st.st_size, song);
     fclose(f);
     k = kar_create("build/keys", "tests/fixtures/songs", 0);
     drain(k);
@@ -969,6 +1033,15 @@ static void test_keys_engine(void)
     rt_render(k, mic, out, 128);
     CHECK(rt_get(k, "vkey", v, sizeof(v)) > 0 && !strcmp(v, "D") && rt_get(k, "vscale", b, sizeof(b)) > 0 && !strcmp(b, "Minor"),
           "at 0.6 s: %s %s", v, b);
+    CHECK(rt_get(k, "chord", v, sizeof(v)) >= 0 && !strcmp(v, "F"), "the chord at 0.6 s: %s", v);
+    rt_set(k, "seek", "0.9");
+    rt_render(k, mic, out, 128);
+    CHECK(rt_get(k, "chord", v, sizeof(v)) >= 0 && !strcmp(v, ""), "no chord at 0.9 s: \"%s\"", v);
+    rt_set(k, "seek", "0.1");                                              /* back: the chord before */
+    rt_render(k, mic, out, 128);
+    CHECK(rt_get(k, "chord", v, sizeof(v)) >= 0 && !strcmp(v, "C"), "the chord back at 0.1 s: %s", v);
+    rt_set(k, "seek", "0.6");
+    rt_render(k, mic, out, 128);
     rt_set(k, "vscale", "Chromatic");                                      /* the user's hand: it stays */
     rt_set(k, "seek", "0");
     rt_render(k, mic, out, 128);
@@ -981,11 +1054,105 @@ static void test_keys_engine(void)
     rt_render(k, mic, out, 128);
     CHECK(rt_get(k, "vscale", b, sizeof(b)) > 0 && !strcmp(b, "Major") && rt_get(k, "autokey", v, sizeof(v)) > 0 && !strcmp(v, "0"),
           "auto key off: left alone (%s)", b);
+    CHECK(rt_get(k, "chord", v, sizeof(v)) >= 0 && !strcmp(v, ""), "auto key off: the harmony keeps to the scale (chord \"%s\")", v);
     rt_set(k, "autokey", "1");
     rt_set(k, "state", "{\"vkey\":\"F\",\"vscale\":\"Dorian\"}");          /* a restore is not the user's hand */
     rt_render(k, mic, out, 128);
     CHECK(rt_get(k, "vkey", v, sizeof(v)) > 0 && !strcmp(v, "D") && rt_get(k, "vscale", b, sizeof(b)) > 0 && !strcmp(b, "Minor"),
           "a restore doesn't stop auto key: %s %s", v, b);
+    kar_destroy(k);
+}
+
+/* sing a steady note (hz, 0 = silence) into the engine for frames, in 128-frame blocks; the worker
+ * runs between. Stops at the song's end. */
+static void sing(kar_t *k, double hz, long frames, double *ph)
+{
+    static int16_t mic[2 * 128], out[2 * 128];
+    char st[256];
+    for (long done = 0; done < frames; done += 128) {
+        for (int i = 0; i < 128; i++, *ph += hz / 44100.0) mic[2 * i] = mic[2 * i + 1] = (int16_t)(hz > 0.0 ? 9000.0 * sin(2.0 * M_PI * *ph) : 0.0);
+        rt_render(k, mic, out, 128);
+        if ((done & 1023) == 0) kar_worker_step(k);
+        if (rt_get(k, "status", st, sizeof(st)) > 0) {
+            const char *f = st;
+            for (int j = 0; j < 8 && f; j++) { f = strchr(f, '|'); if (f) f++; }
+            if (f && atoi(f) == 1) return;                                 /* ended */
+        }
+    }
+}
+
+static int score_of(kar_t *k, int *r)                                       /* id|score|tune|words|best|new */
+{
+    char b[96];
+    if (rt_get(k, "score", b, sizeof(b)) <= 0) return -1;
+    return sscanf(b, "%d|%d|%d|%d|%d|%d", &r[0], &r[1], &r[2], &r[3], &r[4], &r[5]) == 6 ? 0 : -1;
+}
+
+/* the score: its arithmetic, and the engine giving it at a song's end and keeping the best */
+static void test_score(void)
+{
+    printf("score\n");
+    CHECK(kar_score_acc_cents(0.0f) == 1.0f && kar_score_acc_cents(-20.0f) == 1.0f && fabsf(kar_score_acc_cents(35.0f) - 0.5f) < 1e-6f &&
+          kar_score_acc_cents(-50.0f) == 0.0f && kar_score_acc_cents(80.0f) == 0.0f, "cents to in-tune");
+    int sc, tu, wo;
+    kar_score_acc a = { 5.0f, 5.0f, 0.0f, 0.0f };
+    kar_score_result(&a, SCORE_MIN_S, &sc, &tu, &wo);
+    CHECK(sc == -1 && tu == -1 && wo == -1, "5 s sung: no score");
+    a = (kar_score_acc){ 60.0f, 54.0f, 30.0f, 24.0f };
+    kar_score_result(&a, SCORE_MIN_S, &sc, &tu, &wo);
+    CHECK(sc == 86 && tu == 90 && wo == 80, "90%% in tune, 80%% of the words: %d (%d, %d)", sc, tu, wo);
+    a = (kar_score_acc){ 60.0f, 54.0f, 2.0f, 0.0f };
+    kar_score_result(&a, SCORE_MIN_S, &sc, &tu, &wo);
+    CHECK(sc == 90 && wo == -1, "no words to follow: the tuning alone (%d, %d)", sc, wo);
+
+    mkdir_p("build/score");
+    remove("build/score/scores.txt");
+    remove("build/score/keys.txt");
+    kar_t *k = kar_create("build/score", "tests/fixtures/songs", 0);
+    drain(k);
+    char b[4096], v[16];
+    int idx = -1;
+    for (int i = 0; i < 2; i++) { snprintf(b, sizeof(b), "song:%d", i); char nm[256]; rt_get(k, b, nm, sizeof(nm)); if (!strcmp(nm, "Loose Test - Pair")) idx = i; }
+    snprintf(v, sizeof(v), "%d", idx);
+    int r[6];
+    double ph = 0.0;
+    rt_set(k, "play_song", v);
+    drain(k);
+    sing(k, 220.0, 3 * 44100, &ph);                                         /* A3, spot on, to the end */
+    CHECK(score_of(k, r) == 0 && r[0] == 1 && r[1] >= 90 && r[2] >= 90 && r[4] == -1 && r[5] == 1,
+          "in tune to the end: score %d, in tune %d, words %d, best before %d, new %d", r[1], r[2], r[3], r[4], r[5]);
+    const int first = r[1];
+    printf("  in tune to the end: score %d (in tune %d)\n", r[1], r[2]);
+    CHECK(rt_get(k, "state", b, sizeof(b)) > 0 && strstr(b, "\"scoreId\":\"1\"") && strstr(b, "\"scoreNew\":\"1\""), "state has the score");
+    drain(k);
+    rt_set(k, "transport", "play");                                         /* again, 45 cents sharp */
+    sing(k, 220.0 * pow(2.0, 45.0 / 1200.0), 3 * 44100, &ph);
+    CHECK(score_of(k, r) == 0 && r[0] == 2 && r[1] < first - 40 && r[4] == first && r[5] == 0,
+          "sharp: score %d (in tune %d), best still %d, not new", r[1], r[2], r[4]);
+    printf("  45 cents sharp: score %d (in tune %d)\n", r[1], r[2]);
+    rt_set(k, "transport", "play");                                         /* silent: no score */
+    sing(k, 0.0, 3 * 44100, &ph);
+    CHECK(score_of(k, r) == 0 && r[0] == 2, "nobody sang: no new score (id %d)", r[0]);
+    rt_set(k, "transport", "play");                                         /* stopped a third of the way in: none */
+    sing(k, 220.0, 44100 / 3, &ph);
+    rt_set(k, "transport", "stop");
+    CHECK(score_of(k, r) == 0 && r[0] == 2, "stopped early: no score (id %d)", r[0]);
+    drain(k);
+    kar_destroy(k);
+
+    FILE *f = fopen("build/score/scores.txt", "rb");
+    int lines = 0;
+    while (f && fgets(b, sizeof(b), f)) lines++;
+    if (f) fclose(f);
+    CHECK(lines == 1, "scores.txt: the one best (%d lines)", lines);
+
+    k = kar_create("build/score", "tests/fixtures/songs", 0);              /* remembered next time */
+    drain(k);
+    rt_set(k, "play_song", v);
+    drain(k);
+    sing(k, 220.0, 44100 * 7 / 10, &ph);                                    /* stopped 70% in: it counts */
+    rt_set(k, "transport", "stop");
+    CHECK(score_of(k, r) == 0 && r[0] == 1 && r[4] == first, "stopped 70%% in: score %d, best before %d (want %d)", r[1], r[4], first);
     kar_destroy(k);
 }
 
@@ -1193,6 +1360,20 @@ static void test_real_songs(void)
         static char lyr[LYR_TEST_MAX];
         CHECK(rt_get(k, "lyrics", lyr, sizeof(lyr)) > 0 && strstr(lyr, "|1|"), "%s: lyrics at 21 s (%.20s)", name, lyr);
         rt_set(k, "transport", "stop");
+        {   /* the score: sing A3 for 30 s up to 62% of the way through, then stop (it counts) */
+            int r[6], id0;
+            double ph = 0.0;
+            score_of(k, r);
+            id0 = r[0];
+            snprintf(key, sizeof(key), "%.1f", dur * SCORE_END + 1.0f - 30.0f);
+            rt_set(k, "seek", key);
+            rt_set(k, "transport", "play");
+            sing(k, 220.0, 30L * 44100, &ph);
+            rt_set(k, "transport", "stop");
+            score_of(k, r);
+            printf("  score singing A3 for 30 s: %d (in tune %d, words %d)\n", r[1], r[2], r[3]);
+            CHECK(r[0] == id0 + 1 && r[1] >= 0 && r[3] >= 0, "%s: a score, with words (%d, words %d)", name, r[1], r[3]);
+        }
     }
     kar_destroy(k);
 }
@@ -1213,6 +1394,7 @@ int main(void)
     test_pads();
     test_keyfind();
     test_keys_engine();
+    test_score();
     test_real_songs();
     printf("%d checks, %d failed\n", g_checks, g_fails);
     return g_fails ? 1 : 0;

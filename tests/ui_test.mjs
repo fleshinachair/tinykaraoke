@@ -22,6 +22,7 @@ let big = [];
 const leds = {};
 let padsReading = "-120.0|0|-1|0|0|0|0|-1";
 const songKeys = [];
+let scoreReading = "3|70|72|66|-1|1";        // a score from before the UI started: not shown
 const ctx = {
     MoveMainKnob: 14, MoveMainButton: 3, MovePlay: 85, MoveShift: 49, MoveBack: 51, MoveMenu: 50,
     MoveKnob1: 71, MoveKnob1Touch: 0, WhiteLedBright: 124, WhiteLedDim: 16,
@@ -33,6 +34,7 @@ const ctx = {
         if (k === "state") return JSON.stringify(dspState);
         if (k === "song_name") return "B - Two";
         if (k === "pads") return padsReading;
+        if (k === "score") return scoreReading;
         if (k.startsWith("lyrics:")) return k === "lyrics:" + lyrics.split("|")[0] ? "=" : lyrics;
         if (k.startsWith("song:")) return songs[+k.slice(5)] ?? null;
         if (k.startsWith("songkey:")) return songKeys[+k.slice(8)] ?? "?";
@@ -282,6 +284,30 @@ assert.equal(slots[3]["slot:muted"], "0", "next start restores a slot left muted
     cc(14, -1); tick(2);
     assert.ok(screen.includes("4/5"), "no clear key: just the place: " + screen.join(" / "));
     cc(51, 127); tick(2);
+}
+
+// the score: a song ends sung; the card shows, the pads fill up to it, a press clears it
+{
+    tick(12);
+    assert.ok(!screen.some(t => t.startsWith("Tune ")), "an old score doesn't pop up: " + screen.join(" / "));
+    scoreReading = "4|87|91|80|72|1";
+    status = "20|0|200.000|200.000|0|0|1|5|1|B - Two";
+    tick(6);
+    assert.ok(screen.includes("87") && screen.includes("Tune 91%  Words 80%") && screen.includes("New best! (was 72)") &&
+              screen.includes("Great singing!"), "the score card: " + screen.join(" / "));
+    assert.deepEqual(big, [["87", 20]], "the score big: " + JSON.stringify(big));
+    tick(120);
+    const lit = Object.keys(leds).filter(n => n >= 68 && n < 100 && leds[n]).length;
+    assert.equal(lit, 28, "the pads fill to 87% (28 of 32): " + lit);
+    cc(3, 127); tick(2);
+    assert.ok(!screen.includes("Tune 91%  Words 80%"), "a jog click clears it: " + screen.join(" / "));
+    assert.ok(!sets.slice(-3).some(([k]) => k === "transport" || k === "play_song"), "and does nothing else");
+    scoreReading = "5|55|55|-1|87|0";
+    status = "21|0|200.000|200.000|0|0|1|5|1|B - Two";
+    tick(6);
+    assert.ok(screen.includes("Tune 55%") && screen.includes("Best 87") && screen.includes("Keep at it!"), "no words, not a best: " + screen.join(" / "));
+    tick(1300);
+    assert.ok(!screen.includes("Tune 55%"), "gone after 20 s");
 }
 
 console.log("ui.js: ok (" + sets.length + " writes)");

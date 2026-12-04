@@ -21,6 +21,9 @@
  * or Shift + any pad) the 32 pads are songs: tap one to pick it, tap it again
  * to play it.
  *
+ * When a song ends (or is stopped most of the way through) having been sung, its score shows
+ * (and the pads fill up to it) until a button, the jog or a pad is pressed, or for 20 s.
+ *
  * Mic clash: a Schwung slot whose synth takes the line input (Line In -> FX)
  * sends a second, processed copy of the voice to the output. We warn, and a jog
  * click mutes those slots until TinyKaraoke exits (Shift + click toggles later).
@@ -76,6 +79,9 @@ let showLyrics = true;
 let speakerOn = false;
 let blendOn = true, blendDb = 0;        /* auto blend, and the voice gain it gives (from "pads") */
 let toast = "", toastUntil = 0;
+/* the score: the DSP gives one at a song's end (an id that counts up) */
+let scoreSeen = null, scoreCard = null, scoreAt = 0;
+const SCORE_TICKS = 1200;                    /* ~20 s on screen */
 
 /* pads: 68 is bottom left, rows of 8 going up. Colours are Move palette indices:
  * bright hues 1..26, each with a dark (63 + 2n) and a very dark (64 + 2n) shade. */
@@ -122,11 +128,28 @@ function pollStatus() {
     };
     if (next.song !== st.song) songName = getp("song_name") || "";
     if (next.count !== namesCount) { names.clear(); namesCount = next.count; if (cursor >= next.count) cursor = Math.max(0, next.count - 1); }
-    if (rev !== st.rev) keyTags.clear();    /* a key found bumps rev */
+    if (rev !== st.rev) { keyTags.clear(); pollScore(); }    /* a key found, or a score, bumps rev */
     if (rev !== st.rev || next.pos !== st.pos) dirty = true;
     st = next;
     setButtonLED(MovePlay, st.playing ? WhiteLedBright : WhiteLedDim);
 }
+
+function pollScore() {
+    const s = getp("score");
+    if (!s) return;
+    const f = s.split("|").map(Number);
+    if (f.length < 6) return;
+    if (scoreSeen !== null && f[0] !== scoreSeen && f[1] >= 0) {
+        scoreCard = { score: f[1], tune: f[2], words: f[3], best: f[4], isNew: f[5] === 1 };
+        scoreAt = tickN;
+        browsing = false;
+        overlay = -1;
+        dirty = true;
+    }
+    scoreSeen = f[0];
+}
+
+function closeScore() { scoreCard = null; dirty = true; }
 
 function pollState() {
     if (tickN - lastEdit < 45) return;       /* a knob was turned in the last ~0.75 s */
@@ -230,6 +253,19 @@ function padsPlaying() {
     if (tickN < flashUntil) for (let i = 0; i < 8; i++) setPad(3, i, E_VIOLET);
 }
 
+/* the score: the pads fill up from the bottom left (red, orange, yellow, green rows) to it;
+ * a new best then flashes white */
+function padsScore() {
+    const n = Math.round(scoreCard.score * 32 / 100);
+    const shown = Math.min(n, Math.floor((tickN - scoreAt) / 3));
+    const hue = [RED, ORANGE, YELLOW, GREEN];
+    for (let i = 0; i < 32; i++) {
+        let c = i < shown ? hue[i >> 3] : 0;
+        if (c && scoreCard.isNew && shown === n && (tickN >> 4) & 1) c = WHITE;
+        setPad(i >> 3, i & 7, c);
+    }
+}
+
 /* the song list as a launchpad: 32 songs a page, top-left first */
 function padSong(i) { return Math.floor(cursor / 32) * 32 + (3 - (i >> 3)) * 8 + (i & 7); }
 function padsSongs() {
@@ -264,6 +300,7 @@ function sendPads() {
 
 function padPress(i) {
     if (prompt) return;
+    if (scoreCard) { closeScore(); return; }
     if (browsing) {
         const idx = padSong(i);
         if (idx >= st.count) return;
@@ -421,8 +458,12 @@ globalThis.onMidiMessageInternal = function (data) {
     if (status === 0xB0) {
         if (d1 === MoveShift) { shift = d2 > 63; return; }
         if (d1 >= MoveKnob1 && d1 < MoveKnob1 + 8) { turnEncoder(d1 - MoveKnob1, d2 < 64 ? d2 : d2 - 128); return; }
-        if (d1 === MoveMainKnob) { jogTurn(d2 < 64 ? d2 : d2 - 128); return; }
+        if (d1 === MoveMainKnob) { if (scoreCard) closeScore(); else jogTurn(d2 < 64 ? d2 : d2 - 128); return; }
         if (d2 < 64) return;                               /* buttons: act on press only */
+        if (scoreCard) {                                   /* the score card goes; Play still plays */
+            closeScore();
+            if (d1 !== MovePlay) return;
+        }
         if (d1 === MoveMainButton) jogClick();
         else if (d1 === MovePlay) host_module_set_param("transport", shift ? "stop" : "toggle");
         else if (d1 === MoveBack && shift) {
@@ -623,6 +664,22 @@ function drawOverlay() {
     if (e.kind === "int") fill_rect(10 + Math.round((W - 20) / 2), 44, 1, 9, 1);   /* centre mark */
 }
 
+function scoreWord(n) { return n >= 90 ? "Superstar!" : n >= 75 ? "Great singing!" : n >= 60 ? "Nice one!" : "Keep at it!"; }
+
+function drawScore() {
+    const c = scoreCard;
+    const mid = t => Math.max(0, (W - text_width(t)) >> 1);
+    const head = scoreWord(c.score);
+    print(mid(head), 1, head, 1);
+    const num = String(c.score);
+    if (useFont(BIG[0])) { print(mid(num), 13, num, 1); useFont(0); }
+    else print(mid(num), 20, num, 1);
+    const parts = "Tune " + c.tune + "%" + (c.words >= 0 ? "  Words " + c.words + "%" : "");
+    print(mid(clip(parts, W)), 40, clip(parts, W), 1);
+    const foot = c.isNew ? (c.best >= 0 ? "New best! (was " + c.best + ")" : "Your first score") : "Best " + c.best;
+    print(mid(foot), 53, foot, 1);
+}
+
 function showToast(t) { toast = t; toastUntil = tickN + 90; dirty = true; }
 
 function drawToast() {
@@ -644,7 +701,8 @@ function drawPrompt() {
 
 function draw() {
     clear_screen();
-    if (!browsing && showLyrics && lyrInk && st.song >= 0) drawLyrics();      /* full screen */
+    if (scoreCard && !browsing) drawScore();
+    else if (!browsing && showLyrics && lyrInk && st.song >= 0) drawLyrics();      /* full screen */
     else if (browsing) drawBrowser();             /* the top bar only if the big view can't draw */
     else {
         drawTopBar();
@@ -679,7 +737,8 @@ globalThis.tick = function () {
     if (tickN % 60 === 3) pollState();
     if (tickN % 3 === 2 && (st.song >= 0 || lyrInk)) pollLyrics();
     if (!browsing && tickN % 2 === 0) pollPads();
-    if (tickN % 2 === 0) { if (browsing) padsSongs(); else padsPlaying(); }
+    if (scoreCard && tickN - scoreAt > SCORE_TICKS) closeScore();
+    if (tickN % 2 === 0) { if (browsing) padsSongs(); else if (scoreCard) padsScore(); else padsPlaying(); }
     sendPads();
     if (overlay >= 0 && touched.size === 0 && tickN > overlayUntil) { overlay = -1; dirty = true; }
     if (toast && tickN > toastUntil) { toast = ""; dirty = true; }

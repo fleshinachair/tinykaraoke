@@ -18,6 +18,13 @@
  *
  * Keys: 0..11 = C..B major, 12..23 = C..B minor, -1 = no clear key. A major
  * key and its relative minor have the same notes, so the autotune snaps alike.
+ *
+ * Chords come from the same spectra, one every ~0.19 s: the peaks' chroma
+ * (and a bass chroma from 40-220 Hz) fit to the 24 major and minor triads,
+ * chords in the section's key a little preferred, the bass note naming the
+ * root; a best path through them (a change costs KC_SWITCH) makes the chord
+ * timeline. A stretch that fits no triad well is no chord (-1). Chords use
+ * the key numbering: 0..11 major, 12..23 minor.
  */
 #ifndef TINYKARAOKE_KEYFIND_H
 #define TINYKARAOKE_KEYFIND_H
@@ -25,9 +32,12 @@
 #include <stdint.h>
 
 #define KF_SEGS 8
+#define KF_CHORDS_MAX 2000            /* chord changes kept per song (~30 min at one a second) */
 
 typedef struct { uint32_t ms; int8_t key; } key_seg;            /* from ms into the song on */
 typedef struct { int n; int8_t main; key_seg seg[KF_SEGS]; } key_map;   /* main: the longest section's key */
+
+typedef struct { uint32_t ms; int8_t chord; } chord_seg;       /* from ms on; -1 no chord */
 
 typedef struct {                      /* what the finder saw (tests, tuning) */
     float tuning_cents;               /* the track against A440 */
@@ -40,9 +50,15 @@ typedef struct keyfind keyfind_t;
 keyfind_t *kf_new(int sample_rate);
 void kf_push(keyfind_t *f, const int16_t *pcm, int frames, int channels);   /* interleaved */
 void kf_finish(keyfind_t *f, key_map *m, kf_info *info);                     /* info may be NULL */
+/* after kf_finish: the chord timeline (owned by f, gone with kf_free). Returns the count. */
+int  kf_chords(const keyfind_t *f, const chord_seg **out);
 void kf_free(keyfind_t *f);
 
 int  kf_key_at(const key_map *m, uint32_t ms);
+/* the chord at ms; *hint (may be NULL) is a cursor kept between calls, so playing on costs nothing */
+int  kf_chord_at(const chord_seg *c, int n, uint32_t ms, int *hint);
+/* the triad's notes contain pitch class pc (0 = C) */
+int  kf_chord_has(int chord, int pc);
 const char *kf_name(int key);         /* "C", "F#m", "Bb", ...; "" for -1 */
 
 /* tests: the fit (Pearson r) of a 12-note chroma with a key */

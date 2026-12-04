@@ -35,14 +35,14 @@ If a Schwung slot is also using the mic (for example Line In with effects), you 
 | Knob 2 **Vocal Preset** | Clean Studio, Classic Pub K, Arena Ballad, Pop Polish, 90s Hard Tune, Octave Duet, Vocoder, Monster/Chipmunk |
 | Knob 3 **Polish / Comp** | High-pass, compression, de-esser, presence and air |
 | Knob 4 **Pitch Tune** | Off at 0; full-strength natural correction by ~35%; a hard, instant snap at the top |
-| Knob 5 **Harmony / Formant** | Off, −1 Oct, +3rd, +5th, Formant −, Formant + (on Monster/Chipmunk: Formant + is Chipmunk) |
+| Knob 5 **Harmony / Formant** | Off, −1 Oct, +3rd, +5th, Formant −, Formant + (on Monster/Chipmunk: Formant + is Chipmunk). +3rd and +5th follow the song's chords (see **Auto key**) |
 | Knob 6 **Echo / Delay** | Stereo slapback |
 | Knob 7 **Reverb** | Plate |
 | Knob 8 **Mic / Track Mix** | Centre: both at full level (with Auto blend, your voice levelled just above the music; touching the knob shows by how much). Left: track only. Right: mic only |
 | Touch a knob | Shows its value. **Shift + touch**: reset it |
 | Shift + Volume + Jog click | Exit (Schwung's own escape) |
 
-Pitch Tune and the +3rd / +5th harmonies follow the song's key (see **Auto key**), or the key and scale you set in the browser remote.
+Pitch Tune and the +3rd / +5th harmonies follow the song's key (see **Auto key**), or the key and scale you set in the browser remote. The harmonies also follow the song's chords.
 
 ## Pads
 
@@ -76,6 +76,18 @@ On unless you turn it off (the **Auto key** button in the browser remote). TinyK
 - Pick a key or scale yourself in the browser and it stays for the rest of that song.
 
 A major key and its relative minor (C and Am) have the same notes, so even where the name could go either way, the tuning is the same.
+
+While it listens it also works out the song's chords (major and minor triads, a few a second), and the **+3rd** and **+5th** harmonies sing them. When you sing a note of the chord playing, the harmony takes the chord's next note up (+3rd) or the one after (+5th), so you and the harmony make the chord, even when it isn't one of the key's own (the A major in a song in C, say). Between chord notes, and before a song has been listened to, the harmonies keep to the key's scale. Turn Auto key off and they keep to the scale too.
+
+## Score
+
+Sing a song to the end (or stop it at least 60% of the way through) and the Move shows your score out of 100, with the pads filling up to it. The browser remote shows it too. Press any button, turn the jog or tap a pad to close it.
+
+- **In tune:** how much of what you sang sat on a note of the song's key: within 20 cents counts in full, 50 cents or more counts nothing (the same reading as the tuner pads, before any pitch correction).
+- **Words:** how much of the time the words were colouring in you were singing.
+- **Score:** 60% In tune and 40% Words (In tune alone if the song has no lyrics to follow).
+
+Each song's best score is kept in `scores.txt` in TinyKaraoke's folder, and the card says when you beat it. You need to have sung for 10 seconds or more to get a score. MP3+G has no melody in it, so the score can't tell a right note from a wrong note that is still in the key.
 
 ## Speaker mode
 
