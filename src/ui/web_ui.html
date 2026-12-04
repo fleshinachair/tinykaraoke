@@ -82,7 +82,7 @@
   .switches { display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:8px; margin-top:18px; align-items:end; }
   .switches label { display:block; font-size:11px; letter-spacing:.1em; text-transform:uppercase; color:var(--dim); margin-bottom:4px; }
   .switches select, .switches button { width:100%; height:38px; padding:6px 8px; }
-  #speaker.on, #blend.on, #autokey.on { background:var(--cyan); border-color:var(--cyan); color:#04161c; font-weight:700; }
+  #speaker.on, #blend.on, #autokey.on, #echosync.on { background:var(--cyan); border-color:var(--cyan); color:#04161c; font-weight:700; }
   #mute.on { background:var(--pink); border-color:var(--pink); color:#1c0410; font-weight:700; }
   .hint { color:var(--dim); font-size:12px; margin:12px 0 0; }
   details { color:var(--dim); font-size:12px; margin-top:12px; }
@@ -200,6 +200,7 @@
       <div><button id="speaker" type="button" aria-pressed="false" title="For a mic and loudspeakers: stops howling (feedback). Leave off with headphones.">Speaker mode</button></div>
       <div><button id="blend" type="button" aria-pressed="true" title="Keeps your voice at the right level in the song, and makes room for the words.">Auto blend</button></div>
       <div><button id="autokey" type="button" aria-pressed="true" title="Sets the tuning key and scale from the song's own key, and follows its key changes.">Auto key</button></div>
+      <div><button id="echosync" type="button" aria-pressed="true" title="Sets the echo times to note lengths at the song's tempo, near the preset's own.">Echo in time</button></div>
       <div><button id="rescan" type="button">Rescan songs</button></div>
     </div>
     <details>
@@ -208,6 +209,7 @@
       <p>Speaker mode is for a mic and loudspeakers. It cuts the mic between phrases, notches out any tone that starts to howl, shifts the voice up by 3 Hz so the room can't ring, and trims the low end, reverb and echo repeats. Keep the speakers in front of you, facing away. Leave it off with headphones.</p>
       <p>Auto blend keeps your voice just above the music: it turns a quiet singer up and a loud one down (up to 9 dB, slowly, and only while you sing, so it never turns up the room), and while you sing it dips the music by 4 dB around 2.5 kHz, where words carry, so your voice sits in the song instead of on top of it. The Mix slider still moves the balance from there.</p>
       <p>Auto key: TinyKaraoke listens to each song once (in the background, after it starts) to find its key, and shows it in the song book. When a song plays, the tuning key and scale follow it, including key changes partway through. A song without a clear key stays chromatic. Picking a key or scale yourself overrides it for the rest of that song.</p>
+      <p>Echo in time: TinyKaraoke also finds each song's tempo when it listens for the key, and sets the echo's two repeats to the note lengths (an eighth, a dotted sixteenth, ...) nearest to the preset's own times, so the repeats land on the beat. Before a song's tempo is known, or with this off, the preset's times are used.</p>
       <p>Score: sing a song to the end (or stop it most of the way through) and you get a score out of 100. In tune is how much of what you sang was on a note of the song's key (within a fifth of a semitone counts in full); Words is how much of the time the words were colouring in you were singing. Each song's best is kept on the Move. MP3+G has no melody in it, so it can't tell a right note from a wrong one in the same key.</p>
       <p>Harmony: with Auto key on, the +3rd and +5th voices follow the song's chords, which TinyKaraoke works out when it finds the key: on a note of the chord, the harmony sings the chord's next note up (+3rd) or the one after (+5th). Between chord notes, and in songs not listened to yet, they follow the scale.</p>
       <p>The mic test saves your voice, before and after processing, to debug-capture.wav in TinyKaraoke's folder on the Move. Each test replaces the last.</p>
@@ -239,6 +241,7 @@ var SELECTS = ["harmony", "vkey", "vscale"];
 var PRESETS = ["Clean Studio", "Classic Pub K", "Arena Ballad", "Pop Polish", "90s Hard Tune", "Octave Duet", "Vocoder", "Monster/Chipmunk"];
 var $ = function (id) { return document.getElementById(id); };
 
+var echosyncOn = true;
 var scoreSeen = null;                  /* the last score id seen: a new one shows the card */
 var song = -1, playing = false, pos = 0, posAt = 0, dur = 0, muted = false, speakerOn = false, blendOn = true, autokeyOn = true;
 var keysText = "";                    /* each song's key, one letter: a-x (C, Db, ... Bbm, Bm), "-" none, "?" not yet */
@@ -629,6 +632,12 @@ function onParams(params) {
       : sk ? "Auto key · " + sk.replace("b", "♭").replace("#", "♯") : "Auto key on";
     $("autokey").setAttribute("aria-pressed", String(autokeyOn));
   }
+  if (s.echosync !== undefined) {
+    echosyncOn = s.echosync === "1";
+    $("echosync").className = echosyncOn ? "on" : "";
+    $("echosync").textContent = echosyncOn ? "Echo in time" + (s.songBpm ? " · " + s.songBpm + " BPM" : " on") : "Echo in time";
+    $("echosync").setAttribute("aria-pressed", String(echosyncOn));
+  }
   if (s.scoreId !== undefined) {
     var sid = Number(s.scoreId);
     if (scoreSeen !== null && sid !== scoreSeen && Number(s.score) >= 0) showScore(s);
@@ -694,6 +703,7 @@ $("mute").addEventListener("click", function () { send("mic_mute", muted ? "0" :
 $("speaker").addEventListener("click", function () { send("speaker", speakerOn ? "0" : "1"); });
 $("blend").addEventListener("click", function () { send("blend", blendOn ? "0" : "1"); });
 $("autokey").addEventListener("click", function () { send("autokey", autokeyOn ? "0" : "1"); });
+$("echosync").addEventListener("click", function () { send("echosync", echosyncOn ? "0" : "1"); });
 $("sc_close").addEventListener("click", function () { $("scorecard").hidden = true; });
 $("seek").addEventListener("input", function () {
   var p = Number($("seek").value);

@@ -160,4 +160,14 @@ assert.deepEqual(sent, [["overtake_dsp:delete_song", "1|B | Two"]]);
     press(el("play"));
     assert.equal(el("scorecard").hidden, true, "Play hides it");
 }
+// echo in time: the switch shows the song's tempo
+{
+    onParams({ "overtake_dsp:echosync": "1", "overtake_dsp:songBpm": "101" });
+    assert.equal(els.echosync.textContent, "Echo in time · 101 BPM");
+    onParams({ "overtake_dsp:echosync": "1", "overtake_dsp:songBpm": "" });
+    assert.equal(els.echosync.textContent, "Echo in time on");
+    sent.length = 0;
+    press(els.echosync);
+    assert.deepEqual(sent[0], ["overtake_dsp:echosync", "0"]);
+}
 console.log("web_ui.html: ok");

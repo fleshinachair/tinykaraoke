@@ -25,6 +25,11 @@
  * root; a best path through them (a change costs KC_SWITCH) makes the chord
  * timeline. A stretch that fits no triad well is no chord (-1). Chords use
  * the key numbering: 0..11 major, 12..23 minor.
+ *
+ * Tempo: an onset curve (spectral flux of a 256-point spectrum every ~12 ms),
+ * its autocorrelation over the whole song, beats of 60-200 BPM weighed
+ * toward 120 and refined over four beats. A curve without a clear beat
+ * gives 0 (unknown).
  */
 #ifndef TINYKARAOKE_KEYFIND_H
 #define TINYKARAOKE_KEYFIND_H
@@ -35,13 +40,14 @@
 #define KF_CHORDS_MAX 2000            /* chord changes kept per song (~30 min at one a second) */
 
 typedef struct { uint32_t ms; int8_t key; } key_seg;            /* from ms into the song on */
-typedef struct { int n; int8_t main; key_seg seg[KF_SEGS]; } key_map;   /* main: the longest section's key */
+typedef struct { int n; int8_t main; key_seg seg[KF_SEGS]; float bpm; } key_map;   /* main: the longest section's key; bpm 0 unknown */
 
 typedef struct { uint32_t ms; int8_t chord; } chord_seg;       /* from ms on; -1 no chord */
 
 typedef struct {                      /* what the finder saw (tests, tuning) */
     float tuning_cents;               /* the track against A440 */
     float r, margin;                  /* the main key's fit, and its lead over the best other note set */
+    float beat;                       /* the tempo's beat strength (autocorrelation over the curve's energy) */
     int   windows;                    /* 2 s windows with music */
 } kf_info;
 
@@ -52,6 +58,8 @@ void kf_push(keyfind_t *f, const int16_t *pcm, int frames, int channels);   /* i
 void kf_finish(keyfind_t *f, key_map *m, kf_info *info);                     /* info may be NULL */
 /* after kf_finish: the chord timeline (owned by f, gone with kf_free). Returns the count. */
 int  kf_chords(const keyfind_t *f, const chord_seg **out);
+/* after kf_finish: the tempo in BPM, 0 unknown */
+float kf_tempo(const keyfind_t *f);
 void kf_free(keyfind_t *f);
 
 int  kf_key_at(const key_map *m, uint32_t ms);

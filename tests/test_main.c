@@ -977,6 +977,49 @@ static void test_keyfind(void)
     }
     CHECK(kf_chord_has(0, 4) && kf_chord_has(0, 7) && !kf_chord_has(0, 3) && kf_chord_has(21, 0) && kf_chord_has(21, 4) &&
           !kf_chord_has(21, 1) && !kf_chord_has(-1, 0), "chord notes");
+
+    /* tempo: a kick on every beat, a snare on 2 and 4, hats on the 8ths, over held chords */
+    static const struct { int sr; float bpm; } tt[] = { { 44100, 100.0f }, { 44100, 128.0f }, { 48000, 87.0f }, { 44100, 172.0f } };
+    for (size_t j = 0; j < sizeof(tt) / sizeof(tt[0]); j++) {
+        keyfind_t *f = kf_new(tt[j].sr);
+        const int sr = tt[j].sr;
+        const long total = 40L * sr;
+        const double beat = 60.0 / tt[j].bpm;
+        static int16_t buf[2 * 2048];
+        uint32_t rnd = 1;
+        for (long t0 = 0; t0 < total; t0 += 2048) {
+            const int n = total - t0 < 2048 ? (int)(total - t0) : 2048;
+            for (int i = 0; i < n; i++) {
+                const double t = (double)(t0 + i) / sr, ph = fmod(t, beat);
+                const int b = (int)(t / beat);
+                double v = 0.0;
+                v += 0.6 * sin(2.0 * M_PI * (50.0 * ph + 100.0 * 0.03 * (1.0 - exp(-ph / 0.03)))) * exp(-ph / 0.15);  /* kick: 150 -> 50 Hz */
+                rnd = rnd * 1664525u + 1013904223u;
+                const double nz = (double)(rnd >> 9) / 4194304.0 - 1.0, h8 = fmod(t, beat * 0.5);
+                if (b & 1) v += 0.3 * nz * exp(-ph / 0.05);                                         /* snare on 2 and 4 */
+                v += 0.08 * nz * exp(-h8 / 0.015);                                                  /* hats on the 8ths */
+                for (int q = 0; q < 3; q++) v += 0.08 * sin(2.0 * M_PI * 261.63 * pow(2.0, (q * 4 - (q == 2)) / 12.0) * t);
+                buf[2 * i] = buf[2 * i + 1] = (int16_t)(v * 20000.0);
+            }
+            kf_push(f, buf, n, 2);
+        }
+        kf_finish(f, &m, &inf);
+        /* past 160 half-time is as good a reading (the echo's note lengths come out the same) */
+        const float got = kf_tempo(f), alt = tt[j].bpm > 160.0f ? got * 2.0f : got;
+        CHECK((fabsf(got - tt[j].bpm) < 1.0f || fabsf(alt - tt[j].bpm) < 1.0f) && fabsf(m.bpm - got) < 1e-6f, "%.0f BPM at %d Hz: %.2f (beat %.2f)",
+              tt[j].bpm, sr, kf_tempo(f), inf.beat);
+        kf_free(f);
+    }
+    {
+        keyfind_t *f = kf_new(44100);
+        kf_play(f, 44100, pc, 2.0f, 40.0f, 0, 0.0f);
+        kf_finish(f, &m, &inf);
+        CHECK(m.bpm == 0.0f, "chords alone, no beat: no tempo (%.1f, beat %.2f)", m.bpm, inf.beat);
+        kf_free(f);
+    }
+    CHECK(fabsf(kar_echo_sync(110.0f, 120.0f) - 125.0f) < 0.01f && fabsf(kar_echo_sync(165.0f, 120.0f) - 187.5f) < 0.01f &&
+          kar_echo_sync(110.0f, 0.0f) == 110.0f && fabsf(kar_echo_sync(1000.0f, 120.0f) - 1000.0f) < 0.01f &&
+          fabsf(kar_echo_sync(320.0f, 101.0f) - 60000.0f / 101.0f * 0.5f) < 0.01f, "echo times to note lengths");
 }
 
 /* songs' keys in the engine: found once, remembered in keys.txt, and Key/Scale set from them as the song plays */
@@ -1005,7 +1048,7 @@ static void test_keys_engine(void)
     struct stat st;
     stat(song, &st);
     f = fopen("build/keys/keys.txt", "ab");
-    fprintf(f, "%ld|0|0:0,500:14|0a30f80-|%s\n", (long)st.st_size, song);
+    fprintf(f, "%ld|0|0:0,500:14|0a30f80-|96.00|%s\n", (long)st.st_size, song);
     fclose(f);
     k = kar_create("build/keys", "tests/fixtures/songs", 0);
     drain(k);
@@ -1055,6 +1098,14 @@ static void test_keys_engine(void)
     CHECK(rt_get(k, "vscale", b, sizeof(b)) > 0 && !strcmp(b, "Major") && rt_get(k, "autokey", v, sizeof(v)) > 0 && !strcmp(v, "0"),
           "auto key off: left alone (%s)", b);
     CHECK(rt_get(k, "chord", v, sizeof(v)) >= 0 && !strcmp(v, ""), "auto key off: the harmony keeps to the scale (chord \"%s\")", v);
+    /* echo in time: the song is 96 BPM, Clean Studio's 110 / 165 ms go to 3/16 and 1/4 of a beat */
+    CHECK(rt_get(k, "echo_ms", v, sizeof(v)) > 0 && !strcmp(v, "117|156"), "echo in time at 96 BPM: %s", v);
+    CHECK(rt_get(k, "state", b, sizeof(b)) > 0 && strstr(b, "\"songBpm\":\"96\"") && strstr(b, "\"echosync\":\"1\""), "state: the tempo");
+    CHECK(rt_get(k, "rui_poll", v, sizeof(v)) > 0 && strstr(v, ":96"), "rui_poll carries the tempo: %s", v);
+    rt_set(k, "echosync", "0");
+    rt_render(k, mic, out, 128);
+    CHECK(rt_get(k, "echo_ms", v, sizeof(v)) > 0 && !strcmp(v, "110|165"), "echo in time off: the preset's: %s", v);
+    rt_set(k, "echosync", "toggle");
     rt_set(k, "autokey", "1");
     rt_set(k, "state", "{\"vkey\":\"F\",\"vscale\":\"Dorian\"}");          /* a restore is not the user's hand */
     rt_render(k, mic, out, 128);

@@ -31,6 +31,16 @@
 #define KC_SWITCH   0.60f             /* the cost of a chord change, in frame fits */
 #define KC_STATES   25                /* 24 triads and no chord */
 #define KC_SCALE    65535.0f          /* stored chroma: shares of a frame, as uint16 */
+/* tempo */
+#define KT_N        256               /* onset spectrum: 23 ms */
+#define KT_HOP      128               /* ~86 a second */
+#define KT_LO_BPM   60.0f
+#define KT_HI_BPM   200.0f
+#define KT_MID_BPM  120.0f            /* the weighting's centre */
+#define KT_OCT      1.0f              /* and its width, in octaves */
+#define KT_BEATS    4                 /* the lag refined over this many beats */
+#define KT_MIN_S    10.0f             /* less music than this: no tempo */
+#define KT_BEAT_MIN 0.10f             /* a clear beat */
 
 /* Krumhansl-Kessler key profiles, from the tonic up */
 static const float k_major[12] = { 6.35f, 2.23f, 3.48f, 2.33f, 4.38f, 4.09f, 2.52f, 5.19f, 2.39f, 3.66f, 2.29f, 2.88f };
@@ -50,6 +60,12 @@ struct keyfind {
     int   nfr, frcap;
     chord_seg *ch;                    /* the chord timeline, after kf_finish */
     int   ch_n;
+    /* tempo */
+    float ob[KT_N], owin[KT_N], olast[KT_N / 2 + 1];
+    int   obr[KT_N], ofill;
+    float *on;                        /* onset curve, one value a hop */
+    int   on_n, on_cap;
+    float bpm, beat;
 };
 
 /* ---------------------------------------------------------------- scoring */
@@ -150,6 +166,12 @@ keyfind_t *kf_new(int sr)
         f->twc[i] = cosf(2.0f * KAR_PI * (float)i / (float)KF_N);
         f->tws[i] = -sinf(2.0f * KAR_PI * (float)i / (float)KF_N);
     }
+    for (int i = 0; i < KT_N; i++) {
+        f->owin[i] = 0.5f - 0.5f * cosf(2.0f * KAR_PI * (float)i / (float)KT_N);
+        int r = 0;
+        for (int b = 1, v = i; b < KT_N; b <<= 1, v >>= 1) r = (r << 1) | (v & 1);
+        f->obr[i] = r;
+    }
     f->kbmin = (int)(KC_BASS_LO * KF_N / f->rate);
     f->kbmax = (int)(KC_BASS_HI * KF_N / f->rate) + 1;
     if (f->kbmin < 2) f->kbmin = 2;
@@ -167,6 +189,7 @@ void kf_free(keyfind_t *f)
     free(f->nf);
     free(f->fr);
     free(f->ch);
+    free(f->on);
     free(f);
 }
 
@@ -224,19 +247,44 @@ static float peaks(const keyfind_t *f, int lo, int hi, float out[KF_FINE])
     return sum;
 }
 
-static void fft(keyfind_t *f)
+/* in place, input in bit-reversed order; n a power of two <= KF_N (the twiddles are KF_N's) */
+static void fft_n(const keyfind_t *f, float *re, float *im, int n)
 {
-    for (int len = 2; len <= KF_N; len <<= 1) {
+    for (int len = 2; len <= n; len <<= 1) {
         const int half = len >> 1, step = KF_N / len;
-        for (int i = 0; i < KF_N; i += len)
+        for (int i = 0; i < n; i += len)
             for (int j = 0; j < half; j++) {
                 const float wr = f->twc[j * step], wi = f->tws[j * step];
                 const int a = i + j, b = a + half;
-                const float tr = f->re[b] * wr - f->im[b] * wi, ti = f->re[b] * wi + f->im[b] * wr;
-                f->re[b] = f->re[a] - tr; f->im[b] = f->im[a] - ti;
-                f->re[a] += tr;           f->im[a] += ti;
+                const float tr = re[b] * wr - im[b] * wi, ti = re[b] * wi + im[b] * wr;
+                re[b] = re[a] - tr; im[b] = im[a] - ti;
+                re[a] += tr;        im[a] += ti;
             }
     }
+}
+
+static void fft(keyfind_t *f) { fft_n(f, f->re, f->im, KF_N); }
+
+/* the onset curve: how much the spectrum rose since the last hop (log magnitudes, rises only) */
+static void onset_frame(keyfind_t *f)
+{
+    if (f->on_n == f->on_cap) {
+        const int nc = f->on_cap ? f->on_cap * 2 : 8192;
+        float *n = realloc(f->on, (size_t)nc * sizeof(float));
+        if (!n) return;
+        f->on = n;
+        f->on_cap = nc;
+    }
+    float re[KT_N], im[KT_N];
+    for (int i = 0; i < KT_N; i++) { re[f->obr[i]] = f->ob[i] * f->owin[i]; im[i] = 0.0f; }
+    fft_n(f, re, im, KT_N);
+    float flux = 0.0f;
+    for (int k = 1; k <= KT_N / 2; k++) {
+        const float l = log1pf(10.0f * sqrtf(re[k] * re[k] + im[k] * im[k]));
+        if (l > f->olast[k]) flux += l - f->olast[k];
+        f->olast[k] = l;
+    }
+    f->on[f->on_n++] = flux;
 }
 
 static void frame(keyfind_t *f)
@@ -276,6 +324,12 @@ void kf_push(keyfind_t *f, const int16_t *pcm, int frames, int channels)
         x = kar_bq_run(&f->lp[1], kar_bq_run(&f->lp[0], x));
         if (++f->phase < f->dec) continue;
         f->phase = 0;
+        f->ob[f->ofill++] = x;
+        if (f->ofill == KT_N) {
+            onset_frame(f);
+            memmove(f->ob, f->ob + KT_HOP, (KT_N - KT_HOP) * sizeof(float));
+            f->ofill = KT_N - KT_HOP;
+        }
         f->buf[f->fill++] = x;
         if (f->fill == KF_N) {
             frame(f);
@@ -397,6 +451,62 @@ out:
     free(path);
 }
 
+/* ---------------------------------------------------------------- tempo */
+static float acf_at(const float *a, int na, float lag)            /* linear between whole lags */
+{
+    const int i = (int)lag;
+    if (i < 0 || i + 1 >= na) return 0.0f;
+    const float fr = lag - (float)i;
+    return a[i] + fr * (a[i + 1] - a[i]);
+}
+
+static void find_tempo(keyfind_t *f)
+{
+    f->bpm = f->beat = 0.0f;
+    const float fps = f->rate / (float)KT_HOP;
+    const int n = f->on_n;
+    if (n < (int)(KT_MIN_S * fps)) return;
+    const int lmin = (int)floorf(60.0f * fps / KT_HI_BPM), lmax = (int)ceilf(60.0f * fps / KT_LO_BPM);
+    const int na = KT_BEATS * (lmax + 1) + 2;
+    float *e = malloc((size_t)n * sizeof(float)), *acf = calloc((size_t)na, sizeof(float));
+    double *cs = malloc((size_t)(n + 1) * sizeof(double));
+    if (!e || !acf || !cs) goto out;
+    /* the curve less its local mean (half a second each side), rises only */
+    cs[0] = 0.0;
+    for (int i = 0; i < n; i++) cs[i + 1] = cs[i] + f->on[i];
+    const int h = (int)(0.5f * fps);
+    for (int i = 0; i < n; i++) {
+        const int a = i - h < 0 ? 0 : i - h, b = i + h + 1 > n ? n : i + h + 1;
+        const float d = f->on[i] - (float)((cs[b] - cs[a]) / (double)(b - a));
+        e[i] = d > 0.0f ? d : 0.0f;
+    }
+    for (int l = 0; l < na && l < n; l++) {
+        double s = 0.0;
+        for (int i = 0; i + l < n; i++) s += (double)e[i] * e[i + l];
+        acf[l] = (float)(s / (double)(n - l));
+    }
+    if (acf[0] <= 0.0f) goto out;
+    /* the beat: the lag whose first KT_BEATS multiples line up best (a backbeat makes two beats line up
+     * better than one, but not two, four, six and eight better than one to four), weighed toward KT_MID_BPM.
+     * In fractional lags: four beats of 40.4 hops are 161.5, and the peaks are a hop or two wide. */
+    float best = -1.0f, lf = 0.0f;
+    for (float l = (float)lmin; l <= (float)lmax; l += 0.05f) {
+        const float bpm = 60.0f * fps / l, o = log2f(bpm / KT_MID_BPM) / KT_OCT;
+        float s = 0.0f;
+        for (int k = 1; k <= KT_BEATS; k++) s += acf_at(acf, na, l * (float)k);
+        s *= expf(-0.5f * o * o);
+        if (s > best) { best = s; lf = l; }
+    }
+    f->beat = acf_at(acf, na, lf) / acf[0];
+    if (f->beat >= KT_BEAT_MIN && lf > 0.0f) f->bpm = 60.0f * fps / lf;
+out:
+    free(e);
+    free(acf);
+    free(cs);
+}
+
+float kf_tempo(const keyfind_t *f) { return f ? f->bpm : 0.0f; }
+
 int kf_chords(const keyfind_t *f, const chord_seg **out)
 {
     if (out) *out = f ? f->ch : NULL;
@@ -407,6 +517,7 @@ void kf_finish(keyfind_t *f, key_map *m, kf_info *info)
 {
     m->n = 1;
     m->main = -1;
+    m->bpm = 0.0f;
     m->seg[0].ms = 0;
     m->seg[0].key = -1;
     if (info) memset(info, 0, sizeof(*info));
@@ -530,6 +641,9 @@ void kf_finish(keyfind_t *f, key_map *m, kf_info *info)
     f->ch = NULL;
     f->ch_n = 0;
     find_chords(f, pc_of, m);
+    find_tempo(f);
+    m->bpm = f->bpm;
+    if (info) info->beat = f->beat;
 out:
     free(c);
     free(score);

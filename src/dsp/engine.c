@@ -33,7 +33,7 @@
 #define MIC_CLIP       32440           /* |sample| of the raw mic that counts as clipping (-0.1 dBFS) */
 #define HEALTH_SECS    10              /* playback seconds per health.log line */
 #define KEY_FILE       "keys.txt"      /* found song keys, in the module folder */
-#define KEY_HEADER     "# TinyKaraoke song keys v2: bytes|main key|ms:key,...|chords: centiseconds then a-x (0-23) or - none, ...|path (keys: 0-11 C-B major, 12-23 minor, -1 none)"
+#define KEY_HEADER     "# TinyKaraoke song keys v3: bytes|main key|ms:key,...|chords: centiseconds then a-x (0-23) or - none, ...|bpm|path (keys: 0-11 C-B major, 12-23 minor, -1 none; bpm 0 unknown)"
 #define KEY_LINE_MAX   (KF_CHORDS_MAX * 9 + KAR_PATH_MAX + 256)
 #define KEY_PCM_STEP   (5 * KAR_SR)    /* frames of a loaded song listened to per worker step */
 #define KEY_REST_MS    4               /* the worker rests this long after each step of the key scan */
@@ -89,6 +89,7 @@ struct kar {
     int   key_applied;               /* the key last set: -1 chromatic, -2 none yet */
     int   restoring;                 /* in a "state" restore: not the user's hand */
     int   chord_hint;                /* the song's chord list, where the playhead was */
+    int   echosync;                  /* echo times on the song's beat (Echo in time) */
     kar_score_acc sc;                /* the score so far, this play of the song */
     float sc_hold;                   /* seconds left of "singing" after the voice stops */
     int   score_id;                  /* results given (0 none yet) */
@@ -313,6 +314,27 @@ static double mono_us(void)
 #endif
 }
 
+float kar_echo_sync(float ms, float bpm)
+{
+    static const float div[] = { 0.125f, 0.1875f, 0.25f, 0.375f, 0.5f, 0.75f, 1.0f, 1.5f, 2.0f };
+    if (!(bpm > 0.0f) || !(ms > 0.0f)) return ms;
+    const float beat = 60000.0f / bpm;
+    float best = ms, bd = 1e9f;
+    for (size_t i = 0; i < sizeof(div) / sizeof(div[0]); i++) {
+        const float c = beat * div[i];
+        if (c < 20.0f || c > 1400.0f) continue;
+        const float d = fabsf(logf(c / ms));
+        if (d < bd) { bd = d; best = c; }
+    }
+    return best;
+}
+
+/* the song's tempo once it's known, else 0 */
+static float song_bpm(const kar_song *s)
+{
+    return s && atomic_load_explicit(&s->key_ready, memory_order_acquire) ? s->keymap.bpm : 0.0f;
+}
+
 float kar_score_acc_cents(float cents)
 {
     const float a = fabsf(cents);
@@ -374,7 +396,13 @@ void kar_render(kar_t *k, const int16_t *mic_in, int16_t *out, int frames)
     k->vp.chord = -1;
     if (k->autokey && k->cur && atomic_load_explicit(&k->cur->key_ready, memory_order_acquire))
         k->vp.chord = kf_chord_at(k->cur->chords, k->cur->n_chords, (uint32_t)((uint64_t)k->pos * 1000u / KAR_SR), &k->chord_hint);
-    vocal_set(&k->vocal, &k->vp);
+    {   /* the echo on the song's beat: each time to the nearest note length (the preset's are the guide) */
+        vocal_params vp = k->vp;
+        const float bpm = k->echosync ? song_bpm(k->cur) : 0.0f;
+        vp.echo_ms_l = kar_echo_sync(vp.echo_ms_l, bpm);
+        vp.echo_ms_r = kar_echo_sync(vp.echo_ms_r, bpm);
+        vocal_set(&k->vocal, &vp);
+    }
     if (k->spk.on != k->vp.speaker) { spk_set(&k->spk, k->vp.speaker); k->spk_seen = 0; }
     const float vg_goal = k->mic_mute ? 0.0f : (k->mix < 0.5f ? 2.0f * k->mix : 1.0f);
     const float tg_goal = k->mix > 0.5f ? 2.0f * (1.0f - k->mix) : 1.0f;
@@ -562,6 +590,8 @@ static int set_param_rt(kar_t *k, const char *key, const char *val)
         if ((i = parse_enum(val, k_scale_names, 5)) < 0) return -1;
         k->vp.scale = i;
         if (!k->restoring) k->key_user = 1;
+    } else if (!strcmp(key, "echosync")) {
+        k->echosync = !strcmp(val, "toggle") ? !k->echosync : (atoi(val) != 0 || !kar_strcasecmp(val, "on"));
     } else if (!strcmp(key, "autokey")) {
         k->autokey = !strcmp(val, "toggle") ? !k->autokey : (atoi(val) != 0 || !kar_strcasecmp(val, "on"));
         if (k->autokey && !k->restoring) { k->key_user = 0; k->key_applied = -2; }
@@ -668,7 +698,8 @@ static int set_param_rt(kar_t *k, const char *key, const char *val)
             memcpy(vv, c, (size_t)(ve - c));
             vv[ve - c] = '\0';
             static const char *const restorable[] = { "key", "polish", "tune", "harmony", "echo", "reverb", "mix",
-                                                      "mic_mute", "mic_gain", "vkey", "vscale", "speaker", "blend", "autokey" };
+                                                      "mic_mute", "mic_gain", "vkey", "vscale", "speaker", "blend", "autokey",
+                                                      "echosync" };
             for (size_t j = 0; j < sizeof(restorable) / sizeof(restorable[0]); j++)
                 if (strcmp(kk, restorable[j]) == 0) set_param_rt(k, kk, vv);
             p = (*ve == '"') ? ve + 1 : ve;
@@ -743,6 +774,8 @@ static int get_param_rt(kar_t *k, const char *key, char *buf, int len)
     else if (!strcmp(key, "speaker")) n = snprintf(buf, (size_t)len, "%d", k->vp.speaker);
     else if (!strcmp(key, "blend")) n = snprintf(buf, (size_t)len, "%d", k->blend_on);
     else if (!strcmp(key, "autokey")) n = snprintf(buf, (size_t)len, "%d", k->autokey);
+    else if (!strcmp(key, "echosync")) n = snprintf(buf, (size_t)len, "%d", k->echosync);
+    else if (!strcmp(key, "echo_ms")) n = snprintf(buf, (size_t)len, "%.0f|%.0f", k->vocal.p.echo_ms_l, k->vocal.p.echo_ms_r);
     else if (!strcmp(key, "chord")) n = snprintf(buf, (size_t)len, "%s", kf_name(k->vp.chord));
     else if (!strcmp(key, "score"))
         /* the last result: id (0 none yet) | score | in tune % | words % (-1 none) | best before (-1 none) | new best */
@@ -771,29 +804,33 @@ static int get_param_rt(kar_t *k, const char *key, char *buf, int len)
     else if (!strcmp(key, "rui_poll")) {
         /* Remote UI digest, rev:on:tick:bpm[:devms]; tick = playhead in ms. Byte-stable while stopped. */
         unsigned ms = (unsigned)((double)k->pos * 1000.0 / KAR_SR);
+        const float sb = song_bpm(s);
+        const int bpm = sb > 0.0f ? (int)lrintf(sb) : 120;
         if (k->playing)
-            n = snprintf(buf, (size_t)len, "%u:1:%u:120:%llu", k->rev, ms,
+            n = snprintf(buf, (size_t)len, "%u:1:%u:%d:%llu", k->rev, ms, bpm,
                          (unsigned long long)((double)k->frames_rendered * 1000.0 / KAR_SR));
         else
-            n = snprintf(buf, (size_t)len, "%u:0:%u:120", k->rev, ms);
+            n = snprintf(buf, (size_t)len, "%u:0:%u:%d", k->rev, ms, bpm);
     } else if (!strcmp(key, "state")) {
         /* flat object of string values: what the Remote UI and the saved state read */
         char name[KAR_NAME_MAX * 2 + 1], msg[2 * sizeof(k->status_copy) + 1];
         /* the song's key: "" no song, "?" still listening, "-" no clear key */
         const char *skey = !s ? "" : !atomic_load_explicit(&s->key_ready, memory_order_acquire) ? "?"
                          : s->keymap.main < 0 ? "-" : kf_name(s->keymap.main);
+        char sbpm[16] = "";                            /* the song's tempo, "" unknown */
+        if (song_bpm(s) > 0.0f) snprintf(sbpm, sizeof(sbpm), "%.0f", song_bpm(s));
         if (kar_json_escape(name, (int)sizeof(name), s ? s->name : "") < 0) name[0] = '\0';
         if (kar_json_escape(msg, (int)sizeof(msg), k->status_copy) < 0) msg[0] = '\0';
         n = snprintf(buf, (size_t)len,
                      "{\"rev\":\"%u\",\"key\":\"%d\",\"preset\":\"%s\",\"polish\":\"%d\",\"tune\":\"%d\","
                      "\"harmony\":\"%s\",\"echo\":\"%d\",\"reverb\":\"%d\",\"mix\":\"%d\",\"mic_mute\":\"%d\","
-                     "\"mic_gain\":\"%.0f\",\"speaker\":\"%d\",\"blend\":\"%d\",\"blendDb\":\"%d\",\"autokey\":\"%d\",\"songKey\":\"%s\",\"notches\":\"%d\",\"vkey\":\"%s\",\"vscale\":\"%s\",\"playing\":\"%d\",\"pos\":\"%.2f\","
+                     "\"mic_gain\":\"%.0f\",\"speaker\":\"%d\",\"blend\":\"%d\",\"blendDb\":\"%d\",\"autokey\":\"%d\",\"songKey\":\"%s\",\"echosync\":\"%d\",\"songBpm\":\"%s\",\"notches\":\"%d\",\"vkey\":\"%s\",\"vscale\":\"%s\",\"playing\":\"%d\",\"pos\":\"%.2f\","
                      "\"dur\":\"%.2f\",\"song\":\"%d\",\"songs\":\"%d\",\"loading\":\"%d\",\"clash\":\"%d\",\"clashMuted\":\"%d\",\"muteReq\":\"%u\","
                      "\"cdg\":\"%u\",\"scoreId\":\"%d\",\"score\":\"%d\",\"scoreTune\":\"%d\",\"scoreWords\":\"%d\",\"scoreBest\":\"%d\",\"scoreNew\":\"%d\","
                      "\"name\":\"%s\",\"msg\":\"%s\"",
                      k->rev, k->key_shift, kar_presets[k->preset].name, pct(k->vp.polish), pct(k->vp.tune),
                      kar_harmony_names[k->vp.harmony], pct(k->vp.echo), pct(k->vp.reverb), pct(k->mix), k->mic_mute,
-                     k->vp.mic_gain_db, k->vp.speaker, k->blend_on, k->blend_seen_db, k->autokey, skey, spk_notches(&k->spk), k_root_names[k->vp.root], k_scale_names[k->vp.scale], k->playing, pos_s,
+                     k->vp.mic_gain_db, k->vp.speaker, k->blend_on, k->blend_seen_db, k->autokey, skey, k->echosync, sbpm, spk_notches(&k->spk), k_root_names[k->vp.root], k_scale_names[k->vp.scale], k->playing, pos_s,
                      dur_s, s ? s->lib_index : -1, k->lib ? k->lib->count : 0, k->status_loading, k->mic_clash,
                      k->mic_clash_muted, k->mute_req, k->web_cdg_seen, k->score_id, k->score, k->score_tune, k->score_words,
                      k->score_best, k->score_new, name, msg);
@@ -1000,8 +1037,11 @@ static void kc_load(kar_t *k)
             nc++;
             p = end + 1;
         }
-        if (!ok || *p != '|' || !p[1]) continue;
-        kc_put(k, path_hash(p + 1), (uint32_t)bytes, &m, ch, nc);
+        if (!ok || *p != '|') continue;
+        p++;
+        m.bpm = strtof(p, &end);
+        if (end == p || *end != '|' || !end[1] || !(m.bpm >= 0.0f && m.bpm < 400.0f)) continue;
+        kc_put(k, path_hash(end + 1), (uint32_t)bytes, &m, ch, nc);
     }
     free(line);
     free(ch);
@@ -1019,6 +1059,7 @@ static void kc_append(kar_t *k, const char *path, uint32_t bytes, const key_map 
     for (int i = 0; i < m->n; i++) fprintf(f, "%s%u:%d", i ? "," : "", m->seg[i].ms, m->seg[i].key);
     fputc('|', f);
     for (int i = 0; i < ch_n; i++) fprintf(f, "%u%c", ch[i].ms / 10u, ch[i].chord < 0 ? '-' : 'a' + ch[i].chord);
+    fprintf(f, "|%.2f", m->bpm);
     fprintf(f, "|%s\n", path);
     k->kc_file_ok = fclose(f) == 0;
 }
@@ -1601,6 +1642,7 @@ kar_t *kar_create(const char *module_dir, const char *extra_dir, int start_threa
     blend_init(&k->blend, k->sr);
     k->blend_on = 1;
     k->autokey = 1;
+    k->echosync = 1;
     k->key_applied = -2;
     lim_init(&k->lim, k->sr, -1.0f);
     k->vp = k->vocal.p;

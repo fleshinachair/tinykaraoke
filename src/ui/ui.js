@@ -78,6 +78,7 @@ let showLyrics = true;
 
 let speakerOn = false;
 let blendOn = true, blendDb = 0;        /* auto blend, and the voice gain it gives (from "pads") */
+let echoSync = true, songBpm = "";       /* echo in time, and the song's tempo ("" unknown) */
 let toast = "", toastUntil = 0;
 /* the score: the DSP gives one at a song's end (an id that counts up) */
 let scoreSeen = null, scoreCard = null, scoreAt = 0;
@@ -160,6 +161,8 @@ function pollState() {
         for (const e of ENC) if (o[e.key] !== undefined) vals[e.key] = e.kind === "enum" ? o[e.key] : parseInt(o[e.key], 10);
         if (o.speaker !== undefined) speakerOn = o.speaker === "1";
         if (o.blend !== undefined) blendOn = o.blend === "1";
+        if (o.echosync !== undefined) echoSync = o.echosync === "1";
+        if (o.songBpm !== undefined) songBpm = o.songBpm;
         if (o.muteReq !== undefined) {
             const n = parseInt(o.muteReq, 10);
             if (muteReqSeen !== null && n !== muteReqSeen) toggleMute();
@@ -652,6 +655,7 @@ function drawOverlay() {
     draw_rect(4, 13, W - 8, 46, 1);
     let label = e.label;
     if (e.key === "mix" && blendOn) label = "Mix  auto " + (blendDb >= 0 ? "+" : "") + Math.round(blendDb) + " dB";
+    if (e.key === "echo" && echoSync && songBpm) label = "Echo  in time " + songBpm;
     print(10, 17, clip(label, W - 20), 1);
     const txt = e.fmt ? e.fmt(v) : e.kind === "pct" ? v + "%" : String(v);
     print(10, 31, clip(txt, W - 20), 1);

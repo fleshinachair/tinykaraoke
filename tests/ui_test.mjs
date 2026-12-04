@@ -286,6 +286,19 @@ assert.equal(slots[3]["slot:muted"], "0", "next start restores a slot left muted
     cc(51, 127); tick(2);
 }
 
+// echo in time: touching the echo knob shows the song's tempo
+{
+    dspState.echosync = "1"; dspState.songBpm = "101";
+    tick(70);
+    note(5, 127); tick(2);
+    assert.ok(screen.includes("Echo  in time 101"), "the echo knob shows the tempo: " + screen.join(" / "));
+    note(5, 0); tick(40);
+    dspState.songBpm = "";
+    tick(70);
+    note(5, 127); tick(2);
+    assert.ok(screen.includes("Echo / Delay"), "tempo unknown: the plain label: " + screen.join(" / "));
+    note(5, 0); tick(40);
+}
 // the score: a song ends sung; the card shows, the pads fill up to it, a press clears it
 {
     tick(12);

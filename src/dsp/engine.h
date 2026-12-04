@@ -105,6 +105,10 @@ int  kar_debug_retired(const kar_t *k);
 #define KAR_CUE_STEP  150             /* 0.5 s a pad */
 int  kar_cue_count(const uint32_t *a, const uint32_t *b, int n, uint32_t t);
 
+/* Echo in time (exposed for tests): the note length (a beat x 1/8, 3/16, 1/4, 3/8, 1/2, 3/4, 1,
+ * 3/2 or 2) nearest to ms, within 20-1400 ms; ms itself if bpm is 0. */
+float kar_echo_sync(float ms, float bpm);
+
 /* The score (exposed for tests). While a song plays: seconds sung on a note (voiced) and, of
  * those, how close (cents from the nearest note of the voice key, averaged ~150 ms: within
  * SCORE_SHARP_C counts whole, SCORE_OFF_C or more counts nothing); and seconds of words being

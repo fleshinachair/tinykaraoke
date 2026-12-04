@@ -36,7 +36,7 @@ If a Schwung slot is also using the mic (for example Line In with effects), you 
 | Knob 3 **Polish / Comp** | High-pass, compression, de-esser, presence and air |
 | Knob 4 **Pitch Tune** | Off at 0; full-strength natural correction by ~35%; a hard, instant snap at the top |
 | Knob 5 **Harmony / Formant** | Off, −1 Oct, +3rd, +5th, Formant −, Formant + (on Monster/Chipmunk: Formant + is Chipmunk). +3rd and +5th follow the song's chords (see **Auto key**) |
-| Knob 6 **Echo / Delay** | Stereo slapback |
+| Knob 6 **Echo / Delay** | Stereo echo, its repeats on the song's beat (see **Echo in time**) |
 | Knob 7 **Reverb** | Plate |
 | Knob 8 **Mic / Track Mix** | Centre: both at full level (with Auto blend, your voice levelled just above the music; touching the knob shows by how much). Left: track only. Right: mic only |
 | Touch a knob | Shows its value. **Shift + touch**: reset it |
@@ -78,6 +78,10 @@ On unless you turn it off (the **Auto key** button in the browser remote). TinyK
 A major key and its relative minor (C and Am) have the same notes, so even where the name could go either way, the tuning is the same.
 
 While it listens it also works out the song's chords (major and minor triads, a few a second), and the **+3rd** and **+5th** harmonies sing them. When you sing a note of the chord playing, the harmony takes the chord's next note up (+3rd) or the one after (+5th), so you and the harmony make the chord, even when it isn't one of the key's own (the A major in a song in C, say). Between chord notes, and before a song has been listened to, the harmonies keep to the key's scale. Turn Auto key off and they keep to the scale too.
+
+## Echo in time
+
+On unless you turn it off (the **Echo in time** button in the browser remote). While TinyKaraoke listens to a song for its key, it also finds its tempo, and sets the echo's two repeats to the note lengths nearest to the preset's own times: Clean Studio's quick slapback becomes a sixteenth and a dotted sixteenth, Arena Ballad's long echo an eighth and a dotted eighth, and so on, so the repeats land on the beat. Touch knob 6 to see the tempo. Before a song has been listened to, or in a song without a steady beat, the preset's times are used.
 
 ## Score
 
