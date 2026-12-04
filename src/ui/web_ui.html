@@ -82,7 +82,7 @@
   .switches { display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:8px; margin-top:18px; align-items:end; }
   .switches label { display:block; font-size:11px; letter-spacing:.1em; text-transform:uppercase; color:var(--dim); margin-bottom:4px; }
   .switches select, .switches button { width:100%; height:38px; padding:6px 8px; }
-  #speaker.on, #blend.on { background:var(--cyan); border-color:var(--cyan); color:#04161c; font-weight:700; }
+  #speaker.on, #blend.on, #autokey.on { background:var(--cyan); border-color:var(--cyan); color:#04161c; font-weight:700; }
   #mute.on { background:var(--pink); border-color:var(--pink); color:#1c0410; font-weight:700; }
   .hint { color:var(--dim); font-size:12px; margin:12px 0 0; }
   details { color:var(--dim); font-size:12px; margin-top:12px; }
@@ -101,8 +101,9 @@
   #songs button:hover { background:var(--raise); }
   #songs .name { flex:1; min-width:0; text-align:left; padding:10px 8px; }
   #songs .name.on { color:var(--pink); font-weight:700; }
-  #songs .del, #songs .keep { flex:none; font-size:12px; color:var(--dim); }
-  #songs .sure { flex:none; font-size:12px; background:var(--pink); color:#1c0410; font-weight:700; }
+  #songs .del, #songs .keep { flex:none; font-size:12px; color:var(--dim); order:2; }
+  #songs .kt { flex:none; order:1; min-width:3.2em; text-align:right; font:12px/1 ui-monospace, Consolas, monospace; color:var(--cyan); }
+  #songs .sure { flex:none; font-size:12px; background:var(--pink); color:#1c0410; font-weight:700; order:2; }
 
   #clash { border:1px solid var(--pink); border-radius:14px; padding:12px 14px; display:flex; gap:12px; align-items:center; justify-content:space-between; flex-wrap:wrap; }
   #clash[hidden] { display:none; }
@@ -182,6 +183,7 @@
         <select id="vscale"><option>Chromatic</option><option>Major</option><option>Minor</option><option>Pentatonic</option><option>Dorian</option></select></div>
       <div><button id="speaker" type="button" aria-pressed="false" title="For a mic and loudspeakers: stops howling (feedback). Leave off with headphones.">Speaker mode</button></div>
       <div><button id="blend" type="button" aria-pressed="true" title="Keeps your voice at the right level in the song, and makes room for the words.">Auto blend</button></div>
+      <div><button id="autokey" type="button" aria-pressed="true" title="Sets the tuning key and scale from the song's own key, and follows its key changes.">Auto key</button></div>
       <div><button id="rescan" type="button">Rescan songs</button></div>
     </div>
     <details>
@@ -189,6 +191,7 @@
       <p>Drag a knob up or down (hold Shift for fine steps), scroll on it, or use the arrow keys. Double-click resets it. Pitch tune and the 3rd / 5th harmonies follow the tuning key and scale.</p>
       <p>Speaker mode is for a mic and loudspeakers. It cuts the mic between phrases, notches out any tone that starts to howl, shifts the voice up by 3 Hz so the room can't ring, and trims the low end, reverb and echo repeats. Keep the speakers in front of you, facing away. Leave it off with headphones.</p>
       <p>Auto blend keeps your voice just above the music: it turns a quiet singer up and a loud one down (up to 9 dB, slowly, and only while you sing, so it never turns up the room), and while you sing it dips the music by 4 dB around 2.5 kHz, where words carry, so your voice sits in the song instead of on top of it. The Mix slider still moves the balance from there.</p>
+      <p>Auto key: TinyKaraoke listens to each song once (in the background, after it starts) to find its key, and shows it in the song book. When a song plays, the tuning key and scale follow it, including key changes partway through. A song without a clear key stays chromatic. Picking a key or scale yourself overrides it for the rest of that song.</p>
       <p>The mic test saves your voice, before and after processing, to debug-capture.wav in TinyKaraoke's folder on the Move. Each test replaces the last.</p>
       <button id="mictest" type="button">Record a 6-second mic test</button>
     </details>
@@ -218,7 +221,11 @@ var SELECTS = ["harmony", "vkey", "vscale"];
 var PRESETS = ["Clean Studio", "Classic Pub K", "Arena Ballad", "Pop Polish", "90s Hard Tune", "Octave Duet", "Vocoder", "Monster/Chipmunk"];
 var $ = function (id) { return document.getElementById(id); };
 
-var song = -1, playing = false, pos = 0, posAt = 0, dur = 0, muted = false, speakerOn = false, blendOn = true;
+var song = -1, playing = false, pos = 0, posAt = 0, dur = 0, muted = false, speakerOn = false, blendOn = true, autokeyOn = true;
+var keysText = "";                    /* each song's key, one letter: a-x (C, Db, ... Bbm, Bm), "-" none, "?" not yet */
+var KEY_NAMES = ["C", "D♭", "D", "E♭", "E", "F", "F♯", "G", "A♭", "A", "B♭", "B",
+                 "Cm", "C♯m", "Dm", "E♭m", "Em", "Fm", "F♯m", "Gm", "G♯m", "Am", "B♭m", "Bm"];
+function keyName(c) { var i = c ? c.charCodeAt(0) - 97 : -1; return i >= 0 && i < 24 ? KEY_NAMES[i] : ""; }
 var armed = -1;                      /* the song whose Delete is waiting for confirmation */
 var songs = [], listText = null, held = {}, pending = {}, timer = null, knobValue = {};
 
@@ -363,6 +370,14 @@ function drawSongs() {
       li.appendChild(b);
     }
     button(i === song ? "name on" : "name", name, "", function () { send("play_song", i); });
+    var kn = keyName(keysText.charAt(i));
+    if (kn) {
+      var kt = document.createElement("span");
+      kt.className = "kt";
+      kt.textContent = kn;
+      kt.title = "Key of " + kn.replace("♭", " flat").replace("♯", " sharp").replace(/m$/, " minor");
+      li.appendChild(kt);
+    }
     if (i === armed) {
       button("sure", "Delete from Move", "Really delete " + name, function () {
         armed = -1;
@@ -576,6 +591,14 @@ function onParams(params) {
     $("blend").textContent = blendOn ? "Auto blend" + (bd ? " · voice " + (bd > 0 ? "+" : "") + bd + " dB" : " on") : "Auto blend";
     $("blend").setAttribute("aria-pressed", String(blendOn));
   }
+  if (s.autokey !== undefined) {
+    autokeyOn = s.autokey === "1";
+    var sk = s.songKey || "";
+    $("autokey").className = autokeyOn ? "on" : "";
+    $("autokey").textContent = !autokeyOn ? "Auto key" : sk === "?" ? "Auto key · listening" : sk === "-" ? "Auto key · no clear key"
+      : sk ? "Auto key · " + sk.replace("b", "♭").replace("#", "♯") : "Auto key on";
+    $("autokey").setAttribute("aria-pressed", String(autokeyOn));
+  }
   if (s.clash !== undefined) { clash = Number(s.clash); clashMuted = Number(s.clashMuted); drawClash(); }
   if (s.msg !== undefined) $("msg").textContent = s.msg === s.name ? "" : s.msg;
 
@@ -591,6 +614,7 @@ function onParams(params) {
     armed = -1;                        /* the rows have moved */
     redraw = true;
   }
+  if (s.keys !== undefined && s.keys !== keysText) { keysText = s.keys; redraw = true; }
   if (redraw) drawSongs();
 
   if (s.name !== undefined) $("title").textContent = s.name || "Pick a song";
@@ -634,6 +658,7 @@ $("rescan").addEventListener("click", function () { send("rescan", "1"); });
 $("mute").addEventListener("click", function () { send("mic_mute", muted ? "0" : "1"); });
 $("speaker").addEventListener("click", function () { send("speaker", speakerOn ? "0" : "1"); });
 $("blend").addEventListener("click", function () { send("blend", blendOn ? "0" : "1"); });
+$("autokey").addEventListener("click", function () { send("autokey", autokeyOn ? "0" : "1"); });
 $("seek").addEventListener("input", function () {
   var p = Number($("seek").value);
   hold("seek"); $("pos").textContent = clock(p); drawProgress(p);

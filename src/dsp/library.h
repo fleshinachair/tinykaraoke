@@ -10,6 +10,7 @@
 #ifndef TINYKARAOKE_LIBRARY_H
 #define TINYKARAOKE_LIBRARY_H
 
+#include <stdatomic.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -27,7 +28,10 @@ typedef struct {
     char    path[KAR_PATH_MAX];      /* .zip, or the .mp3 of a loose pair */
     char    cdg_path[KAR_PATH_MAX];  /* loose pairs only */
     uint8_t kind;
+    uint32_t bytes;                  /* the .zip's (or the .mp3's) size: a changed file is a new song */
 } kar_entry;
+
+#define KAR_KEY_UNKNOWN (-2)         /* kar_library.keys: not found yet; -1 no clear key; 0..23 (keyfind.h) */
 
 typedef struct {
     int        count;
@@ -35,6 +39,7 @@ typedef struct {
     kar_entry *e;
     char      *list;                 /* names as JSON-string content joined by an escaped newline, built at scan time */
     int        list_len;
+    _Atomic signed char *keys;       /* each song's key, filled in by the worker as it finds them (RT reads) */
 } kar_library;
 
 /* Scan the given folders (missing ones are skipped). Returns a new library, sorted by name. */

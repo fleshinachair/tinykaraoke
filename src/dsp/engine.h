@@ -25,6 +25,7 @@
 #include <stdatomic.h>
 #include <stdint.h>
 
+#include "keyfind.h"
 #include "library.h"
 #include "limiter.h"
 #include "vocal.h"
@@ -49,7 +50,10 @@ typedef struct kar_song {
     int  src_rate, src_channels;
     char name[KAR_NAME_MAX];
     char path[KAR_PATH_MAX];           /* which library entry this is */
+    uint32_t bytes;                    /* its file size (the key cache's check) */
     uint32_t gen;                      /* load number: tells two songs at one address apart */
+    key_map keymap;                    /* the song's keys: valid once key_ready (release-stored by the worker) */
+    _Atomic int key_ready;
 } kar_song;
 
 typedef struct {

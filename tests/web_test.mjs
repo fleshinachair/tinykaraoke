@@ -119,4 +119,22 @@ assert.deepEqual(sent, [["overtake_dsp:delete_song", "1|B | Two"]]);
     assert.equal(els.blend.textContent, "Auto blend");
     assert.equal(els.blend.className, "");
 }
+// auto key: the switch shows the song's key, the song book each song's
+{
+    onParams({ "overtake_dsp:autokey": "1", "overtake_dsp:songKey": "Bbm", "overtake_dsp:keys": "w?" });
+    assert.equal(els.autokey.textContent, "Auto key · B♭m");
+    assert.equal(els.autokey.className, "on");
+    const tags = i => els.songs.children[i].children.filter(c => c.className === "kt").map(c => c.textContent);
+    assert.deepEqual(tags(0), ["B♭m"], "a song's key in the book");
+    assert.deepEqual(tags(1), [], "not found yet: no tag");
+    onParams({ "overtake_dsp:keys": "w-" });
+    assert.deepEqual(tags(1), [], "no clear key: no tag");
+    onParams({ "overtake_dsp:autokey": "1", "overtake_dsp:songKey": "?" });
+    assert.equal(els.autokey.textContent, "Auto key · listening");
+    sent.length = 0;
+    press(els.autokey);
+    assert.deepEqual(sent[0], ["overtake_dsp:autokey", "0"], "a click turns it off");
+    onParams({ "overtake_dsp:autokey": "0", "overtake_dsp:songKey": "C" });
+    assert.equal(els.autokey.textContent, "Auto key");
+}
 console.log("web_ui.html: ok");

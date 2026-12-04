@@ -115,6 +115,7 @@ static void scan_dir(scan_t *s, const char *dir, int depth)
             kar_entry *e = push_entry(s);
             if (!e) break;
             e->kind = KAR_KIND_ZIP;
+            e->bytes = (uint32_t)st.st_size;
             stem_of(nm, e->name, sizeof(e->name));
             snprintf(e->path, sizeof(e->path), "%s", path);
         } else if (kar_has_ext(nm, ".mp3")) {
@@ -130,6 +131,7 @@ static void scan_dir(scan_t *s, const char *dir, int depth)
             kar_entry *e = push_entry(s);
             if (!e) break;
             e->kind = KAR_KIND_LOOSE;
+            e->bytes = (uint32_t)st.st_size;
             snprintf(e->name, sizeof(e->name), "%s", stem);
             snprintf(e->path, sizeof(e->path), "%s", path);
             if (!join(e->cdg_path, sizeof(e->cdg_path), dir, names[found])) s->n--;
@@ -187,6 +189,9 @@ kar_library *kar_library_scan(const char *const *dirs, int ndirs)
     lib->count = s.n;
     lib->skipped_mp3 = s.skipped;
     lib->e = s.e;
+    lib->keys = malloc((size_t)(s.n ? s.n : 1) * sizeof(*lib->keys));
+    if (!lib->keys) { free(s.e); free(lib); return NULL; }
+    for (int i = 0; i < s.n; i++) atomic_init(&lib->keys[i], (signed char)KAR_KEY_UNKNOWN);
     build_list(lib);
     return lib;
 }
@@ -196,6 +201,7 @@ void kar_library_free(kar_library *lib)
     if (!lib) return;
     free(lib->e);
     free(lib->list);
+    free((void *)lib->keys);
     free(lib);
 }
 

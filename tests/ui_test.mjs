@@ -21,6 +21,7 @@ const fontH = () => font.includes("tamzen-20") ? 20 : font.includes("tamzen-16")
 let big = [];
 const leds = {};
 let padsReading = "-120.0|0|-1|0|0|0|0|-1";
+const songKeys = [];
 const ctx = {
     MoveMainKnob: 14, MoveMainButton: 3, MovePlay: 85, MoveShift: 49, MoveBack: 51, MoveMenu: 50,
     MoveKnob1: 71, MoveKnob1Touch: 0, WhiteLedBright: 124, WhiteLedDim: 16,
@@ -34,6 +35,7 @@ const ctx = {
         if (k === "pads") return padsReading;
         if (k.startsWith("lyrics:")) return k === "lyrics:" + lyrics.split("|")[0] ? "=" : lyrics;
         if (k.startsWith("song:")) return songs[+k.slice(5)] ?? null;
+        if (k.startsWith("songkey:")) return songKeys[+k.slice(8)] ?? "?";
         return null;
     },
     clear_screen: () => { screen = []; rects = []; big = []; },
@@ -271,6 +273,14 @@ assert.equal(slots[3]["slot:muted"], "0", "next start restores a slot left muted
     assert.ok(shown[2].head.includes("Joshua Morin") && shown[2].big[0][0] === "On the run", JSON.stringify(shown[2]));
     assert.ok(shown[3].big.length >= 3 && shown[3].big.every(b => b[1] <= 16), "a long title steps down: " + JSON.stringify(shown[3]));
     assert.deepEqual(shown[4].big, [["Untitled", 20]], "no artist: " + JSON.stringify(shown[4]));
+    assert.ok(!screen.some(t => /^\S+ {2}5\/5$/.test(t)), "no key yet: nothing beside the place: " + screen.join(" / "));
+    songKeys[4] = "F#m";                                       // found: a new rev, and the key shows
+    status = "10|0|0.000|0.000|0|0|-1|5|0|";
+    tick(3);
+    assert.ok(screen.includes("F#m  5/5"), "the song's key beside its place: " + screen.join(" / "));
+    songKeys[3] = "";
+    cc(14, -1); tick(2);
+    assert.ok(screen.includes("4/5"), "no clear key: just the place: " + screen.join(" / "));
     cc(51, 127); tick(2);
 }
 

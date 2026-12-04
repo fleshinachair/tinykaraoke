@@ -32,6 +32,10 @@
 #define CUE_TITLE      1800            /* a first stretch shorter than 6 s (and under 5 s in) is the title card */
 #define MIC_CLIP       32440           /* |sample| of the raw mic that counts as clipping (-0.1 dBFS) */
 #define HEALTH_SECS    10              /* playback seconds per health.log line */
+#define KEY_FILE       "keys.txt"      /* found song keys, in the module folder */
+#define KEY_HEADER     "# TinyKaraoke song keys v1: bytes|main key|ms:key,...|path (keys: 0-11 C-B major, 12-23 minor, -1 none)"
+#define KEY_PCM_STEP   (5 * KAR_SR)    /* frames of a loaded song listened to per worker step */
+#define KEY_REST_MS    4               /* the worker rests this long after each step of the key scan */
 
 /* ---------------------------------------------------------------- presets
  *               polish tune  harmony            echo  reverb shift form follow tight echoL echoR fb */
@@ -76,6 +80,11 @@ struct kar {
     int   mic_clip;                  /* pads: samples left to show a clip */
     float cents_avg;                 /* pads: sung cents from the nearest in-key note, averaged ~150 ms */
     int   cents_on;                  /* ... while voiced */
+    int   autokey;                   /* Key and Scale follow the song's key (keyfind.c) */
+    int   key_user;                  /* the user set Key or Scale during this song: leave them be */
+    int   key_applied;               /* the key last set: -1 chromatic, -2 none yet */
+    int   restoring;                 /* in a "state" restore: not the user's hand */
+    uint32_t keys_seen;              /* keys_rev last seen (rev) */
     limiter_t lim;
     float mic[KAR_MAX_BLOCK], vl[KAR_MAX_BLOCK], vr[KAR_MAX_BLOCK], ol[KAR_MAX_BLOCK], orr[KAR_MAX_BLOCK];
     kar_song *cur;
@@ -121,6 +130,7 @@ struct kar {
     _Atomic(kar_song *) pub_song;
     _Atomic(kar_library *) pub_lib;
     _Atomic uint64_t rt_calls;
+    _Atomic uint32_t keys_rev;           /* bumps when a song's key is found */
     kar_cmd cmds[KAR_CMD_RING];
     _Atomic uint32_t cmd_w, cmd_r;
     kar_status status;
@@ -155,7 +165,19 @@ struct kar {
     int16_t dec_in[DECODE_CHUNK * 2];
     int16_t *dec_out;                /* rs_max_out(DECODE_CHUNK) frames */
     int   dec_out_cap;
+    /* song keys: what keys.txt holds (sorted by path hash), and the song being listened to */
+    struct key_ent *kc;
+    int   kc_n, kc_cap, kc_loaded, kc_file_ok;
+    keyfind_t *kj;
+    int   kj_pcm, kj_next;             /* listening to the loaded song's PCM, or decoding a file; next library entry */
+    uint32_t kj_gen, kj_pos, kj_bytes;
+    char  kj_path[KAR_PATH_MAX];
+    drmp3 kj_mp3;
+    uint8_t *kj_buf;                 /* the file's MP3 while kj_mp3 is open */
+    int16_t kj_in[DECODE_CHUNK * 2];
 };
+
+struct key_ent { uint64_t h; uint32_t bytes; key_map map; };
 
 /* ================================================================ helpers */
 static void sleep_ms(int ms)
@@ -214,8 +236,12 @@ static void rt_sync(kar_t *k)
         k->play_gain = 0.0f;
         k->stop_pending = 0;
         k->ended = 0;
+        k->key_user = 0;                                 /* a new song: its own key */
+        k->key_applied = -2;
         k->rev++;
     }
+    const uint32_t kr = atomic_load_explicit(&k->keys_rev, memory_order_relaxed);
+    if (kr != k->keys_seen) { k->keys_seen = kr; k->rev++; }   /* a song's key was found: the lists show it */
     read_status(k);
 }
 
@@ -276,6 +302,17 @@ void kar_render(kar_t *k, const int16_t *mic_in, int16_t *out, int frames)
     const double t_in = mono_us();
     rt_sync(k);
     k->frames_rendered += (uint64_t)(frames > 0 ? frames : 0);
+    if (k->autokey && !k->key_user && k->cur) {      /* the autotune in the song's key, as it goes */
+        const kar_song *s = k->cur;
+        const int key = atomic_load_explicit(&s->key_ready, memory_order_acquire)
+                        ? kf_key_at(&s->keymap, (uint32_t)((uint64_t)k->pos * 1000u / KAR_SR)) : -1;
+        if (key != k->key_applied) {
+            k->key_applied = key;
+            if (key < 0) k->vp.scale = VT_SCALE_CHROMATIC;
+            else { k->vp.root = key % 12; k->vp.scale = key < 12 ? VT_SCALE_MAJOR : VT_SCALE_MINOR; }
+            k->rev++;
+        }
+    }
     vocal_set(&k->vocal, &k->vp);
     if (k->spk.on != k->vp.speaker) { spk_set(&k->spk, k->vp.speaker); k->spk_seen = 0; }
     const float vg_goal = k->mic_mute ? 0.0f : (k->mix < 0.5f ? 2.0f * k->mix : 1.0f);
@@ -445,9 +482,14 @@ static int set_param_rt(kar_t *k, const char *key, const char *val)
     } else if (!strcmp(key, "vkey")) {
         if ((i = parse_enum(val, k_root_names, 12)) < 0) return -1;
         k->vp.root = i;
+        if (!k->restoring) k->key_user = 1;
     } else if (!strcmp(key, "vscale")) {
         if ((i = parse_enum(val, k_scale_names, 5)) < 0) return -1;
         k->vp.scale = i;
+        if (!k->restoring) k->key_user = 1;
+    } else if (!strcmp(key, "autokey")) {
+        k->autokey = !strcmp(val, "toggle") ? !k->autokey : (atoi(val) != 0 || !kar_strcasecmp(val, "on"));
+        if (k->autokey && !k->restoring) { k->key_user = 0; k->key_applied = -2; }
     } else if (!strcmp(key, "transport")) {
         if (!strcmp(val, "play")) k->playing = k->cur != NULL;
         else if (!strcmp(val, "pause")) k->playing = 0;
@@ -530,6 +572,7 @@ static int set_param_rt(kar_t *k, const char *key, const char *val)
             p = (*ve == '"') ? ve + 1 : ve;
         }
         p = val;
+        k->restoring = 1;
         while ((p = strchr(p, '"')) != NULL) {
             char kk[32], vv[64];
             const char *ke = strchr(p + 1, '"');
@@ -544,11 +587,12 @@ static int set_param_rt(kar_t *k, const char *key, const char *val)
             memcpy(vv, c, (size_t)(ve - c));
             vv[ve - c] = '\0';
             static const char *const restorable[] = { "key", "polish", "tune", "harmony", "echo", "reverb", "mix",
-                                                      "mic_mute", "mic_gain", "vkey", "vscale", "speaker", "blend" };
+                                                      "mic_mute", "mic_gain", "vkey", "vscale", "speaker", "blend", "autokey" };
             for (size_t j = 0; j < sizeof(restorable) / sizeof(restorable[0]); j++)
                 if (strcmp(kk, restorable[j]) == 0) set_param_rt(k, kk, vv);
             p = (*ve == '"') ? ve + 1 : ve;
         }
+        k->restoring = 0;
     } else {
         return -1;
     }
@@ -583,6 +627,12 @@ static int get_param_rt(kar_t *k, const char *key, char *buf, int len)
         int i = atoi(key + 5);
         if (!k->lib || i < 0 || i >= k->lib->count) return -1;
         n = snprintf(buf, (size_t)len, "%s", k->lib->e[i].name);
+    } else if (!strncmp(key, "songkey:", 8)) {
+        /* a song's key: "Am", "" none, "?" not found yet */
+        int i = atoi(key + 8);
+        if (!k->lib || i < 0 || i >= k->lib->count) return -1;
+        const int kk = atomic_load_explicit(&k->lib->keys[i], memory_order_relaxed);
+        n = snprintf(buf, (size_t)len, "%s", kk == KAR_KEY_UNKNOWN ? "?" : kf_name(kk));
     } else if (!strcmp(key, "song_name")) n = snprintf(buf, (size_t)len, "%s", s ? s->name : "");
     else if (!strcmp(key, "meters")) {
         vocal_t *v = &k->vocal;
@@ -611,6 +661,7 @@ static int get_param_rt(kar_t *k, const char *key, char *buf, int len)
     else if (!strcmp(key, "mic_gain")) n = snprintf(buf, (size_t)len, "%.0f", k->vp.mic_gain_db);
     else if (!strcmp(key, "speaker")) n = snprintf(buf, (size_t)len, "%d", k->vp.speaker);
     else if (!strcmp(key, "blend")) n = snprintf(buf, (size_t)len, "%d", k->blend_on);
+    else if (!strcmp(key, "autokey")) n = snprintf(buf, (size_t)len, "%d", k->autokey);
     else if (!strcmp(key, "vkey")) n = snprintf(buf, (size_t)len, "%s", k_root_names[k->vp.root]);
     else if (!strcmp(key, "vscale")) n = snprintf(buf, (size_t)len, "%s", k_scale_names[k->vp.scale]);
     else if (!strncmp(key, "lyrics", 6) && (key[6] == '\0' || key[6] == ':')) {
@@ -642,17 +693,20 @@ static int get_param_rt(kar_t *k, const char *key, char *buf, int len)
     } else if (!strcmp(key, "state")) {
         /* flat object of string values: what the Remote UI and the saved state read */
         char name[KAR_NAME_MAX * 2 + 1], msg[2 * sizeof(k->status_copy) + 1];
+        /* the song's key: "" no song, "?" still listening, "-" no clear key */
+        const char *skey = !s ? "" : !atomic_load_explicit(&s->key_ready, memory_order_acquire) ? "?"
+                         : s->keymap.main < 0 ? "-" : kf_name(s->keymap.main);
         if (kar_json_escape(name, (int)sizeof(name), s ? s->name : "") < 0) name[0] = '\0';
         if (kar_json_escape(msg, (int)sizeof(msg), k->status_copy) < 0) msg[0] = '\0';
         n = snprintf(buf, (size_t)len,
                      "{\"rev\":\"%u\",\"key\":\"%d\",\"preset\":\"%s\",\"polish\":\"%d\",\"tune\":\"%d\","
                      "\"harmony\":\"%s\",\"echo\":\"%d\",\"reverb\":\"%d\",\"mix\":\"%d\",\"mic_mute\":\"%d\","
-                     "\"mic_gain\":\"%.0f\",\"speaker\":\"%d\",\"blend\":\"%d\",\"blendDb\":\"%d\",\"notches\":\"%d\",\"vkey\":\"%s\",\"vscale\":\"%s\",\"playing\":\"%d\",\"pos\":\"%.2f\","
+                     "\"mic_gain\":\"%.0f\",\"speaker\":\"%d\",\"blend\":\"%d\",\"blendDb\":\"%d\",\"autokey\":\"%d\",\"songKey\":\"%s\",\"notches\":\"%d\",\"vkey\":\"%s\",\"vscale\":\"%s\",\"playing\":\"%d\",\"pos\":\"%.2f\","
                      "\"dur\":\"%.2f\",\"song\":\"%d\",\"songs\":\"%d\",\"loading\":\"%d\",\"clash\":\"%d\",\"clashMuted\":\"%d\",\"muteReq\":\"%u\","
                      "\"cdg\":\"%u\",\"name\":\"%s\",\"msg\":\"%s\"",
                      k->rev, k->key_shift, kar_presets[k->preset].name, pct(k->vp.polish), pct(k->vp.tune),
                      kar_harmony_names[k->vp.harmony], pct(k->vp.echo), pct(k->vp.reverb), pct(k->mix), k->mic_mute,
-                     k->vp.mic_gain_db, k->vp.speaker, k->blend_on, k->blend_seen_db, spk_notches(&k->spk), k_root_names[k->vp.root], k_scale_names[k->vp.scale], k->playing, pos_s,
+                     k->vp.mic_gain_db, k->vp.speaker, k->blend_on, k->blend_seen_db, k->autokey, skey, spk_notches(&k->spk), k_root_names[k->vp.root], k_scale_names[k->vp.scale], k->playing, pos_s,
                      dur_s, s ? s->lib_index : -1, k->lib ? k->lib->count : 0, k->status_loading, k->mic_clash,
                      k->mic_clash_muted, k->mute_req, k->web_cdg_seen, name, msg);
         if (n < 0 || n >= len) return -1;
@@ -664,6 +718,17 @@ static int get_param_rt(kar_t *k, const char *key, char *buf, int len)
             memcpy(buf + n, k->lib->list, (size_t)ll);
             n += ll;
             buf[n++] = '"';
+            /* and each song's key, one letter each: a-x (keyfind.h's 0-23), '-' none, '?' not found yet */
+            const int cnt = k->lib->count;
+            if (n + cnt + 14 < len) {
+                memcpy(buf + n, ",\"keys\":\"", 9);
+                n += 9;
+                for (int i = 0; i < cnt; i++) {
+                    const int kk = atomic_load_explicit(&k->lib->keys[i], memory_order_relaxed);
+                    buf[n++] = kk == KAR_KEY_UNKNOWN ? '?' : kk < 0 ? '-' : (char)('a' + kk);
+                }
+                buf[n++] = '"';
+            }
         }
         if (n + 2 > len) return -1;
         buf[n++] = '}';
@@ -729,6 +794,206 @@ static void dec_stop(kar_t *k)
     k->dec_active = 0;
 }
 
+/* ---------------------------------------------------------------- song keys (worker)
+ * keys.txt in the module folder remembers every song's key (by path and size),
+ * so each song is listened to once. The scan runs when the worker has nothing
+ * else to do: the loaded song first (from its PCM, once decoded), then the
+ * library in order (decoding each file on its own). */
+static uint64_t path_hash(const char *s)
+{
+    uint64_t h = 1469598103934665603ull;                         /* FNV-1a */
+    for (; *s; s++) { h ^= (unsigned char)*s; h *= 1099511628211ull; }
+    return h;
+}
+
+static int kc_slot(const kar_t *k, uint64_t h)                   /* first entry with hash >= h */
+{
+    int lo = 0, hi = k->kc_n;
+    while (lo < hi) { const int mid = (lo + hi) / 2; if (k->kc[mid].h < h) lo = mid + 1; else hi = mid; }
+    return lo;
+}
+
+static int kc_find(const kar_t *k, uint64_t h, uint32_t bytes)
+{
+    const int i = kc_slot(k, h);
+    return i < k->kc_n && k->kc[i].h == h && k->kc[i].bytes == bytes ? i : -1;
+}
+
+static void kc_put(kar_t *k, uint64_t h, uint32_t bytes, const key_map *m)
+{
+    const int i = kc_slot(k, h);
+    if (i < k->kc_n && k->kc[i].h == h) { k->kc[i].bytes = bytes; k->kc[i].map = *m; return; }
+    if (k->kc_n == k->kc_cap) {
+        const int nc = k->kc_cap ? k->kc_cap * 2 : 256;
+        struct key_ent *ne = realloc(k->kc, (size_t)nc * sizeof(*ne));
+        if (!ne) return;
+        k->kc = ne;
+        k->kc_cap = nc;
+    }
+    memmove(&k->kc[i + 1], &k->kc[i], (size_t)(k->kc_n - i) * sizeof(*k->kc));
+    k->kc[i].h = h;
+    k->kc[i].bytes = bytes;
+    k->kc[i].map = *m;
+    k->kc_n++;
+}
+
+/* "bytes|main|ms:key,ms:key|path"; later lines win */
+static void kc_load(kar_t *k)
+{
+    k->kc_loaded = 1;
+    char path[KAR_PATH_MAX + 16], line[KAR_PATH_MAX + 256];
+    snprintf(path, sizeof(path), "%s/" KEY_FILE, k->rec_dir);
+    FILE *f = fopen(path, "rb");
+    if (!f) return;
+    if (!fgets(line, sizeof(line), f) || strncmp(line, KEY_HEADER, strlen(KEY_HEADER)) != 0) { fclose(f); return; }
+    k->kc_file_ok = 1;
+    while (fgets(line, sizeof(line), f)) {
+        char *nl = strpbrk(line, "\r\n");
+        if (nl) *nl = '\0';
+        char *p = line, *end;
+        const unsigned long bytes = strtoul(p, &end, 10);
+        if (end == p || *end != '|') continue;
+        p = end + 1;
+        const long main_key = strtol(p, &end, 10);
+        if (end == p || *end != '|' || main_key < -1 || main_key > 23) continue;
+        p = end + 1;
+        key_map m;
+        memset(&m, 0, sizeof(m));
+        m.main = (int8_t)main_key;
+        int ok = 1;
+        while (ok && *p && *p != '|') {
+            const unsigned long ms = strtoul(p, &end, 10);
+            if (end == p || *end != ':') { ok = 0; break; }
+            p = end + 1;
+            const long key = strtol(p, &end, 10);
+            if (end == p || key < -1 || key > 23 || m.n >= KF_SEGS) { ok = 0; break; }
+            m.seg[m.n].ms = (uint32_t)ms;
+            m.seg[m.n].key = (int8_t)key;
+            m.n++;
+            p = end;
+            if (*p == ',') p++;
+        }
+        if (!ok || *p != '|' || !m.n || !p[1]) continue;
+        kc_put(k, path_hash(p + 1), (uint32_t)bytes, &m);
+    }
+    fclose(f);
+}
+
+static void kc_append(kar_t *k, const char *path, uint32_t bytes, const key_map *m)
+{
+    char fp[KAR_PATH_MAX + 16];
+    snprintf(fp, sizeof(fp), "%s/" KEY_FILE, k->rec_dir);
+    FILE *f = fopen(fp, k->kc_file_ok ? "ab" : "wb");             /* an old or missing file starts over */
+    if (!f) return;
+    if (!k->kc_file_ok) fputs(KEY_HEADER "\n", f);
+    fprintf(f, "%u|%d|", bytes, m->main);
+    for (int i = 0; i < m->n; i++) fprintf(f, "%s%u:%d", i ? "," : "", m->seg[i].ms, m->seg[i].key);
+    fprintf(f, "|%s\n", path);
+    k->kc_file_ok = fclose(f) == 0;
+}
+
+/* a song's keys are known: remember them, and tell the library and the loaded song */
+static void key_found(kar_t *k, const char *path, uint32_t bytes, const key_map *m)
+{
+    kc_put(k, path_hash(path), bytes, m);
+    kc_append(k, path, bytes, m);
+    kar_library *lib = k->w_lib;
+    if (lib)
+        for (int i = 0; i < lib->count; i++)
+            if (lib->e[i].bytes == bytes && strcmp(lib->e[i].path, path) == 0)
+                atomic_store_explicit(&lib->keys[i], m->main, memory_order_relaxed);
+    kar_song *s = k->w_song;
+    if (s && !atomic_load_explicit(&s->key_ready, memory_order_relaxed) && strcmp(s->path, path) == 0) {
+        s->keymap = *m;
+        atomic_store_explicit(&s->key_ready, 1, memory_order_release);
+    }
+    atomic_fetch_add_explicit(&k->keys_rev, 1, memory_order_relaxed);
+}
+
+static void kj_stop(kar_t *k)
+{
+    kf_free(k->kj);
+    k->kj = NULL;
+    if (k->kj_buf) { drmp3_uninit(&k->kj_mp3); free(k->kj_buf); k->kj_buf = NULL; }
+}
+
+/* start listening to library entry i from its file; a file that can't be read gets no key */
+static void key_start_file(kar_t *k, int i)
+{
+    const kar_entry *e = &k->w_lib->e[i];
+    snprintf(k->kj_path, sizeof(k->kj_path), "%s", e->path);
+    k->kj_bytes = e->bytes;
+    k->kj_pcm = 0;
+    uint8_t *mp3 = NULL, *cdg = NULL;
+    size_t mp3_len = 0, cdg_len = 0;
+    char err[80];
+    int ok = kar_song_files(e, &mp3, &mp3_len, &cdg, &cdg_len, err, sizeof(err)) == 0;
+    free(cdg);
+    if (ok && !drmp3_init_memory(&k->kj_mp3, mp3, mp3_len, NULL)) ok = 0;
+    else if (ok) {
+        k->kj_buf = mp3;
+        mp3 = NULL;
+        if (k->kj_mp3.channels < 1 || k->kj_mp3.channels > 2 || !(k->kj = kf_new((int)k->kj_mp3.sampleRate))) ok = 0;
+    }
+    free(mp3);
+    if (!ok) {
+        kj_stop(k);
+        key_map none;
+        memset(&none, 0, sizeof(none));
+        none.n = 1;
+        none.main = none.seg[0].key = -1;
+        key_found(k, e->path, e->bytes, &none);
+    }
+}
+
+static int key_step(kar_t *k)
+{
+    if (!k->kj) {
+        kar_song *s = k->w_song;
+        if (s && !atomic_load_explicit(&s->key_ready, memory_order_relaxed) && atomic_load_explicit(&s->done, memory_order_acquire)) {
+            if (!(k->kj = kf_new(KAR_SR))) return 0;               /* the loaded song: from its PCM */
+            k->kj_pcm = 1;
+            k->kj_gen = s->gen;
+            k->kj_pos = 0;
+            k->kj_bytes = s->bytes;
+            snprintf(k->kj_path, sizeof(k->kj_path), "%s", s->path);
+        } else {
+            const kar_library *lib = k->w_lib;
+            while (lib && k->kj_next < lib->count &&
+                   atomic_load_explicit(&lib->keys[k->kj_next], memory_order_relaxed) != KAR_KEY_UNKNOWN) k->kj_next++;
+            if (!lib || k->kj_next >= lib->count) return 0;
+            key_start_file(k, k->kj_next++);
+            if (!k->kj) return 1;
+        }
+    }
+    int fin = 0;
+    if (k->kj_pcm) {
+        const kar_song *s = k->w_song;
+        if (!s || s->gen != k->kj_gen) { kj_stop(k); return 1; }  /* another song now: start again */
+        const uint32_t total = song_total(s);
+        uint32_t n = total > k->kj_pos ? total - k->kj_pos : 0;
+        if (n > KEY_PCM_STEP) n = KEY_PCM_STEP;
+        kf_push(k->kj, s->pcm + 2 * (size_t)k->kj_pos, (int)n, 2);
+        k->kj_pos += n;
+        fin = k->kj_pos >= total;
+    } else {
+        for (int budget = DECODE_STEP; budget > 0;) {
+            const drmp3_uint64 got = drmp3_read_pcm_frames_s16(&k->kj_mp3, DECODE_CHUNK, k->kj_in);
+            if (!got) { fin = 1; break; }
+            kf_push(k->kj, k->kj_in, (int)got, (int)k->kj_mp3.channels);
+            budget -= (int)got;
+        }
+    }
+    if (fin) {
+        key_map m;
+        kf_finish(k->kj, &m, NULL);
+        kj_stop(k);
+        key_found(k, k->kj_path, k->kj_bytes, &m);
+    }
+    if (k->th_on) sleep_ms(KEY_REST_MS);                         /* leave the cores to the Move */
+    return 1;
+}
+
 static void do_rescan(kar_t *k)
 {
     const char *dirs[KAR_DIRS];
@@ -736,6 +1001,12 @@ static void do_rescan(kar_t *k)
     set_status(k, 1, "Scanning songs%s", "");
     kar_library *lib = kar_library_scan(dirs, KAR_DIRS);
     if (!lib) { set_status(k, 0, "Scan failed (out of memory)%s", ""); return; }
+    if (!k->kc_loaded) kc_load(k);
+    for (int i = 0; i < lib->count; i++) {               /* the keys found before */
+        const int c = kc_find(k, path_hash(lib->e[i].path), lib->e[i].bytes);
+        if (c >= 0) atomic_store_explicit(&lib->keys[i], k->kc[c].map.main, memory_order_relaxed);
+    }
+    k->kj_next = 0;
     kar_library *old = k->w_lib;
     k->w_lib = lib;
     if (k->w_song) {                                   /* the song's place may have moved */
@@ -745,6 +1016,7 @@ static void do_rescan(kar_t *k)
         k->w_song->lib_index = at;
     }
     atomic_store_explicit(&k->pub_lib, lib, memory_order_release);
+    atomic_fetch_add_explicit(&k->keys_rev, 1, memory_order_relaxed);
     retire(k, old, 1);
     char msg[48];
     snprintf(msg, sizeof(msg), "%d song%s", lib->count, lib->count == 1 ? "" : "s");
@@ -802,6 +1074,11 @@ static void do_load(kar_t *k, int idx, int autoplay)
     s->cdg_len = (uint32_t)cdg_len;
     s->lib_index = idx;
     snprintf(s->path, sizeof(s->path), "%s", e->path);
+    s->bytes = e->bytes;
+    {
+        const int c = kc_find(k, path_hash(e->path), e->bytes);
+        if (c >= 0) { s->keymap = k->kc[c].map; atomic_store_explicit(&s->key_ready, 1, memory_order_relaxed); }
+    }
     s->gen = ++k->gen_next ? k->gen_next : ++k->gen_next;
     s->autoplay = autoplay;
     s->src_rate = (int)k->mp3.sampleRate;
@@ -1073,6 +1350,7 @@ int kar_worker_step(kar_t *k)
         return 1;
     }
     if (k->dec_active) { dec_step(k); return 1; }
+    if (key_step(k)) return 1;
     return did;
 }
 
@@ -1107,6 +1385,8 @@ kar_t *kar_create(const char *module_dir, const char *extra_dir, int start_threa
     spk_init(&k->spk, k->sr);
     blend_init(&k->blend, k->sr);
     k->blend_on = 1;
+    k->autokey = 1;
+    k->key_applied = -2;
     lim_init(&k->lim, k->sr, -1.0f);
     k->vp = k->vocal.p;
     k->vp.scale = VT_SCALE_CHROMATIC;
@@ -1139,6 +1419,8 @@ void kar_destroy(kar_t *k)
     atomic_store_explicit(&k->quit, 1, memory_order_release);
     if (k->th_on) pthread_join(k->th, NULL);
     dec_stop(k);
+    kj_stop(k);
+    free(k->kc);
     /* the audio thread is gone: everything can go */
     void *seen[MAX_RETIRED + 4];
     int ns = 0;

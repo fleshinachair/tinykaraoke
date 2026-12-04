@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #undef malloc
 #undef calloc
@@ -23,6 +24,7 @@
 #include "vocal.h"
 #include "speaker.h"
 #include "blend.h"
+#include "keyfind.h"
 #include "dsp.h"
 
 /* ---------------------------------------------------------------- alloc hook */
@@ -826,6 +828,167 @@ static void test_blend(void)
     printf("  voice gain: -26 dB voice -> %+.1f dB; word band dip while singing %.1f dB\n", held, sung - ref);
 }
 
+/* key finder: chords of 4 MIDI notes (+ a bass an octave below the first), chord_s each, round and round */
+typedef struct { int n; const int (*ch)[4]; } kf_prog;
+
+static void kf_play(keyfind_t *f, int sr, kf_prog p, float chord_s, float secs, int transpose, float cents)
+{
+    static int16_t buf[2 * 2048];
+    const long total = (long)(secs * (float)sr);
+    const double tune = pow(2.0, cents / 1200.0);
+    for (long t0 = 0; t0 < total; t0 += 2048) {
+        const int n = total - t0 < 2048 ? (int)(total - t0) : 2048;
+        for (int i = 0; i < n; i++) {
+            const double t = (double)(t0 + i) / sr;
+            const int c = (int)(t / chord_s) % p.n;
+            double v = 0.0;
+            for (int j = 0; j < 5; j++) {
+                const int midi = (j < 4 ? p.ch[c][j] : p.ch[c][0] - 12) + transpose;
+                const double hz = 440.0 * pow(2.0, (midi - 69) / 12.0) * tune;
+                for (int h = 1; h <= 4; h++) v += sin(2.0 * M_PI * hz * h * t) / h;
+            }
+            buf[2 * i] = buf[2 * i + 1] = (int16_t)(v * 1500.0);
+        }
+        kf_push(f, buf, n, 2);
+    }
+}
+
+static int kf_run(int sr, kf_prog p, float secs, int transpose, float cents, key_map *m, kf_info *inf)
+{
+    keyfind_t *f = kf_new(sr);
+    if (!f) return -1;
+    kf_play(f, sr, p, 2.0f, secs, transpose, cents);
+    kf_finish(f, m, inf);
+    kf_free(f);
+    return m->main;
+}
+
+static void test_keyfind(void)
+{
+    printf("key finder\n");
+    static const int c_major[4][4] = { { 60, 64, 67, 72 }, { 55, 59, 62, 67 }, { 57, 60, 64, 69 }, { 53, 57, 60, 65 } };   /* C G Am F */
+    static const int a_minor[4][4] = { { 57, 60, 64, 69 }, { 62, 65, 69, 74 }, { 64, 67, 71, 76 }, { 57, 60, 64, 69 } };   /* Am Dm Em Am */
+    static const int dim7[3][4] = { { 60, 63, 66, 69 }, { 61, 64, 67, 70 }, { 62, 65, 68, 71 } };                         /* every note alike */
+    const kf_prog pc = { 4, c_major }, pa = { 4, a_minor }, pd = { 3, dim7 };
+    key_map m;
+    kf_info inf;
+
+    CHECK(kf_run(44100, pc, 60.0f, 0, 0.0f, &m, &inf) == 0 && m.n == 1, "C G Am F: C major (%s, %d sections, r %.2f, margin %.2f)",
+          kf_name(m.main), m.n, inf.r, inf.margin);
+    CHECK(kf_run(48000, pc, 40.0f, 7, 0.0f, &m, &inf) == 7, "the same in G at 48 kHz: %s", kf_name(m.main));
+    CHECK(kf_run(44100, pa, 60.0f, 0, 0.0f, &m, &inf) == 21, "Am Dm Em Am: A minor (%s, r %.2f)", kf_name(m.main), inf.r);
+    CHECK(kf_run(44100, pc, 40.0f, 3, 35.0f, &m, &inf) == 3 && fabsf(inf.tuning_cents - 35.0f) < 8.0f,
+          "Eb tuned 35 cents sharp: %s, tuning %+.0f", kf_name(m.main), inf.tuning_cents);
+    CHECK(kf_run(44100, pc, 40.0f, 0, -45.0f, &m, &inf) == 0, "45 cents flat is still C: %s (tuning %+.0f)", kf_name(m.main), inf.tuning_cents);
+    CHECK(kf_run(44100, pd, 40.0f, 0, 0.0f, &m, &inf) == -1 && m.n == 1 && m.seg[0].key == -1,
+          "every note alike: no key (%s, r %.2f)", kf_name(m.main), inf.r);
+    {   /* nothing at all */
+        keyfind_t *f = kf_new(44100);
+        static int16_t z[44100 * 2];
+        for (int i = 0; i < 5; i++) kf_push(f, z, 44100, 2);
+        kf_finish(f, &m, &inf);
+        kf_free(f);
+        CHECK(m.main == -1 && m.n == 1 && m.seg[0].key == -1 && inf.windows == 0, "silence: no key");
+    }
+    {   /* up a semitone for the last choruses, after a quiet intro */
+        keyfind_t *f = kf_new(44100);
+        static int16_t z[44100 * 2];
+        for (int i = 0; i < 6; i++) kf_push(f, z, 44100, 2);
+        kf_play(f, 44100, pc, 2.0f, 64.0f, 0, 0.0f);
+        kf_play(f, 44100, pc, 2.0f, 40.0f, 1, 0.0f);
+        kf_finish(f, &m, &inf);
+        kf_free(f);
+        CHECK(m.n == 2 && m.seg[0].key == 0 && m.seg[1].key == 1 && m.main == 0 && fabsf(m.seg[1].ms / 1000.0f - 70.0f) < 4.5f,
+              "C, then Db from 70 s: %d sections, %s / %s at %.1f s", m.n, kf_name(m.seg[0].key), m.n > 1 ? kf_name(m.seg[1].key) : "",
+              m.n > 1 ? m.seg[1].ms / 1000.0f : 0.0f);
+        CHECK(kf_key_at(&m, 0) == 0 && kf_key_at(&m, 69000) == 0 && kf_key_at(&m, 80000) == 1, "key at a time");
+    }
+    {   /* a passing chord or two in another key is not a key change */
+        keyfind_t *f = kf_new(44100);
+        kf_play(f, 44100, pc, 2.0f, 40.0f, 0, 0.0f);
+        kf_play(f, 44100, pc, 2.0f, 8.0f, 2, 0.0f);
+        kf_play(f, 44100, pc, 2.0f, 40.0f, 0, 0.0f);
+        kf_finish(f, &m, &inf);
+        kf_free(f);
+        CHECK(m.n == 1 && m.main == 0, "8 s in D inside C: still one key (%d sections, %s)", m.n, kf_name(m.main));
+    }
+    CHECK(!strcmp(kf_name(0), "C") && !strcmp(kf_name(10), "Bb") && !strcmp(kf_name(21), "Am") && !strcmp(kf_name(13), "C#m") &&
+          !strcmp(kf_name(-1), ""), "key names");
+}
+
+/* songs' keys in the engine: found once, remembered in keys.txt, and Key/Scale set from them as the song plays */
+static void test_keys_engine(void)
+{
+    printf("song keys, engine\n");
+    const char *song = "tests/fixtures/songs/Loose Test - Pair.mp3";
+    mkdir_p("build/keys");
+    remove("build/keys/keys.txt");
+    kar_t *k = kar_create("build/keys", "tests/fixtures/songs", 0);
+    char b[2048];
+    kar_worker_step(k);                                                    /* the scan, and no further */
+    CHECK(rt_get(k, "songkey:0", b, sizeof(b)) > 0 && !strcmp(b, "?"), "not listened to yet: \"%s\"", b);
+    drain(k);
+    CHECK(rt_get(k, "songkey:0", b, sizeof(b)) >= 0 && strcmp(b, "?") != 0, "listened to: \"%s\"", b);
+    CHECK(rt_get(k, "songkey:5", b, sizeof(b)) < 0, "songkey out of range");
+    kar_destroy(k);
+    FILE *f = fopen("build/keys/keys.txt", "rb");
+    int lines = 0;
+    while (f && fgets(b, sizeof(b), f)) lines++;
+    if (f) fclose(f);
+    CHECK(lines == 3, "keys.txt: a header and both songs (%d lines)", lines);
+
+    /* a song in C that goes to D minor at 0.5 s (written by hand: the fixture is a 1 s tone) */
+    struct stat st;
+    stat(song, &st);
+    f = fopen("build/keys/keys.txt", "ab");
+    fprintf(f, "%ld|0|0:0,500:14|%s\n", (long)st.st_size, song);
+    fclose(f);
+    k = kar_create("build/keys", "tests/fixtures/songs", 0);
+    drain(k);
+    int idx = -1;
+    for (int i = 0; i < 2; i++) { char nm[256]; snprintf(b, sizeof(b), "song:%d", i); rt_get(k, b, nm, sizeof(nm)); if (!strcmp(nm, "Loose Test - Pair")) idx = i; }
+    snprintf(b, sizeof(b), "songkey:%d", idx);
+    char v[64];
+    CHECK(rt_get(k, b, v, sizeof(v)) > 0 && !strcmp(v, "C"), "remembered: %s", v);
+    CHECK(rt_get(k, "state", b, sizeof(b)) > 0 && strstr(b, "\"autokey\":\"1\"") && strstr(b, "\"keys\":\"") , "state: autokey and the keys");
+    {
+        const char *ks = strstr(b, "\"keys\":\"");
+        CHECK(ks && ks[8 + idx] == 'a', "keys letter for C: %c", ks ? ks[8 + idx] : '?');
+    }
+    snprintf(v, sizeof(v), "%d", idx);
+    rt_set(k, "vscale", "Pentatonic");                                     /* before the song: it's replaced */
+    rt_set(k, "play_song", v);
+    drain(k);
+    int16_t out[2 * 128];
+    static int16_t mic[2 * 128];
+    rt_render(k, mic, out, 128);
+    CHECK(rt_get(k, "vkey", v, sizeof(v)) > 0 && !strcmp(v, "C") && rt_get(k, "vscale", b, sizeof(b)) > 0 && !strcmp(b, "Major"),
+          "playing from 0: %s %s", v, b);
+    CHECK(rt_get(k, "state", b, sizeof(b)) > 0 && strstr(b, "\"songKey\":\"C\""), "state: songKey C");
+    rt_set(k, "seek", "0.6");
+    rt_render(k, mic, out, 128);
+    CHECK(rt_get(k, "vkey", v, sizeof(v)) > 0 && !strcmp(v, "D") && rt_get(k, "vscale", b, sizeof(b)) > 0 && !strcmp(b, "Minor"),
+          "at 0.6 s: %s %s", v, b);
+    rt_set(k, "vscale", "Chromatic");                                      /* the user's hand: it stays */
+    rt_set(k, "seek", "0");
+    rt_render(k, mic, out, 128);
+    CHECK(rt_get(k, "vscale", b, sizeof(b)) > 0 && !strcmp(b, "Chromatic"), "the user's scale stays for the song: %s", b);
+    rt_set(k, "autokey", "1");                                             /* asking again: back to the song's */
+    rt_render(k, mic, out, 128);
+    CHECK(rt_get(k, "vscale", b, sizeof(b)) > 0 && !strcmp(b, "Major"), "auto key again: %s", b);
+    rt_set(k, "autokey", "0");
+    rt_set(k, "seek", "0.6");
+    rt_render(k, mic, out, 128);
+    CHECK(rt_get(k, "vscale", b, sizeof(b)) > 0 && !strcmp(b, "Major") && rt_get(k, "autokey", v, sizeof(v)) > 0 && !strcmp(v, "0"),
+          "auto key off: left alone (%s)", b);
+    rt_set(k, "autokey", "1");
+    rt_set(k, "state", "{\"vkey\":\"F\",\"vscale\":\"Dorian\"}");          /* a restore is not the user's hand */
+    rt_render(k, mic, out, 128);
+    CHECK(rt_get(k, "vkey", v, sizeof(v)) > 0 && !strcmp(v, "D") && rt_get(k, "vscale", b, sizeof(b)) > 0 && !strcmp(b, "Minor"),
+          "a restore doesn't stop auto key: %s %s", v, b);
+    kar_destroy(k);
+}
+
 /* the pads: count-in arithmetic, and the mic meter */
 static void test_pads(void)
 {
@@ -971,7 +1134,11 @@ static void test_real_songs(void)
         snprintf(key, sizeof(key), "song:%d", i);
         rt_get(k, key, name, sizeof(name));
         float dur = status_f(k, 3);
-        printf("  %-40s %.1f s\n", name, dur);
+        char sk[16];
+        snprintf(key, sizeof(key), "songkey:%d", i);
+        rt_get(k, key, sk, sizeof(sk));
+        printf("  %-40s %.1f s, key %s\n", name, dur, sk[0] ? sk : "none");
+        CHECK(strcmp(sk, "?") != 0, "%s: its key was looked for", name);
         CHECK(dur > 30.0f, "%s decoded to %.1f s", name, dur);
         {   /* the count-in to the first line (10-15 s in): all 8 pads, then 1; nothing over the title card */
             int seen8 = 0, seen1 = 0, at0 = -1;
@@ -1044,6 +1211,8 @@ int main(void)
     test_cdg();
     test_lyrics_engine();
     test_pads();
+    test_keyfind();
+    test_keys_engine();
     test_real_songs();
     printf("%d checks, %d failed\n", g_checks, g_fails);
     return g_fails ? 1 : 0;

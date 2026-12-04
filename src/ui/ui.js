@@ -63,6 +63,7 @@ const pending = {};
 let browsing = false, cursor = 0;
 const names = new Map();
 let namesCount = -1;
+const keyTags = new Map();                   /* song index -> its key ("Am"; "" none, "?" not found yet); asked again on a new rev */
 let songName = "";
 let marquee = 0;
 
@@ -121,6 +122,7 @@ function pollStatus() {
     };
     if (next.song !== st.song) songName = getp("song_name") || "";
     if (next.count !== namesCount) { names.clear(); namesCount = next.count; if (cursor >= next.count) cursor = Math.max(0, next.count - 1); }
+    if (rev !== st.rev) keyTags.clear();    /* a key found bumps rev */
     if (rev !== st.rev || next.pos !== st.pos) dirty = true;
     st = next;
     setButtonLED(MovePlay, st.playing ? WhiteLedBright : WhiteLedDim);
@@ -281,6 +283,12 @@ function padPress(i) {
 function songAt(i) {
     if (!names.has(i)) names.set(i, getp("song:" + i) || "?");
     return names.get(i);
+}
+
+function keyAt(i) {
+    if (!keyTags.has(i)) { const v = getp("songkey:" + i); keyTags.set(i, v === null ? "?" : v); }
+    const v = keyTags.get(i);
+    return v === "?" ? "" : v;
 }
 
 /* ------------------------------------------------------------------ other slots on the mic */
@@ -553,8 +561,9 @@ function drawBigSong() {
     const [artist, title0] = splitName(songAt(cursor));
     const title = title0 || artist;
     const here = cursor === st.song;
-    /* a small line: the artist, and where we are (inverted on the song that is playing) */
-    const pos = (cursor + 1) + "/" + st.count;
+    /* a small line: the artist, the song's key, and where we are (inverted on the song that is playing) */
+    const key = keyAt(cursor);
+    const pos = (key ? key + "  " : "") + (cursor + 1) + "/" + st.count;
     if (here) fill_rect(0, 0, W, 10, 1);
     const pw = text_width(pos);
     print(W - pw - 1, 1, pos, here ? 0 : 1);

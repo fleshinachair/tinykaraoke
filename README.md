@@ -27,7 +27,7 @@ If a Schwung slot is also using the mic (for example Line In with effects), you 
 
 | Control | Does |
 |---|---|
-| Jog wheel | Turn: browse songs (one at a time, the title as big as fits; disc codes like `VSPH04-611` are left off). Click: load the song (it plays) / play-pause |
+| Jog wheel | Turn: browse songs (one at a time, the title as big as fits, the song's key beside its number; disc codes like `VSPH04-611` are left off). Click: load the song (it plays) / play-pause |
 | Play | Play / pause. **Shift + Play**: stop and rewind |
 | Back | Close the song list. **Shift + Back**: speaker mode on / off |
 | Menu | Lyrics (full screen) / song info. **Shift + Menu**: rescan the song folders |
@@ -42,7 +42,7 @@ If a Schwung slot is also using the mic (for example Line In with effects), you 
 | Touch a knob | Shows its value. **Shift + touch**: reset it |
 | Shift + Volume + Jog click | Exit (Schwung's own escape) |
 
-Pitch Tune and the +3rd / +5th harmonies are chromatic until you set a key and scale in the browser remote.
+Pitch Tune and the +3rd / +5th harmonies follow the song's key (see **Auto key**), or the key and scale you set in the browser remote.
 
 ## Pads
 
@@ -65,6 +65,17 @@ On unless you turn it off (the **Auto blend** button in the browser remote). It 
 - **Room for the words:** while you sing, the music dips by 4 dB around 2.5 kHz, where words carry, so you don't fight the guide melody or backing vocals. The music doesn't sound quieter, and it comes back within half a second of you stopping.
 
 The Mix knob still sets the balance on top of that.
+
+## Auto key
+
+On unless you turn it off (the **Auto key** button in the browser remote). TinyKaraoke listens to every song once to find its key: in the background, one song after another, after it starts (the song playing goes first). The key is worked out from the track itself, so a backing track recorded in a different key from the original record still gets the right one. Keys found are kept in `keys.txt` in TinyKaraoke's folder, so each song is only listened to once; a song you import or replace is listened to when it arrives.
+
+- The song book (on the Move and in the browser) shows each song's key.
+- When a song plays, the tuning key and scale are set to it, and follow any key change partway through (the last chorus going up, say).
+- A song without a clear key (very chromatic, modal, or spoken) stays chromatic, and so does a song still being listened to.
+- Pick a key or scale yourself in the browser and it stays for the rest of that song.
+
+A major key and its relative minor (C and Am) have the same notes, so even where the name could go either way, the tuning is the same.
 
 ## Speaker mode
 
