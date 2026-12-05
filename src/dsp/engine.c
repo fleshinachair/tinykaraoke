@@ -49,18 +49,18 @@
 #define SH_XF          441             /* 10 ms crossfade between the original and a shifted ring */
 
 /* ---------------------------------------------------------------- presets
- *               polish tune  harmony            echo  reverb shift form follow tight echoL echoR fb */
+ *               polish tune  harmony            echo  reverb shift form follow tight echoL echoR fb   vocoder */
 const kar_preset kar_presets[KAR_PRESETS] = {
-    { "Clean Studio",     0.50f, 0.20f, KAR_HARM_OFF,      0.10f, 0.25f,  0, 0, 0, 0,    110, 165, 0.15f },
-    { "Classic Pub K",    0.40f, 0.00f, KAR_HARM_OFF,      0.45f, 0.35f,  0, 0, 0, 0,    230, 340, 0.35f },
-    { "Arena Ballad",     0.60f, 0.30f, KAR_HARM_OFF,      0.25f, 0.70f,  0, 0, 0, 0,    320, 470, 0.35f },
-    { "Pop Polish",       0.75f, 0.50f, KAR_HARM_OFF,      0.15f, 0.30f,  0, 0, 0, 0,    95,  140, 0.15f },
-    { "90s Hard Tune",    0.60f, 1.00f, KAR_HARM_OFF,      0.15f, 0.25f,  0, 0, 0, 0.6f, 120, 180, 0.20f },
-    { "Octave Duet",      0.50f, 0.40f, KAR_HARM_OCT_DOWN, 0.10f, 0.30f,  0, 0, 0, 0,    110, 165, 0.15f },
-    /* Vocoder: a robotic stand-in (hard snap, buzzy grains, a fifth) until TinyVoice's vocoder is wired in */
-    { "Vocoder",          0.60f, 1.00f, KAR_HARM_FIFTH,    0.10f, 0.20f,  0, -2, 0, 1.0f, 110, 165, 0.10f },
+    { "Clean Studio",     0.50f, 0.20f, KAR_HARM_OFF,      0.10f, 0.25f,  0, 0, 0, 0,    110, 165, 0.15f, 0 },
+    { "Classic Pub K",    0.40f, 0.00f, KAR_HARM_OFF,      0.45f, 0.35f,  0, 0, 0, 0,    230, 340, 0.35f, 0 },
+    { "Arena Ballad",     0.60f, 0.30f, KAR_HARM_OFF,      0.25f, 0.70f,  0, 0, 0, 0,    320, 470, 0.35f, 0 },
+    { "Pop Polish",       0.75f, 0.50f, KAR_HARM_OFF,      0.15f, 0.30f,  0, 0, 0, 0,    95,  140, 0.15f, 0 },
+    { "90s Hard Tune",    0.60f, 1.00f, KAR_HARM_OFF,      0.15f, 0.25f,  0, 0, 0, 0.6f, 120, 180, 0.20f, 0 },
+    { "Octave Duet",      0.50f, 0.40f, KAR_HARM_OCT_DOWN, 0.10f, 0.30f,  0, 0, 0, 0,    110, 165, 0.15f, 0 },
+    /* Vocoder: TinyVoice's vocoder playing your note in the key, a third above on the chords, and the chord's root */
+    { "Vocoder",          0.60f, 1.00f, KAR_HARM_THIRD,    0.15f, 0.25f,  0, 0, 0, 0,    110, 165, 0.15f, 1 },
     /* Monster by default; turn Harmony/Formant to "Formant +" for Chipmunk */
-    { "Monster/Chipmunk", 0.50f, 0.30f, KAR_HARM_OFF,      0.10f, 0.25f,  0, 0, 7, 0,    110, 165, 0.15f },
+    { "Monster/Chipmunk", 0.50f, 0.30f, KAR_HARM_OFF,      0.10f, 0.25f,  0, 0, 7, 0,    110, 165, 0.15f, 0 },
 };
 
 const char *const kar_harmony_names[KAR_HARM_COUNT] = { "Off", "-1 Oct", "+3rd", "+5th", "Formant -", "Formant +" };
@@ -356,6 +356,7 @@ static void apply_preset(kar_t *k, int i)
     k->vp.echo_ms_l = p->echo_ms_l;
     k->vp.echo_ms_r = p->echo_ms_r;
     k->vp.echo_fb = p->echo_fb;
+    k->vp.vocoder = p->vocoder;
 }
 
 static uint32_t song_total(const kar_song *s)

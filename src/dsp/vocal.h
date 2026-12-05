@@ -6,6 +6,9 @@
  *              -> PITCH: TinyVoice's tracker (cher) + two TD-PSOLA voices (psola):
  *                        lead = corrected / shifted / formant-moved voice,
  *                        harmony = a second voice an interval away (-1 oct, 3rd, 5th)
+ *                 or VOCODER (vocoder preset): TinyVoice's 16-band vocoder (daft), its synth
+ *                        playing the sung note snapped to the key, the harmony note and the
+ *                        chord's root, levelled to the dry voice
  *              -> ECHO (stereo slapback, send) + REVERB (TinyVoice's plate, send)
  *              -> stereo vocal bus
  *
@@ -16,6 +19,7 @@
 #define TINYKARAOKE_VOCAL_H
 
 #include "cher.h"
+#include "daft.h"
 #include "psola.h"
 #include "verb.h"
 #include "kar_util.h"
@@ -44,6 +48,7 @@ typedef struct {
     float follow_st;       /* >0: the Formant options also shift pitch this far, same direction (Monster / Chipmunk) */
     float tight;           /* 0..1 PSOLA hard-tune character */
     float echo_ms_l, echo_ms_r, echo_fb;
+    int   vocoder;         /* 1: the vocoder replaces the PSOLA voices (Pitch Tune = how hard its notes snap) */
     int   speaker;         /* speaker mode (speaker.h): higher low cut, less make-up, shorter tails */
 } vocal_params;
 
@@ -66,6 +71,14 @@ typedef struct {
     float psola_mix, psola_goal;      /* 0 = dry voice, 1 = through PSOLA */
     float harm_mix;                   /* smoothed harmony level */
     float harm_interval;              /* semitones, smoothed only by note changes */
+
+    /* vocoder */
+    daft_t voc;
+    int   voc_live;                   /* running (it is re-initialised when it starts again) */
+    float voc_mix;                    /* 0 = the PSOLA path, 1 = the vocoder */
+    int   voc_note;                   /* the carrier's lead note, held through consonants and breaths, -1 none yet */
+    float voc_in_ms, voc_out_ms, voc_gain;   /* level match: the dry voice's power, the vocoder's, the gain */
+    float voc_in_pk, voc_pk_gain;     /* peak guard: the dry voice's peak, and the cut that keeps the vocoder under it */
 
     /* echo */
     float echo_buf[2][VOC_ECHO_N];
@@ -92,6 +105,10 @@ void vocal_process(vocal_t *v, const float *in, float *out_l, float *out_r, int 
  * one after (+5th), so lead and harmony make the chord; a lead off the chord, or no chord, gets
  * the scale's third or fifth. */
 int  vocal_harmony_interval(int harmony, int note, int root, int scale, int chord);
+/* The vocoder's carrier for a lead note (exposed for tests): up to 3 MIDI notes, -1 unused:
+ * the lead, the harmony (as vocal_harmony_interval) and the chord's root at least a fourth
+ * under the lead. */
+void vocal_vocoder_notes(int lead, int harmony, int root, int scale, int chord, int notes[3]);
 
 #ifdef __cplusplus
 }

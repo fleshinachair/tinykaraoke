@@ -10,6 +10,16 @@
 #define HARM_PAN       0.35f     /* harmony sits a little to the right, lead centre */
 #define ECHO_LP_HZ     3500.0f
 #define ECHO_HP_HZ     180.0f
+#define VOC_VEL_LEAD   110       /* the carrier's voices (MIDI velocity: its amplitude) */
+#define VOC_VEL_HARM   80
+#define VOC_VEL_BASS   64
+#define VOC_FORMANT_ST 4.0f      /* Formant - / + on the vocoder: a bigger / smaller robot */
+#define VOC_GLIDE_MS   150.0f    /* the carrier's glide at Pitch Tune 0 (none at 100%) */
+#define VOC_LEVEL_S    0.3f      /* level match: the dry voice and the vocoder measured over this */
+#define VOC_GAIN_MIN   0.03f
+#define VOC_GAIN_MAX   3.0f
+#define VOC_PK_HOLD_MS 150.0f    /* peak guard: the dry voice's peak falls back over this */
+#define VOC_PK_REL_MS  40.0f     /* and the guard lets go over this */
 
 void vocal_init(vocal_t *v, float sr)
 {
@@ -19,6 +29,9 @@ void vocal_init(vocal_t *v, float sr)
     cher_set_auto(&v->cher, 1);
     psola_init(&v->lead);
     psola_init(&v->harm);
+    daft_init(&v->voc, sr);
+    v->voc_note = -1;
+    v->voc_gain = 1.0f;
     verb_init(&v->verb, sr);
     v->comp_gr = 1.0f;
     v->ds_gain = 1.0f;
@@ -55,6 +68,20 @@ int vocal_harmony_interval(int harmony, int note, int root, int scale, int chord
     }
 }
 
+void vocal_vocoder_notes(int lead, int harmony, int root, int scale, int chord, int notes[3])
+{
+    notes[0] = notes[1] = notes[2] = -1;
+    if (lead < 0) return;
+    notes[0] = lead;
+    if (harmony == KAR_HARM_OCT_DOWN || harmony == KAR_HARM_THIRD || harmony == KAR_HARM_FIFTH)
+        notes[1] = lead + vocal_harmony_interval(harmony, lead, root, scale, chord);
+    if (chord >= 0) {
+        int b = lead - 5;                          /* the chord's root, a fourth or more under the lead */
+        while (b >= 0 && b % 12 != chord % 12) b--;
+        if (b >= 28) notes[2] = b;                 /* not below E1 */
+    }
+}
+
 void vocal_set(vocal_t *v, const vocal_params *np)
 {
     vocal_params p = *np;
@@ -72,6 +99,7 @@ void vocal_set(vocal_t *v, const vocal_params *np)
     p.echo_fb = kar_clampf(p.echo_fb, 0.0f, 0.7f);
     p.tight = kar_clampf(p.tight, 0.0f, 1.0f);
     p.speaker = p.speaker ? 1 : 0;
+    p.vocoder = p.vocoder ? 1 : 0;
     if (p.speaker && p.echo_fb > 0.2f) p.echo_fb = 0.2f;      /* repeats feed the room too */
 
     const float sr = v->sr;
@@ -166,8 +194,39 @@ void vocal_process(vocal_t *v, const float *in, float *out_l, float *out_r, int 
         shift -= p->follow_st;
         formant -= 5.0f;
     }
-    int harm_on = (p->harmony == KAR_HARM_OCT_DOWN || p->harmony == KAR_HARM_THIRD || p->harmony == KAR_HARM_FIFTH);
-    v->psola_goal = (p->tune > 0.0f || shift != 0.0f || formant != 0.0f || harm_on) ? 1.0f : 0.0f;
+    const int voc = p->vocoder;
+    int harm_on = !voc && (p->harmony == KAR_HARM_OCT_DOWN || p->harmony == KAR_HARM_THIRD || p->harmony == KAR_HARM_FIFTH);
+    v->psola_goal = !voc && (p->tune > 0.0f || shift != 0.0f || formant != 0.0f || harm_on) ? 1.0f : 0.0f;
+
+    /* the vocoder: started fresh, its carrier set once a block from the tracker's last note */
+    if (voc && !v->voc_live) {
+        daft_init(&v->voc, sr);
+        v->voc_live = 1;
+        v->voc_note = -1;
+        v->voc_in_ms = v->voc_out_ms = 0.0f;
+        v->voc_gain = 1.0f;
+        v->voc_in_pk = 0.0f;
+        v->voc_pk_gain = 1.0f;
+    }
+    if (v->voc_live) {
+        float vf = p->formant_st;
+        if (p->harmony == KAR_HARM_FORMANT_DOWN) vf -= VOC_FORMANT_ST;
+        if (p->harmony == KAR_HARM_FORMANT_UP)   vf += VOC_FORMANT_ST;
+        const float t = 1.0f - p->tune;
+        daft_set_params(&v->voc, 0, 8.0f, VOC_GLIDE_MS * t * t, 0.5f, 0.0f, 0.6f, vf, -60.0f);
+        daft_set_auto(&v->voc, 1);
+        daft_set_beauty(&v->voc, 0.3f);
+        daft_set_stereo(&v->voc, 0.3f, 0.3f);
+        daft_set_drone_root(&v->voc, p->root);         /* before the first sung note: root, fifth and octave */
+        if (c->voiced && c->note >= 0) v->voc_note = c->note;
+        int notes[3];
+        vocal_vocoder_notes(v->voc_note, p->harmony, p->root, p->scale, p->chord, notes);
+        static const int vel[3] = { VOC_VEL_LEAD, VOC_VEL_HARM, VOC_VEL_BASS };
+        for (int s = 0; s < 3; s++) daft_set_voice(&v->voc, s, notes[s], vel[s]);
+    }
+    const float voc_goal = voc ? 1.0f : 0.0f;
+    const float lvl_k = kar_onepole_coef(VOC_LEVEL_S * 1000.0f, sr), gain_k = kar_onepole_coef(50.0f, sr);
+    const float pk_fall = 1.0f - kar_onepole_coef(VOC_PK_HOLD_MS, sr), pk_rel = kar_onepole_coef(VOC_PK_REL_MS, sr);
     const float strength = kar_clampf(p->tune / 0.35f, 0.0f, 1.0f);
     const float formant_ratio = powf(2.0f, formant / 12.0f);
     const float xf = kar_onepole_coef(25.0f, sr);
@@ -210,6 +269,33 @@ void vocal_process(vocal_t *v, const float *in, float *out_l, float *out_r, int 
         float l = lead + harm * (1.0f - HARM_PAN);
         float r = lead + harm * (1.0f + HARM_PAN);
         float mono = lead + harm;
+
+        v->voc_mix += xf * (voc_goal - v->voc_mix);
+        if (v->voc_live) {
+            float vl, vr;
+            daft_process_lr(&v->voc, x, &vl, &vr);
+            if (v->voc.gate_open) {                    /* as loud as the dry voice would be: Auto blend and Mix still hold */
+                const float m = 0.5f * (vl + vr);
+                v->voc_in_ms = kar_flush(v->voc_in_ms + lvl_k * (x * x - v->voc_in_ms));
+                v->voc_out_ms = kar_flush(v->voc_out_ms + lvl_k * (m * m - v->voc_out_ms));
+                if (v->voc_out_ms > 1e-10f) {
+                    const float g = kar_clampf(sqrtf(v->voc_in_ms / v->voc_out_ms), VOC_GAIN_MIN, VOC_GAIN_MAX);
+                    v->voc_gain += gain_k * (g - v->voc_gain);
+                }
+            }
+            /* peak guard: a vocoder's crest is far above a voice's (phrase starts most), so its peaks are
+             * kept under the dry voice's own; the output limiter then sees what the voice would give it */
+            const float ax = fabsf(x);
+            v->voc_in_pk = kar_flush(ax > v->voc_in_pk ? ax : v->voc_in_pk * pk_fall);
+            const float o = fmaxf(fabsf(vl), fabsf(vr)) * v->voc_gain;
+            v->voc_pk_gain += pk_rel * (1.0f - v->voc_pk_gain);
+            if (o * v->voc_pk_gain > v->voc_in_pk && o > 1e-6f) v->voc_pk_gain = v->voc_in_pk / o;
+            const float w = v->voc_mix * v->voc_gain * v->voc_pk_gain, dry = 1.0f - v->voc_mix;
+            l = l * dry + vl * w;
+            r = r * dry + vr * w;
+            mono = mono * dry + 0.5f * (vl + vr) * w;
+            if (!voc && v->voc_mix < 0.0005f) { v->voc_live = 0; v->voc_mix = 0.0f; }
+        }
 
         /* echo: stereo slapback with a darkened, thinned feedback path */
         float e_out[2];

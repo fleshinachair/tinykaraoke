@@ -71,6 +71,7 @@ typedef struct {
     float echo, reverb;
     float shift_st, formant_st, follow_st, tight;
     float echo_ms_l, echo_ms_r, echo_fb;
+    int   vocoder;
 } kar_preset;
 
 extern const kar_preset kar_presets[KAR_PRESETS];

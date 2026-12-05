@@ -307,6 +307,116 @@ static void test_vocal(void)
     free(l); free(r);
 }
 
+/* A voice-like tone: 10 harmonics at 1/k, peak about amp; silent from n_tone on. Continues g_v
+ * unless fresh. Returns the input's RMS over [from, n_tone). */
+static double voc_feed(const vocal_params *p, int fresh, float freq, float amp, int n_tone, int n, int from, float *ol, float *or_)
+{
+    if (fresh) vocal_init(&g_v, SR);
+    vocal_set(&g_v, p);
+    float in[256];
+    double ss = 0;
+    long cnt = 0;
+    for (int i = 0; i < n; i += 256) {
+        int m = n - i < 256 ? n - i : 256;
+        for (int j = 0; j < m; j++) {
+            float x = 0.0f;
+            if (i + j < n_tone)
+                for (int h = 1; h <= 10; h++) x += sinf(2.0f * (float)M_PI * freq * (float)h * (float)(i + j) / SR) / (float)h;
+            in[j] = x * amp * (1.0f / 1.85f);
+            if (i + j >= from && i + j < n_tone) { ss += (double)in[j] * in[j]; cnt++; }
+        }
+        g_in_rt = 1;
+        vocal_process(&g_v, in, ol + i, or_ + i, m);
+        g_in_rt = 0;
+    }
+    return cnt ? sqrt(ss / (double)cnt) : 0.0;
+}
+
+static void test_vocoder(void)
+{
+    printf("vocoder\n");
+    /* the carrier's notes */
+    {
+        int nt[3];
+        vocal_vocoder_notes(55, KAR_HARM_OFF, 0, VT_SCALE_MAJOR, 0, nt);
+        CHECK(nt[0] == 55 && nt[1] == -1 && nt[2] == 48, "G over C: G3 + C3 (%d %d %d)", nt[0], nt[1], nt[2]);
+        vocal_vocoder_notes(55, KAR_HARM_THIRD, 0, VT_SCALE_MAJOR, -1, nt);
+        CHECK(nt[0] == 55 && nt[1] == 59 && nt[2] == -1, "+3rd in C, no chord: B3 (%d %d %d)", nt[0], nt[1], nt[2]);
+        vocal_vocoder_notes(64, KAR_HARM_FIFTH, 0, VT_SCALE_MAJOR, 21, nt);
+        CHECK(nt[0] == 64 && nt[1] == 72 && nt[2] == 57, "E over Am, +5th: C5 (the second chord note up), bass A3 (%d %d %d)", nt[0], nt[1], nt[2]);
+        vocal_vocoder_notes(64, KAR_HARM_OCT_DOWN, 0, VT_SCALE_MAJOR, -1, nt);
+        CHECK(nt[1] == 52, "-1 Oct: %d", nt[1]);
+        vocal_vocoder_notes(31, KAR_HARM_OFF, 0, VT_SCALE_MAJOR, 0, nt);
+        CHECK(nt[0] == 31 && nt[2] == -1, "no bass under E1: %d", nt[2]);
+        vocal_vocoder_notes(-1, KAR_HARM_THIRD, 0, VT_SCALE_MAJOR, 0, nt);
+        CHECK(nt[0] == -1 && nt[1] == -1 && nt[2] == -1, "nothing sung yet: no notes (the drone plays)");
+    }
+
+    const int n = 2 * 44100, half = n / 2;
+    float *l = malloc(sizeof(float) * n), *r = malloc(sizeof(float) * n);
+    vocal_params p;
+    memset(&p, 0, sizeof(p));
+    p.root = 0; p.scale = VT_SCALE_MAJOR; p.chord = -1;
+    p.echo_ms_l = 110; p.echo_ms_r = 165; p.echo_fb = 0.2f;
+    p.vocoder = 1; p.tune = 1.0f;
+
+    /* 205 Hz sung in C major: the vocoder plays G3 (196 Hz), not the voice's own pitch */
+    const double in_rms = voc_feed(&p, 1, 205.0f, 0.3f, n, n, half, l, r);
+    const double g196 = hann_db(l + half, 16384, 196.0), g205 = hann_db(l + half, 16384, 205.0);
+    CHECK(g196 - g205 > 20.0, "vocoder on G3: 196 Hz %.1f dB, 205 Hz %.1f dB", g196, g205);
+    CHECK(g_v.voc_live == 1 && g_v.voc_note == 55, "voc live, note %d (want 55)", g_v.voc_note);
+    /* as loud as the dry voice */
+    {
+        double s = 0;
+        for (int i = half; i < n; i++) s += 0.25 * (double)(l[i] + r[i]) * (l[i] + r[i]);
+        const double db = 20 * log10(sqrt(s / (n - half)) / in_rms);
+        CHECK(fabs(db) < 3.0, "vocoder level %.1f dB from the dry voice", db);
+    }
+    const double off494 = hann_db(l + half, 16384, 493.88), off523 = hann_db(l + half, 16384, 523.25);
+
+    /* +3rd: B3 joins (seen at its 2nd harmonic, where the voice has a band open) */
+    p.harmony = KAR_HARM_THIRD;
+    voc_feed(&p, 1, 205.0f, 0.3f, n, n, half, l, r);
+    const double th494 = hann_db(l + half, 16384, 493.88);
+    CHECK(th494 - off494 > 12.0, "+3rd adds B3: 494 Hz %.1f dB (off %.1f)", th494, off494);
+    p.harmony = KAR_HARM_OFF;
+
+    /* a C major chord in the song: its root under the lead (C3, at its 4th harmonic) */
+    p.chord = 0;
+    voc_feed(&p, 1, 205.0f, 0.3f, n, n, half, l, r);
+    const double ch523 = hann_db(l + half, 16384, 523.25);
+    CHECK(ch523 - off523 > 12.0, "chord root C3: 523 Hz %.1f dB (no chord %.1f)", ch523, off523);
+    p.chord = -1;
+
+    /* silent once the voice stops */
+    voc_feed(&p, 1, 205.0f, 0.3f, half, n, 0, l, r);
+    {
+        float mx = 0;
+        for (int i = n - 11025; i < n; i++) mx = fmaxf(mx, fmaxf(fabsf(l[i]), fabsf(r[i])));
+        CHECK(mx < 1e-6f, "after the voice: %.2g", mx);
+    }
+
+    /* another preset: back to the voice, and the vocoder stops running */
+    p.vocoder = 0; p.tune = 0.0f;
+    voc_feed(&p, 0, 226.0f, 0.3f, n, n, 0, l, r);
+    {
+        const float f0 = pitch_of(l + half, 8192, SR, 80, 800);
+        CHECK(g_v.voc_live == 0 && fabsf(f0 - 226.0f) < 1.5f, "vocoder off: live %d, voice at %.1f Hz", g_v.voc_live, f0);
+    }
+
+    /* loud, every option: finite and bounded */
+    p.vocoder = 1; p.tune = 0.5f; p.polish = 1; p.echo = 1; p.reverb = 1; p.mic_gain_db = 24; p.harmony = KAR_HARM_FORMANT_UP; p.chord = 12;
+    voc_feed(&p, 1, 150.0f, 0.9f, n, n, 0, l, r);
+    {
+        int bad = 0;
+        float mx = 0;
+        for (int i = 0; i < n; i++) { if (!isfinite(l[i]) || !isfinite(r[i])) bad++; mx = fmaxf(mx, fmaxf(fabsf(l[i]), fabsf(r[i]))); }
+        CHECK(bad == 0 && mx < 16.0f, "vocoder full settings (a peak-14 input): %d non-finite, peak %.2f", bad, mx);
+    }
+    CHECK(g_rt_allocs == 0, "the vocoder allocated %d times", g_rt_allocs);
+    free(l); free(r);
+}
+
 /* ================================================================ library */
 static void spk_run(spk_t *s, float *l, float *r, int n)
 {
@@ -1869,6 +1979,7 @@ int main(void)
     test_resampler();
     test_limiter();
     test_vocal();
+    test_vocoder();
     test_speaker();
     test_blend();
     test_library();

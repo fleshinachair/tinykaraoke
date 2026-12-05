@@ -87,7 +87,9 @@ int main(int argc, char **argv)
         snprintf(key, sizeof(key), "%d", s);
         double tl = now_us();
         api->set_param(inst, "play_song", key);
-        api->set_param(inst, "preset", "90s Hard Tune");
+        /* the costliest voices, in turn: two PSOLA voices, or the vocoder (its synth on three notes) */
+        const char *preset = s % 2 ? "Vocoder" : "90s Hard Tune";
+        api->set_param(inst, "preset", preset);
         api->set_param(inst, "harmony", "+5th");
         api->set_param(inst, "echo", "60");
         api->set_param(inst, "reverb", "60");
@@ -128,8 +130,8 @@ int main(int argc, char **argv)
             if (sleep_left > 0) usleep((useconds_t)sleep_left);
         }
         api->get_param(inst, "status", buf, sizeof(buf));
-        printf("%-30s wall avg %4.0f worst %4.0f us (block %d) | cpu avg %4.0f worst %4.0f us (block %d) | playing after %3.0f ms, peak %5.0f\n",
-               name, sum / blocks, worst, worst_block, cpu_sum / blocks, cpu_worst, cpu_worst_block, first_sound, peak);
+        printf("%-30s %-13s wall avg %4.0f worst %4.0f us (block %d) | cpu avg %4.0f worst %4.0f us (block %d) | playing after %3.0f ms, peak %5.0f\n",
+               name, preset, sum / blocks, worst, worst_block, cpu_sum / blocks, cpu_worst, cpu_worst_block, first_sound, peak);
         printf("  status %s\n", buf);
         if (tk_key) {
             printf("  shifted: waited %d blocks while playing, %d after the key change\n", waits, waits_change);

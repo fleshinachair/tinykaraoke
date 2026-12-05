@@ -57,6 +57,14 @@ If a Schwung slot is also using the mic (for example Line In with effects), you 
 
 Pitch Tune and the +3rd / +5th harmonies follow the song's key (see **Auto key**), or the key and scale you set in the browser remote. The harmonies also follow the song's chords.
 
+## Vocoder
+
+The **Vocoder** preset turns your voice into a synth that sings your words: TinyVoice's 16-band vocoder, its synth playing the note you sing snapped to the song's key, a harmony note, and the chord's root underneath, so the robot sings in tune with the song (it follows the chords, see **Auto key**).
+
+- Knob 5 **Harmony** picks the synth's second note: **+3rd** (the preset's), **+5th**, **−1 Oct** or **Off** (just your note and the chord's root). **Formant −** / **Formant +** make a bigger or smaller robot.
+- Knob 4 **Pitch Tune** at 100% jumps from note to note; lower, the synth glides between them.
+- It's as loud as your own voice would be, so Auto blend and the Mix knob work as usual. Before you've sung a note it plays the key's root and fifth.
+
 ## Track key
 
 Knob 1 (or **Track key** in the browser remote) moves the whole backing track up or down a semitone at a time, up to six either way, without changing its tempo or the lyrics' timing. Turn it down if the song sits too high for you, up if it's too low.

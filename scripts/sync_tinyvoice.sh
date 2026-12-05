@@ -10,7 +10,7 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TV="${TINYVOICE:-$ROOT/../TinyVoice}"
-FILES="cher.c cher.h psola.c psola.h verb.c verb.h vt_floor.h"
+FILES="cher.c cher.h psola.c psola.h verb.c verb.h vt_floor.h daft.c daft.h"
 [ -d "$TV/src/dsp" ] || { echo "TinyVoice not found at $TV (set TINYVOICE=...)" >&2; exit 1; }
 mkdir -p "$ROOT/src/tv"
 for f in $FILES; do cp "$TV/src/dsp/$f" "$ROOT/src/tv/$f"; done
