@@ -2,7 +2,7 @@
 
 **A karaoke machine in your Ableton Move.** Load MP3+G karaoke songs, sing into the Move's mic or line input, and shape your voice with eight knobs: polish, pitch tune, harmony, echo and reverb, built on the vocal engine from TinyVoice.
 
-TinyKaraoke is an overtake module for [Schwung](https://github.com/charlesvestal/schwung). **v0.1.0 is an early development build**: songs, playback, the vocal chain, key shift, a browser remote and lyrics on the Move's screen work.
+TinyKaraoke is an overtake module for [Schwung](https://github.com/charlesvestal/schwung). **v0.1.0 is an early development build**: songs, playback, the vocal chain, key shift, a browser remote with a song queue, and lyrics on the Move's screen work.
 
 ## Songs
 
@@ -18,6 +18,19 @@ Any sample rate works (songs are converted to the Move's 44.1 kHz as they load).
 ## Browser remote
 
 With TinyKaraoke open on the Move, go to `http://move.local:7700`, **Remote UI**, **Tool** tab. It has play / pause / stop and seek, the song list with search, and the voice controls (including mic gain and the tuning key and scale), kept in step with the knobs. **Import songs** (or drop files on the song list) takes `.zip` files, and `.mp3` + `.cdg` pairs with the same name picked together; a file with the same name as one already there replaces it. **Delete** beside a song (then **Delete from Move**) removes its files from the Move. The lyrics play on its screen in the disc's own colours, in step with the song; **⛶** (or double-click) makes them full screen, where the browser allows it.
+
+### Queue
+
+**+ Queue** beside a song adds it to **Up next** (up to 32; the same song can be there twice). When a song ends, the first queued one starts 10 seconds later, long enough to see your score; the Move shows **Next in 7s** with its title. Move songs up or take them off in the list.
+
+- **Play** (or **Play next now**) starts the next one at once.
+- **Stop** holds the queue: nothing starts by itself until another song ends.
+- With no song loaded yet, queue some and press **Play**.
+- The queue is on the Move, so it carries on with the browser closed. It's cleared when you leave TinyKaraoke, and a song you delete or replace drops off it.
+
+### Meters
+
+Above the voice controls: **Mic** (what goes into the voice effects; says **Clip** if the input is overloading, and dims while speaker mode's gate is shut), **Music**, **Output**, and **Pitch** (how far you are from the nearest note of the tuning key, with the note's name).
 
 ## Another slot on your mic
 

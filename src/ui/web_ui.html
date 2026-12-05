@@ -57,6 +57,29 @@
   .transport button { border-radius:999px; min-width:96px; }
   #play { background:var(--pink); border-color:var(--pink); color:#1c0410; font-weight:800; min-width:140px; padding:12px 22px; box-shadow:0 0 22px var(--pink-soft); }
 
+  .meters { display:grid; grid-template-columns:auto 1fr auto; gap:6px 10px; align-items:center; font-size:11px;
+            letter-spacing:.1em; text-transform:uppercase; color:var(--dim); }
+  .bar, .tbar { position:relative; height:10px; border-radius:5px; background:#0d0b17; overflow:hidden; box-shadow:0 0 0 1px var(--line) inset; }
+  .bar i { display:block; height:100%; width:0; transition:width .12s linear; border-radius:5px;
+           background-image:linear-gradient(90deg, #35d07f 0 70%, #ffd23f 85%, #ff4d4d 100%); background-size:var(--full, 100%) 100%; }
+  .bar.shut i { opacity:.3; }
+  .tbar::before { content:""; position:absolute; left:40%; width:20%; top:0; bottom:0; background:rgba(53,208,127,.16); }
+  .tbar i { position:absolute; top:0; bottom:0; width:4px; margin-left:-2px; left:50%; border-radius:2px; opacity:0;
+            transition:left .12s linear; background:#35d07f; }
+  .tbar i.warn { background:#ffd23f; }
+  .tbar i.off { background:#ff4d4d; }
+  .meters output { min-width:6.5em; text-align:right; font:12px/1 ui-monospace, Consolas, monospace; color:var(--cyan); text-transform:none; letter-spacing:0; }
+  .meters output.clip { color:#ff4d4d; font-weight:700; }
+
+  #queuepanel[hidden] { display:none; }
+  #q_wait { margin:0 0 8px; color:var(--pink); font-size:13px; }
+  #q_wait:empty { display:none; }
+  #queue { margin:0 0 10px; padding:0; list-style:none; }
+  #queue li { display:flex; align-items:center; gap:8px; border-bottom:1px solid var(--line); padding:4px 0; }
+  #queue li::before { content:attr(data-no); font:12px/1 ui-monospace, Consolas, monospace; color:var(--pink); min-width:1.6em; }
+  #queue .name { flex:1; min-width:0; overflow-wrap:anywhere; }
+  #queue button { flex:none; padding:5px 11px; font-size:12px; }
+
   h2 { margin:0 0 12px; font-size:11px; font-weight:700; letter-spacing:.24em; text-transform:uppercase; color:var(--dim);
        display:flex; align-items:center; gap:12px; }
   h2::after { content:""; flex:1; height:1px; background:var(--line); }
@@ -81,7 +104,7 @@
 
   .switches { display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:8px; margin-top:18px; align-items:end; }
   .switches label { display:block; font-size:11px; letter-spacing:.1em; text-transform:uppercase; color:var(--dim); margin-bottom:4px; }
-  .switches select, .switches button { width:100%; height:38px; padding:6px 8px; }
+  .switches select, .switches button { width:100%; min-height:38px; padding:6px 8px; line-height:1.25; }
   #speaker.on, #blend.on, #autokey.on, #echosync.on { background:var(--cyan); border-color:var(--cyan); color:#04161c; font-weight:700; }
   #mute.on { background:var(--pink); border-color:var(--pink); color:#1c0410; font-weight:700; }
   .hint { color:var(--dim); font-size:12px; margin:12px 0 0; }
@@ -102,7 +125,8 @@
   #songs .name { flex:1; min-width:0; text-align:left; padding:10px 8px; }
   #songs .name.on { color:var(--pink); font-weight:700; }
   #songs .del, #songs .keep { flex:none; font-size:12px; color:var(--dim); order:2; }
-  #songs .kt { flex:none; order:1; min-width:3.2em; text-align:right; font:12px/1 ui-monospace, Consolas, monospace; color:var(--cyan); }
+  #songs .add { flex:none; font-size:12px; color:var(--cyan); white-space:nowrap; order:1; }
+  #songs .kt { flex:none; min-width:3.2em; text-align:right; font:12px/1 ui-monospace, Consolas, monospace; color:var(--cyan); }
   #songs .sure { flex:none; font-size:12px; background:var(--pink); color:#1c0410; font-weight:700; order:2; }
 
   #scorecard { margin:-12px -4px 16px; padding:16px 14px 14px; border-radius:12px; background:rgba(255,61,148,.08);
@@ -122,6 +146,11 @@
     .machine { padding:12px; border-radius:18px; }
     .presets, .knobs, .switches { grid-template-columns:repeat(2, minmax(0, 1fr)); }
     .transport button, #play { min-width:0; }
+    #songs li { gap:2px; }
+    #songs button, #songs .name { padding:10px 4px; }
+    #songs .add, #songs .del, #songs .keep, #songs .sure { font-size:11px; }
+    #songs .add { color:var(--cyan); }
+    #songs .kt { min-width:2.4em; }
   }
 </style>
 </head>
@@ -165,6 +194,13 @@
     <button id="play" type="button">Play</button>
     <button id="stop" type="button">Stop</button>
   </div>
+
+  <section class="meters" aria-label="Levels">
+    <span>Mic</span><div class="bar" id="m_micbar"><i id="m_mic"></i></div><output id="m_gate"></output>
+    <span>Music</span><div class="bar"><i id="m_music"></i></div><output></output>
+    <span>Output</span><div class="bar"><i id="m_out"></i></div><output></output>
+    <span>Pitch</span><div class="tbar" title="Left of centre: flat. Right: sharp."><i id="m_needle"></i></div><output id="m_note"></output>
+  </section>
 
   <section>
     <h2>Voice</h2>
@@ -210,12 +246,24 @@
       <p>Auto blend keeps your voice just above the music: it turns a quiet singer up and a loud one down (up to 9 dB, slowly, and only while you sing, so it never turns up the room), and while you sing it dips the music by 4 dB around 2.5 kHz, where words carry, so your voice sits in the song instead of on top of it. The Mix slider still moves the balance from there.</p>
       <p>Track key: moves the whole backing track up or down, a semitone at a time (up to 6 either way), at the same tempo. A new key takes a moment to start: the old key carries on until it is ready, then fades over. The tuning key, the scale and the harmonies' chords move with it.</p>
       <p>Auto key: TinyKaraoke listens to each song once (in the background, after it starts) to find its key, and shows it in the song book. When a song plays, the tuning key and scale follow it, including key changes partway through. A song without a clear key stays chromatic. Picking a key or scale yourself overrides it for the rest of that song.</p>
+      <p>Queue: add songs with + Queue in the song book. When a song ends, the next one starts 10 seconds later (Play or Play next now starts it at once; Stop holds the queue). It lasts until you leave TinyKaraoke.</p>
+      <p>Meters: Mic is what goes into your voice effects (it says Clip if the input is overloading, and dims when speaker mode's gate is shut). Pitch shows how far you are from the nearest note of the tuning key.</p>
       <p>Echo in time: TinyKaraoke also finds each song's tempo when it listens for the key, and sets the echo's two repeats to the note lengths (an eighth, a dotted sixteenth, ...) nearest to the preset's own times, so the repeats land on the beat. Before a song's tempo is known, or with this off, the preset's times are used.</p>
       <p>Score: sing a song to the end (or stop it most of the way through) and you get a score out of 100. In tune is how much of what you sang was on a note of the song's key (within a fifth of a semitone counts in full); Words is how much of the time the words were colouring in you were singing. Each song's best is kept on the Move. MP3+G has no melody in it, so it can't tell a right note from a wrong one in the same key.</p>
       <p>Harmony: with Auto key on, the +3rd and +5th voices follow the song's chords, which TinyKaraoke works out when it finds the key: on a note of the chord, the harmony sings the chord's next note up (+3rd) or the one after (+5th). Between chord notes, and in songs not listened to yet, they follow the scale.</p>
       <p>The mic test saves your voice, before and after processing, to debug-capture.wav in TinyKaraoke's folder on the Move. Each test replaces the last.</p>
       <button id="mictest" type="button">Record a 6-second mic test</button>
     </details>
+  </section>
+
+  <section id="queuepanel" hidden>
+    <h2>Up next <span id="q_count"></span></h2>
+    <p id="q_wait" role="status"></p>
+    <ol id="queue"></ol>
+    <div class="row">
+      <button id="q_next" type="button">Play next now</button>
+      <button id="q_clear" type="button">Clear queue</button>
+    </div>
   </section>
 
   <section id="songpanel">
@@ -250,6 +298,8 @@ var KEY_NAMES = ["C", "D♭", "D", "E♭", "E", "F", "F♯", "G", "A♭", "A", "
                  "Cm", "C♯m", "Dm", "E♭m", "Em", "Fm", "F♯m", "Gm", "G♯m", "Am", "B♭m", "Bm"];
 function keyName(c) { var i = c ? c.charCodeAt(0) - 97 : -1; return i >= 0 && i < 24 ? KEY_NAMES[i] : ""; }
 var armed = -1;                      /* the song whose Delete is waiting for confirmation */
+var QUEUE_MAX = 32;
+var queued = [], queueText = "", queueAt = 0;   /* the queued songs' places in the list; when the next starts (0 not counting) */
 var songs = [], listText = null, held = {}, pending = {}, timer = null, knobValue = {};
 
 function now() { return Date.now(); }
@@ -402,6 +452,7 @@ function drawSongs() {
       kt.title = "Key of " + kn.replace("♭", " flat").replace("♯", " sharp").replace(/m$/, " minor");
       li.appendChild(kt);
     }
+    var full = queued.length >= QUEUE_MAX;
     if (i === armed) {
       button("sure", "Delete from Move", "Really delete " + name, function () {
         armed = -1;
@@ -412,10 +463,92 @@ function drawSongs() {
     } else {
       button("del", "Delete", "Delete " + name, function () { armed = i; drawSongs(); });
     }
+    button("add", "+ Queue", "Add " + name + " to the queue", function () { send("queue_add", i + "|" + name); });
+    if (full) li.children[li.children.length - 1].disabled = true;
     ul.appendChild(li);
   });
   if (!songs.length) ul.textContent = "No songs yet. Import some above.";
 }
+
+/* ---------- the queue */
+function drawQueue() {
+  $("queuepanel").hidden = !queued.length;
+  $("q_count").textContent = "(" + queued.length + (queued.length >= QUEUE_MAX ? ", full" : "") + ")";
+  var ol = $("queue");
+  ol.textContent = "";
+  queued.forEach(function (i, pos) {
+    var name = songs[i] || "?";
+    var li = document.createElement("li");
+    li.setAttribute("data-no", String(pos + 1));
+    var n = document.createElement("span");
+    n.className = "name";
+    n.textContent = name;
+    li.appendChild(n);
+    function button(text, label, key) {
+      var b = document.createElement("button");
+      b.type = "button";
+      b.textContent = text;
+      b.setAttribute("aria-label", label);
+      b.addEventListener("click", function () { send(key, pos + "|" + i); });
+      li.appendChild(b);
+    }
+    if (pos) button("\u2191", "Move " + name + " up", "queue_up");
+    button("\u2715", "Take " + name + " off the queue", "queue_remove");
+    ol.appendChild(li);
+  });
+}
+function drawWait() {
+  var s = queueAt && queued.length ? Math.max(0, Math.ceil((queueAt - now()) / 1000)) : -1;
+  $("q_wait").textContent = s < 0 ? "" : "Next song in " + s + " s";
+}
+
+/* ---------- meters: while this page watches, the Move keeps meters.txt up to date */
+var NOTES = ["C", "C\u266f", "D", "E\u266d", "E", "F", "F\u266f", "G", "A\u266d", "A", "B\u266d", "B"];
+var METER_MS = 150, METER_STALE_MS = 1500;
+var meterSeq = "", meterSeqAt = 0, meterBusy = false;
+function barPct(db) { return Math.max(0, Math.min(100, (db + 60) / 60 * 100)); }
+function setBar(id, db) {
+  var st = $(id).style;
+  if (!st) return;
+  var w = barPct(db);
+  st.width = w.toFixed(1) + "%";
+  if (st.setProperty && w > 0) st.setProperty("--full", (10000 / w).toFixed(1) + "%");   /* the colours stay put */
+}
+function drawMeters(line) {
+  var f = line ? line.trim().split("|") : [];
+  var live = f.length === 9;
+  var n = f.map(Number);
+  var gate = live ? n[3] : -1, voiced = live && n[4] === 1;
+  setBar("m_mic", live ? n[1] : -120);
+  setBar("m_music", live ? n[7] : -120);
+  setBar("m_out", live ? n[8] : -120);
+  $("m_micbar").className = gate === 0 ? "bar shut" : "bar";
+  $("m_gate").textContent = live && n[2] === 1 ? "Clip" : gate === 0 ? "gate shut" : "";
+  $("m_gate").className = live && n[2] === 1 ? "clip" : "";
+  var needle = $("m_needle"), cents = live ? Math.max(-50, Math.min(50, n[5])) : 0;
+  needle.className = Math.abs(cents) <= 10 ? "" : Math.abs(cents) <= 25 ? "warn" : "off";
+  if (needle.style) { needle.style.opacity = voiced ? "1" : "0"; needle.style.left = (50 + cents) + "%"; }
+  var note = "";
+  if (voiced && n[6] > 0) {
+    var m = Math.round(n[6] - n[5] / 100), c = Math.round(n[5]);
+    note = NOTES[((m % 12) + 12) % 12] + (Math.floor(m / 12) - 1) + " " + (c > 0 ? "+" : "") + c;
+  }
+  $("m_note").textContent = note;
+}
+function pollMeters() {
+  if (meterBusy || document.hidden) return Promise.resolve();
+  meterBusy = true;
+  return fetch("meters.txt?t=" + now(), { cache: "no-store", credentials: "same-origin" })
+    .then(function (r) { if (!r.ok) throw new Error(String(r.status)); return r.text(); })
+    .then(function (text) {
+      var seq = text.split("|")[0];
+      if (seq !== meterSeq) { meterSeq = seq; meterSeqAt = now(); drawMeters(text); }
+      else if (now() - meterSeqAt > METER_STALE_MS) drawMeters("");     /* TinyKaraoke has gone */
+    })
+    .catch(function () { drawMeters(""); })
+    .then(function () { meterBusy = false; });
+}
+function watch() { if (!document.hidden) send("watch", "1"); }
 
 /* ---------- import: upload through Schwung Manager's module assets, then rescan */
 var UPLOAD_URL = "/modules/tinykaraoke/assets/upload";
@@ -661,7 +794,16 @@ function onParams(params) {
     redraw = true;
   }
   if (s.keys !== undefined && s.keys !== keysText) { keysText = s.keys; redraw = true; }
+  var queueChanged = s.queue !== undefined && s.queue !== queueText;
+  if (queueChanged) {
+    var wasFull = queued.length >= QUEUE_MAX;
+    queueText = s.queue;
+    queued = queueText ? queueText.split(",").map(Number) : [];
+    if (wasFull !== (queued.length >= QUEUE_MAX)) redraw = true;       /* the + buttons */
+  }
   if (redraw) drawSongs();
+  if (queueChanged || redraw) drawQueue();
+  if (s.queueIn !== undefined) { queueAt = Number(s.queueIn) >= 0 ? now() + 1000 * Number(s.queueIn) : 0; drawWait(); }
 
   if (s.name !== undefined) $("title").textContent = s.name || "Pick a song";
   if (s.cdg !== undefined && s.cdg !== cdgGen) loadLyrics(s.cdg);
@@ -672,7 +814,10 @@ function onParams(params) {
     $("dur").textContent = clock(dur);
   }
   if (s.pos !== undefined) { pos = Number(s.pos); posAt = now(); }
-  if (s.playing !== undefined) playing = s.playing === "1";
+  if (s.playing !== undefined) {
+    if (!playing && s.playing === "1") $("scorecard").hidden = true;    /* the next song has started */
+    playing = s.playing === "1";
+  }
   /* playhead pushes: "on:positionMs:bpm[:deviceMs]" */
   if (s.rui_play !== undefined) {
     var f = s.rui_play.split(":");
@@ -700,6 +845,8 @@ PRESETS.forEach(function (name, i) {
 $("play").addEventListener("click", function () { $("scorecard").hidden = true; send("transport", "toggle"); });
 $("restart").addEventListener("click", function () { $("scorecard").hidden = true; send("transport", "restart"); });
 $("stop").addEventListener("click", function () { send("transport", "stop"); });
+$("q_next").addEventListener("click", function () { $("scorecard").hidden = true; send("queue_next", "1"); });
+$("q_clear").addEventListener("click", function () { send("queue_clear", "1"); });
 $("rescan").addEventListener("click", function () { send("rescan", "1"); });
 $("mute").addEventListener("click", function () { send("mic_mute", muted ? "0" : "1"); });
 $("speaker").addEventListener("click", function () { send("speaker", speakerOn ? "0" : "1"); });
@@ -748,6 +895,10 @@ $("cdg").addEventListener("dblclick", toggleFullscreen);
 if (R) {
   R.onParamChange(onParams);
   setInterval(drawPosition, 250);
+  setInterval(drawWait, 250);
+  watch();
+  setInterval(watch, 2000);
+  setInterval(pollMeters, METER_MS);
   if (window.requestAnimationFrame) {
     (function frame() { drawLyrics(); window.requestAnimationFrame(frame); })();
   } else {

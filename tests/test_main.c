@@ -1591,6 +1591,182 @@ static void test_lyrics_engine(void)
     kar_destroy(k);
 }
 
+/* ---------------------------------------------------------------- queue and meters */
+static const char *queue_of(kar_t *k)
+{
+    static char b[256];
+    if (rt_get(k, "queue", b, sizeof(b)) < 0) b[0] = '\0';
+    return b;
+}
+
+static void blocks(kar_t *k, const int16_t *mic, long n)
+{
+    int16_t out[2 * 128];
+    for (long i = 0; i < n; i++) rt_render(k, mic, out, 128);
+}
+
+#define GAP_BLOCKS (KAR_QUEUE_GAP_S * 44100 / 128)
+
+/* render until the song has just ended */
+static void to_end(kar_t *k)
+{
+    for (int i = 0; i < 8000 && !(status_f(k, 8) == 1.0f); i++) blocks(k, NULL, 1);
+}
+
+static void test_queue(void)
+{
+    printf("queue\n");
+    mkdir_p("build/queue"); mkdir_p("build/queue/songs");
+    const char *src = "tests/fixtures/songs/Loose Test - Pair";
+    const char *const names[3] = { "aa", "bb", "cc" };
+    for (int i = 0; i < 3; i++) {
+        char from[256], to[256];
+        snprintf(from, sizeof(from), "%s.mp3", src); snprintf(to, sizeof(to), "build/queue/songs/%s.mp3", names[i]); copy_file(from, to);
+        snprintf(from, sizeof(from), "%s.CDG", src); snprintf(to, sizeof(to), "build/queue/songs/%s.cdg", names[i]); copy_file(from, to);
+    }
+    kar_t *k = kar_create("build/queue", NULL, 0);
+    CHECK(k != NULL, "create");
+    if (!k) return;
+    drain(k);
+    blocks(k, NULL, 1);
+    const int allocs = g_rt_allocs;
+    static char state[65536];
+
+    CHECK(strcmp(queue_of(k), "0|-1|") == 0, "empty queue: %s", queue_of(k));
+    CHECK(rt_set(k, "queue_add", "1|aa") != 0 && rt_set(k, "queue_add", "9|aa") != 0 && rt_set(k, "queue_add", "1") != 0 &&
+          rt_set(k, "queue_next", "1") != 0, "refuses a mismatch, and next on an empty queue");
+    CHECK(rt_set(k, "queue_add", "1|bb") == 0 && strcmp(queue_of(k), "1|-1|bb") == 0, "add: %s", queue_of(k));
+    drain(k);
+    blocks(k, NULL, 4);
+    CHECK(status_f(k, 6) < 0.0f, "nothing loaded: adding doesn't start it");
+
+    /* Play with nothing loaded starts the queue */
+    rt_set(k, "transport", "toggle");
+    drain(k);
+    blocks(k, NULL, 4);
+    CHECK(status_f(k, 6) == 1.0f && status_f(k, 1) == 1.0f && strcmp(queue_of(k), "0|-1|") == 0, "Play starts the queued song: %s", queue_of(k));
+
+    /* order: move up, remove, stale positions refused */
+    rt_set(k, "queue_add", "0|aa");
+    rt_set(k, "queue_add", "2|cc");
+    rt_set(k, "queue_add", "0|aa");
+    CHECK(rt_set(k, "queue_up", "1|2") == 0 && strcmp(queue_of(k), "3|-1|cc") == 0, "queue_up: %s", queue_of(k));
+    CHECK(rt_set(k, "queue_remove", "0|0") != 0 && rt_set(k, "queue_remove", "5|0") != 0 && rt_set(k, "queue_up", "1|2") != 0,
+          "a position that no longer holds that song is left alone");
+    CHECK(rt_set(k, "queue_remove", "2|0") == 0, "remove the last");
+    CHECK(rt_get(k, "state", state, sizeof(state)) > 0 && strstr(state, "\"queue\":\"2,0\"") && strstr(state, "\"queueIn\":\"-1\""), "state: %s", strstr(state, "\"queue"));
+
+    /* the song ends: the count, then the next one */
+    to_end(k);
+    CHECK(status_f(k, 8) == 1.0f && strcmp(queue_of(k), "2|10|cc") == 0, "ended, counting: %s", queue_of(k));
+    blocks(k, NULL, GAP_BLOCKS - 100);
+    drain(k);
+    CHECK(status_f(k, 6) == 1.0f && strncmp(queue_of(k), "2|", 2) == 0, "still waiting: %s", queue_of(k));
+    blocks(k, NULL, 200);
+    drain(k);
+    blocks(k, NULL, 4);
+    CHECK(status_f(k, 6) == 2.0f && status_f(k, 1) == 1.0f && strcmp(queue_of(k), "1|-1|aa") == 0, "the next one starts: song %.0f, %s", status_f(k, 6), queue_of(k));
+
+    /* Stop cancels the count and keeps the queue; Play then replays the song */
+    to_end(k);
+    CHECK(strcmp(queue_of(k), "1|10|aa") == 0, "counting again: %s", queue_of(k));
+    rt_set(k, "transport", "stop");
+    blocks(k, NULL, GAP_BLOCKS + 100);
+    drain(k);
+    blocks(k, NULL, 4);
+    CHECK(status_f(k, 6) == 2.0f && strcmp(queue_of(k), "1|-1|aa") == 0, "Stop: no count, still queued: %s", queue_of(k));
+    CHECK(rt_set(k, "queue_add", "1|bb") == 0 && strcmp(queue_of(k), "2|-1|aa") == 0, "adding doesn't restart a cancelled count");
+    rt_set(k, "transport", "toggle");
+    blocks(k, NULL, 4);
+    drain(k);
+    blocks(k, NULL, 4);
+    CHECK(status_f(k, 6) == 2.0f && status_f(k, 1) == 1.0f && strcmp(queue_of(k), "2|-1|aa") == 0, "then Play replays: %s", queue_of(k));
+
+    /* Play while counting skips the wait */
+    to_end(k);
+    rt_set(k, "transport", "toggle");
+    drain(k);
+    blocks(k, NULL, 4);
+    CHECK(status_f(k, 6) == 0.0f && strcmp(queue_of(k), "1|-1|bb") == 0, "Play skips the wait: song %.0f, %s", status_f(k, 6), queue_of(k));
+
+    /* queued after the last one finished: it follows on */
+    rt_set(k, "queue_clear", "1");
+    CHECK(strcmp(queue_of(k), "0|-1|") == 0, "clear");
+    to_end(k);
+    rt_set(k, "queue_add", "2|cc");
+    CHECK(strcmp(queue_of(k), "1|10|cc") == 0, "added after the end: counts: %s", queue_of(k));
+    rt_set(k, "play_song", "1");
+    drain(k);
+    blocks(k, NULL, 4);
+    CHECK(status_f(k, 6) == 1.0f && strcmp(queue_of(k), "1|-1|cc") == 0, "a song picked by hand stops the count: %s", queue_of(k));
+
+    /* a delete moves the library: the queue follows the files, and drops the one that went */
+    rt_set(k, "queue_add", "0|aa");
+    rt_set(k, "queue_add", "1|bb");
+    CHECK(rt_set(k, "delete_song", "0|aa") == 0, "delete aa");
+    drain(k);
+    blocks(k, NULL, 4);
+    drain(k);
+    CHECK(strcmp(queue_of(k), "2|-1|cc") == 0 && rt_get(k, "state", state, sizeof(state)) > 0 && strstr(state, "\"queue\":\"1,0\""),
+          "after the delete: %s %s", queue_of(k), strstr(state, "\"queue"));
+    CHECK(rt_set(k, "queue_next", "1") == 0, "next");
+    drain(k);
+    blocks(k, NULL, 4);
+    CHECK(status_f(k, 6) == 1.0f, "next starts cc, now song 1: %.0f", status_f(k, 6));
+
+    /* full */
+    rt_set(k, "queue_clear", "1");
+    int added = 0;
+    for (int i = 0; i < KAR_QUEUE_MAX + 3; i++) added += rt_set(k, "queue_add", "0|bb") == 0;
+    CHECK(added == KAR_QUEUE_MAX, "holds %d, took %d", KAR_QUEUE_MAX, added);
+    CHECK(rt_get(k, "state", state, sizeof(state)) > 0 && state[strlen(state) - 1] == '}', "state with a full queue");
+    rt_set(k, "queue_clear", "1");
+
+    /* meters: nothing until watched, then a fixed-size line; watching changes no rev */
+    remove("build/queue/meters.txt");
+    drain(k);
+    FILE *f = fopen("build/queue/meters.txt", "rb");
+    CHECK(f == NULL, "no meters.txt unless watched");
+    if (f) fclose(f);
+    blocks(k, NULL, 4);
+    char poll0[64], poll1[64];
+    rt_set(k, "transport", "pause");
+    blocks(k, NULL, 4);
+    rt_get(k, "rui_poll", poll0, sizeof(poll0));
+    CHECK(rt_set(k, "watch", "1") == 0, "watch");
+    rt_get(k, "rui_poll", poll1, sizeof(poll1));
+    CHECK(strcmp(poll0, poll1) == 0, "watch doesn't bump rev: %s %s", poll0, poll1);
+    rt_set(k, "transport", "play");
+    int16_t mic[2 * 128];
+    for (int i = 0; i < 128; i++) mic[2 * i] = mic[2 * i + 1] = (int16_t)(i % 64 < 32 ? 16000 : -16000);
+    blocks(k, mic, 100);
+    nap_ms(KAR_METER_MS + 20);
+    drain(k);
+    char line[KAR_METER_BYTES * 2 + 1] = "";
+    f = fopen("build/queue/meters.txt", "rb");
+    size_t got = f ? fread(line, 1, sizeof(line) - 1, f) : 0;
+    if (f) fclose(f);
+    line[got] = '\0';
+    unsigned seq = 0;
+    float mdb = -999, cents, midi, trk, odb;
+    int clip, gate, voiced;
+    const int fields = sscanf(line, "%u|%f|%d|%d|%d|%f|%f|%f|%f", &seq, &mdb, &clip, &gate, &voiced, &cents, &midi, &trk, &odb);
+    CHECK(got == KAR_METER_BYTES && fields == 9 && seq > 0 && mdb > -12.0f && mdb < 1.0f && gate == -1 && trk > -30.0f && odb > -30.0f,
+          "meters.txt (%d bytes): %s", (int)got, line);
+    blocks(k, mic, (KAR_WATCH_S + 1) * 44100 / 128);        /* no further "watch": it stops */
+    nap_ms(KAR_METER_MS + 20);
+    drain(k);
+    remove("build/queue/meters.txt");
+    nap_ms(KAR_METER_MS + 20);
+    drain(k);
+    f = fopen("build/queue/meters.txt", "rb");
+    CHECK(f == NULL, "stops writing once nobody watches");
+    if (f) fclose(f);
+
+    CHECK(g_rt_allocs == allocs, "no allocation on the audio thread (%d)", g_rt_allocs - allocs);
+    kar_destroy(k);
+}
+
 static void test_real_songs(void)
 {
     kar_t *k = kar_create("testdata", NULL, 0);
@@ -1706,6 +1882,7 @@ int main(void)
     test_keyfind();
     test_keys_engine();
     test_score();
+    test_queue();
     test_real_songs();
     printf("%d checks, %d failed\n", g_checks, g_fails);
     return g_fails ? 1 : 0;

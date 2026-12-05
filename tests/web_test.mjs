@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 const html = fs.readFileSync(new URL("../src/ui/web_ui.html", import.meta.url), "utf8");
 const script = html.slice(html.lastIndexOf("<script>") + 8, html.lastIndexOf("</script>"));
 
-const els = {}, docHandlers = {};
+const els = {}, docHandlers = {}, intervals = {};
 function element() {
     const handlers = {}, children = [];
     let text = "";
@@ -25,7 +25,7 @@ els.cdg = Object.assign(element(), {
                          putImageData: img => { lastImg = img; } })
 });
 const sent = [], posts = [];
-let fail = null;
+let fail = null, meterLine = null;
 const ctx = {
     document: {
         cookie: "a=1; csrf_token=tok123",
@@ -36,6 +36,8 @@ const ctx = {
     window: { schwungRemote: { setParam: (k, v) => sent.push([k, v]), onParamChange: f => { onParams = f; } } },
     FormData: class { constructor() { this.d = {}; } append(k, v) { this.d[k] = v; } },
     fetch: (url, o) => {
+        if (String(url).startsWith("meters.txt"))
+            return Promise.resolve(meterLine ? { ok: true, text: () => Promise.resolve(meterLine) } : { ok: false, status: 404 });
         if (String(url).startsWith("now-playing.cdg")) {
             posts.push({ url, o });
             return Promise.resolve(cdgFile ? { ok: true, arrayBuffer: () => Promise.resolve(cdgFile.buffer) } : { ok: false, status: 404 });
@@ -43,7 +45,7 @@ const ctx = {
         posts.push({ url, o });
         return Promise.resolve(o.body.d.file.name === fail ? { type: "basic", ok: false, status: 403 } : { type: "opaqueredirect", ok: false, status: 0 });
     },
-    setTimeout, setInterval: () => 0, Date
+    setTimeout, setInterval: f => { intervals[f.name] = f; return 0; }, Date
 };
 vm.createContext(ctx);
 vm.runInContext(script, ctx, { filename: "web_ui.html" });
@@ -179,5 +181,61 @@ assert.deepEqual(sent, [["overtake_dsp:delete_song", "1|B | Two"]]);
     assert.equal(el("key_v").textContent, "-6 st", "kept to -6..+6");
     onParams({ "overtake_dsp:key": "0" });
     assert.equal(el("key_v").textContent, "original");
+}
+// the queue: add from the song book, reorder and remove, the count to the next song
+{
+    const el = id => ctx.document.getElementById(id);
+    onParams({ "overtake_dsp:list": "A - One\nB | Two", "overtake_dsp:queue": "", "overtake_dsp:queueIn": "-1" });
+    assert.equal(el("queuepanel").hidden, true, "empty: no panel");
+    const add = i => els.songs.children[i].children.find(c => c.className === "add");
+    sent.length = 0;
+    press(add(1));
+    assert.deepEqual(sent[0], ["overtake_dsp:queue_add", "1|B | Two"]);
+    onParams({ "overtake_dsp:queue": "1,0", "overtake_dsp:queueIn": "10" });
+    assert.equal(el("queuepanel").hidden, false);
+    assert.equal(el("q_count").textContent, "(2)");
+    const item = i => el("queue").children[i].children;
+    assert.equal(item(0)[0].textContent, "B | Two");
+    assert.equal(item(0).length, 2, "the first can only be removed");
+    assert.equal(el("q_wait").textContent, "Next song in 10 s");
+    sent.length = 0;
+    press(item(1)[1]);
+    press(item(0)[1]);
+    press(el("q_next"));
+    press(el("q_clear"));
+    assert.deepEqual(sent, [["overtake_dsp:queue_up", "1|0"], ["overtake_dsp:queue_remove", "0|1"],
+                            ["overtake_dsp:queue_next", "1"], ["overtake_dsp:queue_clear", "1"]]);
+    onParams({ "overtake_dsp:queue": Array(32).fill(0).join(","), "overtake_dsp:queueIn": "-1" });
+    assert.equal(el("q_count").textContent, "(32, full)");
+    assert.equal(add(0).disabled, true, "full: no more");
+    assert.equal(el("q_wait").textContent, "");
+    onParams({ "overtake_dsp:queue": "" });
+    assert.equal(el("queuepanel").hidden, true);
+    assert.equal(add(0).disabled, false);
+}
+// meters: the file the Move writes while watched
+{
+    const el = id => ctx.document.getElementById(id);
+    for (const id of ["m_mic", "m_music", "m_out", "m_needle"]) el(id).style = {};
+    meterLine = "5|-30.0|0|-1|1|18.0|69.2|-12.0|-6.0   \n";
+    /* the page's functions live inside it: drive them as its timers do */
+    assert.ok(typeof intervals.pollMeters === "function", "polls the meters");
+    await intervals.pollMeters();
+    assert.equal(el("m_mic").style.width, "50.0%");
+    assert.equal(el("m_music").style.width, "80.0%");
+    assert.equal(el("m_note").textContent, "A4 +18", "the note it is near, and how far");
+    assert.equal(el("m_needle").className, "warn");
+    assert.equal(el("m_needle").style.left, "68%");
+    meterLine = "6|-1.0|1|0|0|0.0|0.0|-120.0|-3.0\n";
+    await intervals.pollMeters();
+    assert.equal(el("m_gate").textContent, "Clip");
+    assert.equal(el("m_needle").style.opacity, "0", "not singing: no needle");
+    assert.equal(el("m_micbar").className, "bar shut");
+    meterLine = null;
+    await intervals.pollMeters();
+    assert.equal(el("m_mic").style.width, "0.0%", "no file: empty");
+    sent.length = 0;
+    intervals.watch();
+    assert.deepEqual(sent, [["overtake_dsp:watch", "1"]]);
 }
 console.log("web_ui.html: ok");

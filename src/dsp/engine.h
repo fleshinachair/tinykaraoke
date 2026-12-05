@@ -36,6 +36,11 @@
 #define KAR_DIRS        2
 #define KAR_PRESETS     8
 #define KAR_MIN_START   (KAR_SR / 2)   /* frames decoded before an autoplay starts */
+#define KAR_QUEUE_MAX   32             /* songs waiting their turn */
+#define KAR_QUEUE_GAP_S 10             /* after a song ends, before the next queued one starts */
+#define KAR_WATCH_S     5              /* "watch": meters.txt is kept up to date this long */
+#define KAR_METER_MS    100            /* and rewritten this often */
+#define KAR_METER_BYTES 96
 
 typedef struct kar_song {
     int16_t *pcm;                      /* stereo interleaved, 44.1 kHz */
@@ -91,6 +96,16 @@ int  kar_get_param(kar_t *k, const char *key, char *buf, int buf_len);
 
 /* worker: one unit of work (a command, part of a decode, frees). Returns 1 if it did anything. */
 int  kar_worker_step(kar_t *k);
+
+/* The queue (set_param, "index|name" as the list has them, or "position|index" for one already queued):
+ * queue_add, queue_remove, queue_up (a place earlier), queue_clear, queue_next (start the first now).
+ * A song that ends is followed by the first queued after KAR_QUEUE_GAP_S; Play starts it at once, any
+ * other transport, a seek or a song picked by hand stops the count. get "queue": count | seconds to
+ * go (-1 not counting) | the first's name.
+ *
+ * Meters: after set "watch" the worker keeps <module>/meters.txt (KAR_METER_BYTES, rewritten in
+ * place) for KAR_WATCH_S: seq | mic dB | clipped | gate (-1 off, 0 shut, 1 open) | voiced | cents |
+ * sung MIDI note | music dB | out dB */
 
 /* tests: replaced songs / libraries still waiting for the audio thread to move on */
 int  kar_debug_retired(const kar_t *k);

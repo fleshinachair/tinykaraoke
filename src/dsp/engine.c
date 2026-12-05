@@ -114,6 +114,14 @@ struct kar {
     int   score_id;                  /* results given (0 none yet) */
     int   score, score_tune, score_words, score_best, score_new;   /* the last result; best before it */
     uint32_t keys_seen;              /* keys_rev last seen (rev) */
+    /* the queue: kept by file, so a rescan can't change which song is meant */
+    char  q_path[KAR_QUEUE_MAX][KAR_PATH_MAX];
+    uint32_t q_bytes[KAR_QUEUE_MAX];
+    int   q_idx[KAR_QUEUE_MAX];      /* each one's place in lib */
+    int   q_n;
+    int   q_wait;                    /* frames until the first starts, -1 not counting */
+    int   watch_left;                /* frames the web page's meters are still wanted */
+    float trk_lvl, out_lvl;          /* meters: music and output peaks, falling 300 ms */
     limiter_t lim;
     float mic[KAR_MAX_BLOCK], vl[KAR_MAX_BLOCK], vr[KAR_MAX_BLOCK], ol[KAR_MAX_BLOCK], orr[KAR_MAX_BLOCK];
     kar_song *cur;
@@ -155,6 +163,12 @@ struct kar {
     char  rec_dir[KAR_PATH_MAX];
     char  status_copy[96];
     int   status_loading;
+
+    /* meters: RT publishes while watched (dB and cents x 10), the worker writes the file */
+    _Atomic int m_on, m_mic, m_clip, m_gate, m_voiced, m_cents, m_midi, m_trk, m_out;
+    FILE *m_file;
+    double m_last;
+    uint32_t m_seq;
 
     /* ---- shared */
     _Atomic(kar_song *) pub_song;
@@ -261,10 +275,32 @@ static void song_free(kar_song *s)
 }
 
 /* ================================================================ RT side */
+static void queue_drop(kar_t *k, int j)
+{
+    const int after = k->q_n - 1 - j;
+    memmove(&k->q_path[j], &k->q_path[j + 1], (size_t)after * sizeof(k->q_path[0]));
+    memmove(&k->q_bytes[j], &k->q_bytes[j + 1], (size_t)after * sizeof(k->q_bytes[0]));
+    memmove(&k->q_idx[j], &k->q_idx[j + 1], (size_t)after * sizeof(k->q_idx[0]));
+    if (--k->q_n == 0) k->q_wait = -1;
+}
+
+/* a new library: find each queued file again; one that has gone (or been replaced) leaves the queue */
+static void queue_remap(kar_t *k)
+{
+    if (!k->q_n) return;
+    for (int j = 0; j < k->q_n; j++) k->q_idx[j] = -1;
+    const kar_library *l = k->lib;
+    for (int i = 0; l && i < l->count; i++)
+        for (int j = 0; j < k->q_n; j++)
+            if (l->e[i].bytes == k->q_bytes[j] && k->q_idx[j] < 0 && !strcmp(l->e[i].path, k->q_path[j])) k->q_idx[j] = i;
+    for (int j = k->q_n - 1; j >= 0; j--)
+        if (k->q_idx[j] < 0) queue_drop(k, j);
+}
+
 static void rt_sync(kar_t *k)
 {
     kar_library *lib = atomic_load_explicit(&k->pub_lib, memory_order_acquire);
-    if (lib != k->lib) { k->lib = lib; k->rev++; }
+    if (lib != k->lib) { k->lib = lib; queue_remap(k); k->rev++; }
     const uint32_t wg = atomic_load_explicit(&k->web_cdg_gen, memory_order_acquire);
     if (wg != k->web_cdg_seen) { k->web_cdg_seen = wg; k->rev++; }
     kar_song *s = atomic_load_explicit(&k->pub_song, memory_order_acquire);
@@ -280,6 +316,7 @@ static void rt_sync(kar_t *k)
         k->chord_hint = 0;
         k->sh_src = -1;
         k->sh_xf_left = 0;
+        k->q_wait = -1;
         memset(&k->sc, 0, sizeof(k->sc));
         k->rev++;
     }
@@ -400,6 +437,16 @@ static void score_finish(kar_t *k)
         s->best = sc;
         send_cmd(k, KAR_CMD_SCORE, sc, (int)s->gen);
     }
+}
+
+/* ---------------------------------------------------------------- the queue */
+static void queue_next(kar_t *k)
+{
+    k->q_wait = -1;
+    if (!k->q_n) return;
+    send_cmd(k, KAR_CMD_LOAD, k->q_idx[0], 1);
+    queue_drop(k, 0);
+    k->rev++;
 }
 
 /* ---------------------------------------------------------------- the track, shifted or not */
@@ -587,13 +634,22 @@ void kar_render(kar_t *k, const int16_t *mic_in, int16_t *out, int frames)
                 if (k->sc_hold > 0.0f) k->sc.words_sung += dt;
             }
         }
+        float tpk = 0.0f, opk = 0.0f;
         for (int i = 0; i < n; i++) {
             k->vgain += gsm * (vg_goal - k->vgain);
             k->tgain += gsm * (tg_goal - k->tgain);
-            k->ol[i] = k->vl[i] * k->vgain * vauto + k->ol[i] * k->tgain;
-            k->orr[i] = k->vr[i] * k->vgain * vauto + k->orr[i] * k->tgain;
+            const float tl = k->ol[i] * k->tgain, tr = k->orr[i] * k->tgain;
+            tpk = fmaxf(tpk, fmaxf(fabsf(tl), fabsf(tr)));
+            k->ol[i] = k->vl[i] * k->vgain * vauto + tl;
+            k->orr[i] = k->vr[i] * k->vgain * vauto + tr;
         }
         lim_process(&k->lim, k->ol, k->orr, n);
+        for (int i = 0; i < n; i++) opk = fmaxf(opk, fmaxf(fabsf(k->ol[i]), fabsf(k->orr[i])));
+        {   /* the web page's meters */
+            const float fall = expf(-(float)n / (0.3f * k->sr));
+            k->trk_lvl = kar_flush(fmaxf(tpk, k->trk_lvl * fall));
+            k->out_lvl = kar_flush(fmaxf(opk, k->out_lvl * fall));
+        }
         for (int i = 0; i < n; i++) {
             out[2 * (done + i)] = (int16_t)lrintf(k->ol[i] * 32767.0f);
             out[2 * (done + i) + 1] = (int16_t)lrintf(k->orr[i] * 32767.0f);
@@ -610,7 +666,25 @@ void kar_render(kar_t *k, const int16_t *mic_in, int16_t *out, int frames)
         }
         done += n;
     }
-    if (fin) score_finish(k);
+    if (fin) {
+        score_finish(k);
+        if (k->q_n) k->q_wait = KAR_QUEUE_GAP_S * KAR_SR;
+    } else if (k->q_wait >= 0) {
+        k->q_wait -= frames;
+        if (k->q_wait <= 0) queue_next(k);
+    }
+    if (k->watch_left > 0) {
+        atomic_store_explicit(&k->m_mic, (int)lrintf(kar_lin_to_db(k->mic_lvl) * 10.0f), memory_order_relaxed);
+        atomic_store_explicit(&k->m_clip, k->mic_clip > 0, memory_order_relaxed);
+        atomic_store_explicit(&k->m_gate, k->spk.on ? k->spk.gate_g > 0.5f : -1, memory_order_relaxed);
+        atomic_store_explicit(&k->m_voiced, k->vocal.meter_voiced, memory_order_relaxed);
+        atomic_store_explicit(&k->m_cents, (int)lrintf(k->cents_avg * 10.0f), memory_order_relaxed);
+        atomic_store_explicit(&k->m_midi, (int)lrintf(k->vocal.meter_midi * 10.0f), memory_order_relaxed);
+        atomic_store_explicit(&k->m_trk, (int)lrintf(kar_lin_to_db(k->trk_lvl) * 10.0f), memory_order_relaxed);
+        atomic_store_explicit(&k->m_out, (int)lrintf(kar_lin_to_db(k->out_lvl) * 10.0f), memory_order_relaxed);
+        k->watch_left -= frames;
+        atomic_store_explicit(&k->m_on, k->watch_left > 0, memory_order_relaxed);
+    }
     if (k->spk.catches != k->spk_seen) { k->spk_seen = k->spk.catches; k->rev++; }   /* the page shows the notches */
     {   /* and the auto blend's voice gain, in whole dB */
         const int gdb = (int)lrintf(k->blend.gain_db);
@@ -702,6 +776,12 @@ static int set_param_rt(kar_t *k, const char *key, const char *val)
         k->autokey = !strcmp(val, "toggle") ? !k->autokey : (atoi(val) != 0 || !kar_strcasecmp(val, "on"));
         if (k->autokey && !k->restoring) { k->key_user = 0; k->key_applied = -2; }
     } else if (!strcmp(key, "transport")) {
+        /* waiting for the next queued song, or nothing loaded: Play starts it */
+        if (k->q_n && (k->q_wait >= 0 || !k->cur) && (!strcmp(val, "play") || !strcmp(val, "toggle"))) {
+            queue_next(k);
+            return 0;
+        }
+        k->q_wait = -1;
         if (!strcmp(val, "play")) k->playing = k->cur != NULL;
         else if (!strcmp(val, "pause")) k->playing = 0;
         else if (!strcmp(val, "toggle")) k->playing = k->cur ? !k->playing : 0;
@@ -724,10 +804,53 @@ static int set_param_rt(kar_t *k, const char *key, const char *val)
         k->sh_src = -1;
         k->sh_xf_left = 0;
         k->ended = 0;
+        k->q_wait = -1;
     } else if (!strcmp(key, "play_song") || !strcmp(key, "cue")) {  /* never "load"/"unload": the shim takes those (it swaps the DSP library) */
         int idx = atoi(val);
         if (!k->lib || idx < 0 || idx >= k->lib->count) return -1;
         send_cmd(k, KAR_CMD_LOAD, idx, key[0] == 'p');
+        k->q_wait = -1;
+    } else if (!strcmp(key, "queue_add")) {
+        /* "index|name", the name checked as for delete_song */
+        char *end;
+        long idx = strtol(val, &end, 10);
+        if (end == val || *end != '|' || !k->lib || idx < 0 || idx >= k->lib->count) return -1;
+        const kar_entry *e = &k->lib->e[idx];
+        if (strcmp(e->name, end + 1) != 0 || k->q_n >= KAR_QUEUE_MAX) return -1;
+        memcpy(k->q_path[k->q_n], e->path, sizeof(k->q_path[0]));
+        k->q_bytes[k->q_n] = e->bytes;
+        k->q_idx[k->q_n] = (int)idx;
+        /* the last song has finished and nothing was waiting: this one follows it */
+        if (k->q_n++ == 0 && k->ended) k->q_wait = KAR_QUEUE_GAP_S * KAR_SR;
+    } else if (!strcmp(key, "queue_remove") || !strcmp(key, "queue_up")) {
+        /* "position|index": both must match, so a queue that has since moved is left alone */
+        char *end;
+        long j = strtol(val, &end, 10);
+        if (end == val || *end != '|' || j < 0 || j >= k->q_n || atol(end + 1) != k->q_idx[j]) return -1;
+        if (key[6] == 'r') queue_drop(k, (int)j);
+        else if (j > 0) {
+            for (size_t c = 0; c < sizeof(k->q_path[0]); c++) {
+                const char t = k->q_path[j][c];
+                k->q_path[j][c] = k->q_path[j - 1][c];
+                k->q_path[j - 1][c] = t;
+            }
+            const uint32_t b = k->q_bytes[j];
+            k->q_bytes[j] = k->q_bytes[j - 1];
+            k->q_bytes[j - 1] = b;
+            const int x = k->q_idx[j];
+            k->q_idx[j] = k->q_idx[j - 1];
+            k->q_idx[j - 1] = x;
+        }
+    } else if (!strcmp(key, "queue_clear")) {
+        k->q_n = 0;
+        k->q_wait = -1;
+    } else if (!strcmp(key, "queue_next")) {
+        if (!k->q_n) return -1;
+        queue_next(k);
+    } else if (!strcmp(key, "watch")) {
+        k->watch_left = KAR_WATCH_S * KAR_SR;
+        atomic_store_explicit(&k->m_on, 1, memory_order_relaxed);
+        return 0;                                        /* nothing the page shows has changed: no rev */
     } else if (!strcmp(key, "reset")) {
         /* Move's knobs don't push: Shift + touch sends this. Key and Mix go to centre, the rest to the preset's value. */
         const kar_preset *p = &kar_presets[k->preset];
@@ -829,6 +952,7 @@ int kar_set_param(kar_t *k, const char *key, const char *val)
 }
 
 static int pct(float v) { return (int)lrintf(v * 100.0f); }
+static int queue_secs(const kar_t *k) { return k->q_wait < 0 ? -1 : (k->q_wait + KAR_SR - 1) / KAR_SR; }
 
 static int get_param_rt(kar_t *k, const char *key, char *buf, int len)
 {
@@ -869,7 +993,10 @@ static int get_param_rt(kar_t *k, const char *key, char *buf, int len)
                      k->spk.on ? k->spk.gate_g > 0.5f : -1, k->spk.catches, v->meter_voiced, k->cents_avg,
                      atomic_load_explicit(&k->pad_cue, memory_order_relaxed),
                      atomic_load_explicit(&k->pad_prog, memory_order_relaxed), k->blend.gain_db, blend_duck_db(&k->blend));
-    } else if (!strcmp(key, "key")) n = snprintf(buf, (size_t)len, "%d", k->key_shift);
+    } else if (!strcmp(key, "queue"))
+        n = snprintf(buf, (size_t)len, "%d|%d|%s", k->q_n, queue_secs(k),
+                     k->q_n && k->lib && k->q_idx[0] < k->lib->count ? k->lib->e[k->q_idx[0]].name : "");
+    else if (!strcmp(key, "key")) n = snprintf(buf, (size_t)len, "%d", k->key_shift);
     else if (!strcmp(key, "preset")) n = snprintf(buf, (size_t)len, "%s", kar_presets[k->preset].name);
     else if (!strcmp(key, "polish")) n = snprintf(buf, (size_t)len, "%d", pct(k->vp.polish));
     else if (!strcmp(key, "tune")) n = snprintf(buf, (size_t)len, "%d", pct(k->vp.tune));
@@ -929,19 +1056,24 @@ static int get_param_rt(kar_t *k, const char *key, char *buf, int len)
         if (song_bpm(s) > 0.0f) snprintf(sbpm, sizeof(sbpm), "%.0f", song_bpm(s));
         if (kar_json_escape(name, (int)sizeof(name), s ? s->name : "") < 0) name[0] = '\0';
         if (kar_json_escape(msg, (int)sizeof(msg), k->status_copy) < 0) msg[0] = '\0';
+        char queue[KAR_QUEUE_MAX * 7 + 1];             /* the queued songs' places in the list */
+        int ql = 0;
+        queue[0] = '\0';
+        for (int j = 0; j < k->q_n && ql + 7 < (int)sizeof(queue); j++)
+            ql += snprintf(queue + ql, sizeof(queue) - (size_t)ql, j ? ",%d" : "%d", k->q_idx[j]);
         n = snprintf(buf, (size_t)len,
                      "{\"rev\":\"%u\",\"key\":\"%d\",\"preset\":\"%s\",\"polish\":\"%d\",\"tune\":\"%d\","
                      "\"harmony\":\"%s\",\"echo\":\"%d\",\"reverb\":\"%d\",\"mix\":\"%d\",\"mic_mute\":\"%d\","
                      "\"mic_gain\":\"%.0f\",\"speaker\":\"%d\",\"blend\":\"%d\",\"blendDb\":\"%d\",\"autokey\":\"%d\",\"songKey\":\"%s\",\"echosync\":\"%d\",\"songBpm\":\"%s\",\"notches\":\"%d\",\"vkey\":\"%s\",\"vscale\":\"%s\",\"playing\":\"%d\",\"pos\":\"%.2f\","
                      "\"dur\":\"%.2f\",\"song\":\"%d\",\"songs\":\"%d\",\"loading\":\"%d\",\"clash\":\"%d\",\"clashMuted\":\"%d\",\"muteReq\":\"%u\","
                      "\"cdg\":\"%u\",\"scoreId\":\"%d\",\"score\":\"%d\",\"scoreTune\":\"%d\",\"scoreWords\":\"%d\",\"scoreBest\":\"%d\",\"scoreNew\":\"%d\","
-                     "\"name\":\"%s\",\"msg\":\"%s\"",
+                     "\"name\":\"%s\",\"msg\":\"%s\",\"queue\":\"%s\",\"queueIn\":\"%d\"",
                      k->rev, k->key_shift, kar_presets[k->preset].name, pct(k->vp.polish), pct(k->vp.tune),
                      kar_harmony_names[k->vp.harmony], pct(k->vp.echo), pct(k->vp.reverb), pct(k->mix), k->mic_mute,
                      k->vp.mic_gain_db, k->vp.speaker, k->blend_on, k->blend_seen_db, k->autokey, skey, k->echosync, sbpm, spk_notches(&k->spk), k_root_names[k->vp.root], k_scale_names[k->vp.scale], k->playing, pos_s,
                      dur_s, s ? s->lib_index : -1, k->lib ? k->lib->count : 0, k->status_loading, k->mic_clash,
                      k->mic_clash_muted, k->mute_req, k->web_cdg_seen, k->score_id, k->score, k->score_tune, k->score_words,
-                     k->score_best, k->score_new, name, msg);
+                     k->score_best, k->score_new, name, msg, queue, queue_secs(k));
         if (n < 0 || n >= len) return -1;
         /* the song list goes last (restore stops at long values) and only if it fits */
         int ll = k->lib && k->lib->list ? k->lib->list_len : 0;
@@ -1751,9 +1883,44 @@ static int delete_song(kar_t *k)
     return 1;
 }
 
+/* Worker: while the web page watches, rewrite meters.txt in place (no truncate, no rename: the
+ * flash sees it only when the page cache is flushed). */
+static void meters_step(kar_t *k)
+{
+    if (!atomic_load_explicit(&k->m_on, memory_order_relaxed)) {
+        if (k->m_file) { fclose(k->m_file); k->m_file = NULL; }
+        return;
+    }
+    const double now = mono_us();
+    if (now - k->m_last < KAR_METER_MS * 1000.0) return;
+    k->m_last = now;
+    if (!k->m_file) {
+        char path[KAR_PATH_MAX + 16];
+        snprintf(path, sizeof(path), "%s/meters.txt", k->rec_dir);
+        k->m_file = fopen(path, "wb");
+        if (!k->m_file) return;
+    }
+    char line[KAR_METER_BYTES + 1];
+    int n = snprintf(line, sizeof(line), "%u|%.1f|%d|%d|%d|%.1f|%.1f|%.1f|%.1f", ++k->m_seq,
+                     atomic_load_explicit(&k->m_mic, memory_order_relaxed) * 0.1,
+                     atomic_load_explicit(&k->m_clip, memory_order_relaxed),
+                     atomic_load_explicit(&k->m_gate, memory_order_relaxed),
+                     atomic_load_explicit(&k->m_voiced, memory_order_relaxed),
+                     atomic_load_explicit(&k->m_cents, memory_order_relaxed) * 0.1,
+                     atomic_load_explicit(&k->m_midi, memory_order_relaxed) * 0.1,
+                     atomic_load_explicit(&k->m_trk, memory_order_relaxed) * 0.1,
+                     atomic_load_explicit(&k->m_out, memory_order_relaxed) * 0.1);
+    if (n < 0 || n >= KAR_METER_BYTES) return;
+    memset(line + n, ' ', (size_t)(KAR_METER_BYTES - n));
+    line[KAR_METER_BYTES - 1] = '\n';
+    if (fseek(k->m_file, 0, SEEK_SET) == 0 && fwrite(line, 1, KAR_METER_BYTES, k->m_file) == KAR_METER_BYTES)
+        fflush(k->m_file);
+}
+
 int kar_worker_step(kar_t *k)
 {
     int did = free_retired(k);
+    meters_step(k);
     did |= save_mic_test(k);
     did |= delete_song(k);
     did |= lyrics_step(k);
@@ -1810,6 +1977,7 @@ kar_t *kar_create(const char *module_dir, const char *extra_dir, int start_threa
     k->autokey = 1;
     k->echosync = 1;
     k->key_applied = -2;
+    k->q_wait = -1;
     lim_init(&k->lim, k->sr, -1.0f);
     k->vp = k->vocal.p;
     k->vp.scale = VT_SCALE_CHROMATIC;
@@ -1853,6 +2021,7 @@ void kar_destroy(kar_t *k)
     if (!k) return;
     atomic_store_explicit(&k->quit, 1, memory_order_release);
     if (k->th_on) pthread_join(k->th, NULL);
+    if (k->m_file) fclose(k->m_file);
     dec_stop(k);
     kj_stop(k);
     kc_free(k);

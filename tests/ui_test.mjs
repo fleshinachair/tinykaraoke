@@ -23,6 +23,7 @@ const leds = {};
 let padsReading = "-120.0|0|-1|0|0|0|0|-1";
 const songKeys = [];
 let scoreReading = "3|70|72|66|-1|1";        // a score from before the UI started: not shown
+let queueReading = "0|-1|";
 const ctx = {
     MoveMainKnob: 14, MoveMainButton: 3, MovePlay: 85, MoveShift: 49, MoveBack: 51, MoveMenu: 50,
     MoveKnob1: 71, MoveKnob1Touch: 0, WhiteLedBright: 124, WhiteLedDim: 16,
@@ -35,6 +36,7 @@ const ctx = {
         if (k === "song_name") return "B - Two";
         if (k === "pads") return padsReading;
         if (k === "score") return scoreReading;
+        if (k === "queue") return queueReading;
         if (k.startsWith("lyrics:")) return k === "lyrics:" + lyrics.split("|")[0] ? "=" : lyrics;
         if (k.startsWith("song:")) return songs[+k.slice(5)] ?? null;
         if (k.startsWith("songkey:")) return songKeys[+k.slice(8)] ?? "?";
@@ -321,6 +323,31 @@ assert.equal(slots[3]["slot:muted"], "0", "next start restores a slot left muted
     assert.ok(screen.includes("Tune 55%") && screen.includes("Best 87") && screen.includes("Keep at it!"), "no words, not a best: " + screen.join(" / "));
     tick(1300);
     assert.ok(!screen.includes("Tune 55%"), "gone after 20 s");
+}
+
+// the queue: the next song counts down at the foot; picking the finished song again replays that one
+{
+    status = "30|0|200.000|200.000|0|0|1|5|1|B - Two";
+    queueReading = "2|7|SF001 - Abba - SOS";
+    tick(40);
+    assert.ok(screen.includes("Next in 7s: SOS"), "the count: " + screen.join(" / "));
+    cc(14, 1); cc(14, -1 & 127); tick(1);
+    assert.ok(!screen.some(t => t.startsWith("Next in")), "not over the song list");
+    sets.length = 0;
+    cc(3, 127);
+    assert.equal(last("play_song"), "1", "the same song again, not the queue's");
+    assert.equal(last("transport"), undefined);
+    queueReading = "2|-1|SF001 - Abba - SOS";
+    tick(40);
+    assert.ok(!screen.some(t => t.startsWith("Next in")), "no count: no banner");
+    // a score card goes when the next song starts
+    scoreReading = "6|60|60|60|87|0";
+    status = "31|0|200.000|200.000|0|0|1|5|1|B - Two";
+    tick(6);
+    assert.ok(screen.includes("Best 87"), "card: " + screen.join(" / "));
+    status = "32|1|0.100|200.000|0|0|2|5|0|C - Three";
+    tick(6);
+    assert.ok(!screen.includes("Best 87"), "the next song clears it: " + screen.join(" / "));
 }
 
 console.log("ui.js: ok (" + sets.length + " writes)");

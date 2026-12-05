@@ -24,6 +24,9 @@
  * When a song ends (or is stopped most of the way through) having been sung, its score shows
  * (and the pads fill up to it) until a button, the jog or a pad is pressed, or for 20 s.
  *
+ * Songs queued from the web page follow on, 10 s after one ends: "Next in 7s" counts at the foot of
+ * the screen. Play starts the next at once; Stop (Shift + Play) holds the queue.
+ *
  * Mic clash: a Schwung slot whose synth takes the line input (Line In -> FX)
  * sends a second, processed copy of the voice to the output. We warn, and a jog
  * click mutes those slots until TinyKaraoke exits (Shift + click toggles later).
@@ -80,6 +83,8 @@ let speakerOn = false;
 let blendOn = true, blendDb = 0;        /* auto blend, and the voice gain it gives (from "pads") */
 let echoSync = true, songBpm = "";       /* echo in time, and the song's tempo ("" unknown) */
 let toast = "", toastUntil = 0;
+/* the queue (filled by the web page): how many wait, seconds to the next (-1 not counting), its name */
+let queue = { n: 0, secs: -1, name: "" };
 /* the score: the DSP gives one at a song's end (an id that counts up) */
 let scoreSeen = null, scoreCard = null, scoreAt = 0;
 const SCORE_TICKS = 1200;                    /* ~20 s on screen */
@@ -131,6 +136,7 @@ function pollStatus() {
     if (next.count !== namesCount) { names.clear(); namesCount = next.count; if (cursor >= next.count) cursor = Math.max(0, next.count - 1); }
     if (rev !== st.rev) { keyTags.clear(); pollScore(); }    /* a key found, or a score, bumps rev */
     if (rev !== st.rev || next.pos !== st.pos) dirty = true;
+    if (next.playing && !st.playing && scoreCard) closeScore();     /* the next queued song has started */
     st = next;
     setButtonLED(MovePlay, st.playing ? WhiteLedBright : WhiteLedDim);
 }
@@ -151,6 +157,16 @@ function pollScore() {
 }
 
 function closeScore() { scoreCard = null; dirty = true; }
+
+function pollQueue() {
+    const s = getp("queue");
+    if (!s) return;
+    const f = s.split("|");
+    if (f.length < 3) return;
+    const next = { n: +f[0], secs: +f[1], name: f.slice(2).join("|") };
+    if (next.n !== queue.n || next.secs !== queue.secs || next.name !== queue.name) dirty = true;
+    queue = next;
+}
 
 function pollState() {
     if (tickN - lastEdit < 45) return;       /* a knob was turned in the last ~0.75 s */
@@ -447,7 +463,8 @@ function jogTurn(d) {
 function jogClick() {
     if (prompt || (shift && (clash || ours))) { toggleMute(); return; }
     if (browsing && st.count > 0) {
-        if (cursor === st.song && !st.loading) host_module_set_param("transport", "toggle");
+        /* with songs queued, picking the song just finished means that song again, not the queue's */
+        if (cursor === st.song && !st.loading && !(st.ended && queue.n)) host_module_set_param("transport", "toggle");
         else host_module_set_param("play_song", String(cursor));
         browsing = false;
     } else {
@@ -694,6 +711,14 @@ function drawToast() {
     print(x + 6, 28, toast, 1);
 }
 
+/* over the foot of the screen while the next queued song counts down; on the score card it
+ * takes turns with the best score, 2 s each */
+function drawNext() {
+    if (queue.secs < 0 || browsing || (scoreCard && tickN % 240 >= 120)) return;
+    fill_rect(0, 53, W, 11, 1);
+    print(2, 55, clip("Next in " + queue.secs + "s: " + splitName(queue.name)[1], W - 4), 0);
+}
+
 function drawPrompt() {
     fill_rect(0, 11, W, 52, 0);
     draw_rect(0, 11, W, 52, 1);
@@ -712,6 +737,7 @@ function draw() {
         drawTopBar();
         drawHud();
     }
+    drawNext();
     if (overlay >= 0) drawOverlay();
     if (toast) drawToast();
     if (prompt) drawPrompt();
@@ -737,6 +763,7 @@ globalThis.tick = function () {
     marquee++;
     flush();
     if (tickN % 6 === 1) pollStatus();
+    if (tickN % 20 === 7) pollQueue();
     if (tickN % 120 === 9) scanSlots();           /* slot reads are slow round trips: every few seconds */
     if (tickN % 60 === 3) pollState();
     if (tickN % 3 === 2 && (st.song >= 0 || lyrInk)) pollLyrics();
@@ -747,5 +774,6 @@ globalThis.tick = function () {
     if (overlay >= 0 && touched.size === 0 && tickN > overlayUntil) { overlay = -1; dirty = true; }
     if (toast && tickN > toastUntil) { toast = ""; dirty = true; }
     if (songName && tickN % 8 === 0) dirty = true;           /* marquee */
+    if (scoreCard && queue.secs >= 0 && tickN % 120 === 0) dirty = true;
     if (dirty) { draw(); dirty = false; }
 };
