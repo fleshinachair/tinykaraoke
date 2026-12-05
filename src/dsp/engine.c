@@ -9,6 +9,7 @@
 #include "cdg.h"
 #include "speaker.h"
 #include "blend.h"
+#include "shift.h"
 
 #include <pthread.h>
 #include <stdio.h>
@@ -40,6 +41,12 @@
 #define SCORE_FILE     "scores.txt"    /* best scores: bytes|score|path, later lines win */
 #define WORDS_PKTS     (CDG_RATE * 3 / 4)   /* words are being sung while the wipe moved within 0.75 s */
 #define SING_HOLD_S    0.4f            /* sung through consonants and breaths */
+#define SH_CAP         (1u << 19)      /* frames per shifted ring (~11.9 s) */
+#define SH_LEAD        (5 * KAR_SR)    /* the shifted track is rendered this far past the playhead */
+#define SH_LOW         (2 * KAR_SR)    /* ... and before decoding while under this */
+#define SH_STEP        8192            /* frames rendered per worker step */
+#define SH_BEHIND      KAR_SR          /* never overwrite the last second before the playhead */
+#define SH_XF          441             /* 10 ms crossfade between the original and a shifted ring */
 
 /* ---------------------------------------------------------------- presets
  *               polish tune  harmony            echo  reverb shift form follow tight echoL echoR fb */
@@ -64,6 +71,15 @@ static const char *const k_scale_names[5] = { "Chromatic", "Major", "Minor", "Pe
 #define REC_FRAMES (6 * 44100)
 enum { REC_IDLE = 0, REC_ON, REC_FULL };
 
+/* A shifted copy of the track around the playhead. The worker writes it, the audio thread reads it.
+ * seq is odd while gen / shift / lo are reset; lo only rises (published before the frames under it
+ * are overwritten), hi only rises (published after its frames are written). */
+typedef struct {
+    int16_t *pcm;                    /* SH_CAP frames, song frame f at f % SH_CAP */
+    _Atomic uint32_t seq, gen, lo, hi;
+    _Atomic int shift;
+} sh_ring;
+
 struct kar {
     float sr;
     char  dirs[KAR_DIRS][KAR_PATH_MAX];
@@ -71,7 +87,10 @@ struct kar {
     /* ---- RT-owned */
     vocal_params vp;
     int   preset;
-    int   key_shift;                 /* -6..+6: applied by the key shifter (milestone 3) */
+    int   key_shift;                 /* -6..+6 semitones: the key shifter (shift.c, on the worker) */
+    int   sh_src;                    /* the track's source last block: 0 the song, 1-2 a shifted ring, -1 none yet */
+    int   sh_xf_from, sh_xf_left;    /* the source faded out, and frames of the fade left */
+    float trl[KAR_MAX_BLOCK], trr[KAR_MAX_BLOCK], xfl[KAR_MAX_BLOCK], xfr[KAR_MAX_BLOCK];
     float mix;                       /* 0 = track only, 0.5 = both full, 1 = mic only */
     int   mic_mute;
     vocal_t vocal;
@@ -142,6 +161,8 @@ struct kar {
     _Atomic(kar_library *) pub_lib;
     _Atomic uint64_t rt_calls;
     _Atomic uint32_t keys_rev;           /* bumps when a song's key is found */
+    sh_ring sh[2];                       /* the shifted track: one playing, one starting at a new shift or place */
+    _Atomic int sh_want, sh_using;       /* RT -> worker: the shift wanted, and the source playing (as sh_src) */
     kar_cmd cmds[KAR_CMD_RING];
     _Atomic uint32_t cmd_w, cmd_r;
     kar_status status;
@@ -188,6 +209,9 @@ struct kar {
     drmp3 kj_mp3;
     uint8_t *kj_buf;                 /* the file's MP3 while kj_mp3 is open */
     int16_t kj_in[DECODE_CHUNK * 2];
+    ksh_t *ksh;                      /* the key shifter, and the ring it writes (-1 none) */
+    int   sh_w;
+    int16_t *sh_tmp;                 /* SH_STEP frames */
 };
 
 struct key_ent { uint64_t h; uint32_t bytes; key_map map; chord_seg *ch; int ch_n; };
@@ -254,6 +278,8 @@ static void rt_sync(kar_t *k)
         k->key_user = 0;                                 /* a new song: its own key */
         k->key_applied = -2;
         k->chord_hint = 0;
+        k->sh_src = -1;
+        k->sh_xf_left = 0;
         memset(&k->sc, 0, sizeof(k->sc));
         k->rev++;
     }
@@ -376,6 +402,74 @@ static void score_finish(kar_t *k)
     }
 }
 
+/* ---------------------------------------------------------------- the track, shifted or not */
+/* up to n frames of ring r at p0, if it holds them for song gen: the count (shift in *st), or 0 */
+static int ring_get(kar_t *k, int r, uint32_t gen, uint32_t p0, int n, float *dl, float *dr, int *st)
+{
+    sh_ring *g = &k->sh[r];
+    const uint32_t q = atomic_load_explicit(&g->seq, memory_order_acquire);
+    if ((q & 1u) || atomic_load_explicit(&g->gen, memory_order_relaxed) != gen) return 0;
+    *st = atomic_load_explicit(&g->shift, memory_order_relaxed);
+    const uint32_t lo = atomic_load_explicit(&g->lo, memory_order_acquire), hi = atomic_load_explicit(&g->hi, memory_order_acquire);
+    if (p0 < lo || p0 >= hi) return 0;
+    if ((uint32_t)n > hi - p0) n = (int)(hi - p0);
+    for (int i = 0; i < n; i++) {
+        const int16_t *f = g->pcm + 2 * (size_t)((p0 + (uint32_t)i) % SH_CAP);
+        dl[i] = f[0] * (1.0f / 32768.0f);
+        dr[i] = f[1] * (1.0f / 32768.0f);
+    }
+    atomic_thread_fence(memory_order_acquire);                 /* then check nothing moved under the copy */
+    if (atomic_load_explicit(&g->seq, memory_order_relaxed) != q || p0 < atomic_load_explicit(&g->lo, memory_order_relaxed)) return 0;
+    return n;
+}
+
+/* up to n frames of source src (0 the song, 1-2 a ring) at p0; shift wanted: want, or any if want < -KSH_ST_MAX */
+static int src_get(kar_t *k, int src, kar_song *s, uint32_t ready, uint32_t p0, int n, float *dl, float *dr, int want)
+{
+    if (src == 0) {
+        if (want != 0 && want >= -KSH_ST_MAX) return 0;
+        if (p0 >= ready) return 0;
+        if ((uint32_t)n > ready - p0) n = (int)(ready - p0);
+        for (int i = 0; i < n; i++) {
+            dl[i] = s->pcm[2 * ((size_t)p0 + i)] * (1.0f / 32768.0f);
+            dr[i] = s->pcm[2 * ((size_t)p0 + i) + 1] * (1.0f / 32768.0f);
+        }
+        return n;
+    }
+    int st = 0;
+    const int got = ring_get(k, src - 1, s->gen, p0, n, dl, dr, &st);
+    return got > 0 && (want < -KSH_ST_MAX || st == want) ? got : 0;
+}
+
+/* the track's next n frames into trl/trr: the wanted key if it's ready, else what was playing (a key
+ * change mid-song carries on until the new key is ready, then fades over); none after a seek until
+ * the wanted key is there. Returns the frames there (fewer: wait). */
+static int track_fetch(kar_t *k, kar_song *s, uint32_t ready, int n)
+{
+    const uint32_t p0 = k->pos;
+    const int want = k->key_shift;
+    int src = -1, nv = 0;
+    for (int c = 0; c < 3 && src < 0; c++) {                   /* the wanted shift: the song, or a ring (the playing one first) */
+        const int cand = c == 0 ? 0 : (k->sh_src >= 1 ? (c == 1 ? k->sh_src : 3 - k->sh_src) : c);
+        if ((nv = src_get(k, cand, s, ready, p0, n, k->trl, k->trr, want)) > 0) src = cand;
+    }
+    if (src < 0 && k->sh_src >= 0 && (nv = src_get(k, k->sh_src, s, ready, p0, n, k->trl, k->trr, -99)) > 0) src = k->sh_src;
+    if (src < 0) return 0;
+    if (k->sh_src >= 0 && src != k->sh_src) { k->sh_xf_from = k->sh_src; k->sh_xf_left = SH_XF; }
+    k->sh_src = src;
+    if (k->sh_xf_left > 0) {                                   /* fading over from the last source, while it lasts */
+        const int m = src_get(k, k->sh_xf_from, s, ready, p0, nv, k->xfl, k->xfr, -99);
+        if (m < nv) k->sh_xf_left = 0;
+        for (int i = 0; i < nv && k->sh_xf_left - i > 0; i++) {   /* equal power: two keys don't add up in phase */
+            const float x = (float)(k->sh_xf_left - i) / (float)SH_XF * (0.5f * KAR_PI);
+            const float gi = cosf(x), go = sinf(x);
+            k->trl[i] = gi * k->trl[i] + go * k->xfl[i];
+            k->trr[i] = gi * k->trr[i] + go * k->xfr[i];
+        }
+    }
+    return nv;
+}
+
 void kar_render(kar_t *k, const int16_t *mic_in, int16_t *out, int frames)
 {
     const double t_in = mono_us();
@@ -383,8 +477,9 @@ void kar_render(kar_t *k, const int16_t *mic_in, int16_t *out, int frames)
     k->frames_rendered += (uint64_t)(frames > 0 ? frames : 0);
     if (k->autokey && !k->key_user && k->cur) {      /* the autotune in the song's key, as it goes */
         const kar_song *s = k->cur;
-        const int key = atomic_load_explicit(&s->key_ready, memory_order_acquire)
-                        ? kf_key_at(&s->keymap, (uint32_t)((uint64_t)k->pos * 1000u / KAR_SR)) : -1;
+        const int k0 = atomic_load_explicit(&s->key_ready, memory_order_acquire)
+                       ? kf_key_at(&s->keymap, (uint32_t)((uint64_t)k->pos * 1000u / KAR_SR)) : -1;
+        const int key = k0 < 0 ? -1 : k0 / 12 * 12 + (k0 % 12 + k->key_shift + 12) % 12;   /* as the shifted track has it */
         if (key != k->key_applied) {
             k->key_applied = key;
             if (key < 0) k->vp.scale = VT_SCALE_CHROMATIC;
@@ -395,7 +490,10 @@ void kar_render(kar_t *k, const int16_t *mic_in, int16_t *out, int frames)
     /* and the harmony on the song's chords (even with a key of the user's: the chords are the music's) */
     k->vp.chord = -1;
     if (k->autokey && k->cur && atomic_load_explicit(&k->cur->key_ready, memory_order_acquire))
-        k->vp.chord = kf_chord_at(k->cur->chords, k->cur->n_chords, (uint32_t)((uint64_t)k->pos * 1000u / KAR_SR), &k->chord_hint);
+    {
+        const int c = kf_chord_at(k->cur->chords, k->cur->n_chords, (uint32_t)((uint64_t)k->pos * 1000u / KAR_SR), &k->chord_hint);
+        k->vp.chord = c < 0 ? -1 : c / 12 * 12 + (c % 12 + k->key_shift + 12) % 12;
+    }
     {   /* the echo on the song's beat: each time to the nearest note length (the preset's are the guide) */
         vocal_params vp = k->vp;
         const float bpm = k->echosync ? song_bpm(k->cur) : 0.0f;
@@ -443,6 +541,8 @@ void kar_render(kar_t *k, const int16_t *mic_in, int16_t *out, int frames)
         int sdone = s ? atomic_load_explicit(&s->done, memory_order_acquire) : 0;
         uint32_t total = s ? song_total(s) : 0;
         k->buffering = 0;
+        const uint32_t p0 = k->pos;
+        const int nv = s && (k->playing || k->play_gain > 0.0f) ? track_fetch(k, s, ready, n) : 0;
         for (int i = 0; i < n; i++) {
             float tl = 0.0f, tr = 0.0f;
             float goal = k->playing ? 1.0f : 0.0f;
@@ -452,19 +552,23 @@ void kar_render(kar_t *k, const int16_t *mic_in, int16_t *out, int frames)
                 if (sdone && k->pos >= total) {
                     if (k->playing) { k->playing = 0; k->ended = 1; k->rev++; fin = 1; }
                     k->play_gain = 0.0f;
-                } else if (k->pos < ready) {
-                    tl = s->pcm[2 * (size_t)k->pos] * (1.0f / 32768.0f) * k->play_gain;
-                    tr = s->pcm[2 * (size_t)k->pos + 1] * (1.0f / 32768.0f) * k->play_gain;
+                } else if (k->pos - p0 < (uint32_t)nv) {
+                    tl = k->trl[k->pos - p0] * k->play_gain;
+                    tr = k->trr[k->pos - p0] * k->play_gain;
                     k->pos++;
                 } else {
-                    k->buffering = 1;                          /* decode hasn't got here yet */
+                    k->buffering = 1;                          /* not decoded (or shifted) this far yet */
                 }
             }
-            if (!k->playing && k->play_gain <= 0.0f && k->stop_pending) { k->pos = 0; k->stop_pending = 0; }
+            if (!k->playing && k->play_gain <= 0.0f && k->stop_pending) { k->pos = 0; k->stop_pending = 0; k->sh_src = -1; }
             float a = fabsf(tl) + fabsf(tr);
             k->track_env += (a > k->track_env ? env_a : env_r) * (a - k->track_env);
             k->ol[i] = tl;                                 /* the music, for the blend */
             k->orr[i] = tr;
+        }
+        if (k->sh_xf_left > 0 && k->pos >= p0) {
+            k->sh_xf_left -= (int)(k->pos - p0);
+            if (k->sh_xf_left < 0) k->sh_xf_left = 0;
         }
         /* auto blend: ducks the music's word band in place, and gives the voice's level */
         k->blend.boost_max = k->vp.speaker ? BLEND_SPEAKER_DB : BLEND_RANGE_DB;
@@ -521,6 +625,8 @@ void kar_render(kar_t *k, const int16_t *mic_in, int16_t *out, int frames)
     if (lm < atomic_load_explicit(&k->h_lim_milli, memory_order_relaxed))
         atomic_store_explicit(&k->h_lim_milli, lm, memory_order_relaxed);
     k->lim.gr_min = 1.0f;
+    atomic_store_explicit(&k->sh_want, k->key_shift, memory_order_relaxed);
+    atomic_store_explicit(&k->sh_using, k->sh_src, memory_order_relaxed);
     atomic_store_explicit(&k->pub_pos, k->pos, memory_order_relaxed);
     atomic_store_explicit(&k->pub_gen, k->cur ? k->cur->gen : 0u, memory_order_release);
     rt_end(k);
@@ -606,15 +712,17 @@ static int set_param_rt(kar_t *k, const char *key, const char *val)
             k->playing = 0;
             k->stop_pending = 1;
         }
-        else if (!strcmp(val, "restart")) { k->pos = 0; k->play_gain = 0.0f; k->playing = k->cur != NULL; memset(&k->sc, 0, sizeof(k->sc)); }
+        else if (!strcmp(val, "restart")) { k->pos = 0; k->play_gain = 0.0f; k->playing = k->cur != NULL; memset(&k->sc, 0, sizeof(k->sc)); k->sh_src = -1; }
         else return -1;
-        if (k->playing && k->ended) { k->ended = 0; k->pos = 0; }
+        if (k->playing && k->ended) { k->ended = 0; k->pos = 0; k->sh_src = -1; }
     } else if (!strcmp(key, "seek")) {
         if (parse_num(val, &f) != 0 || !k->cur) return -1;
         double fr = (double)f * KAR_SR;
         uint32_t tot = song_total(k->cur);
         k->pos = fr <= 0.0 ? 0u : fr >= tot ? tot : (uint32_t)fr;
         k->play_gain = 0.0f;
+        k->sh_src = -1;
+        k->sh_xf_left = 0;
         k->ended = 0;
     } else if (!strcmp(key, "play_song") || !strcmp(key, "cue")) {  /* never "load"/"unload": the shim takes those (it swaps the DSP library) */
         int idx = atoi(val);
@@ -1386,6 +1494,62 @@ static void dec_step(kar_t *k)
     }
 }
 
+/* ---------------------------------------------------------------- key shift (worker) */
+/* Keeps the shifted track SH_LEAD ahead of the playhead in a ring. A new shift, a new song or the
+ * playhead outside what's rendered starts the other ring (never the one playing) at the playhead.
+ * urgent: only while less than SH_LOW is ready (it goes before decoding then). */
+static int shift_step(kar_t *k, int urgent)
+{
+    kar_song *s = k->w_song;
+    const int want = atomic_load_explicit(&k->sh_want, memory_order_relaxed);
+    if (!s || !k->ksh || want == 0) return 0;
+    const uint32_t gen = atomic_load_explicit(&k->pub_gen, memory_order_acquire);
+    if (gen != s->gen) return 0;                               /* the audio thread isn't on this song yet */
+    const uint32_t pos = atomic_load_explicit(&k->pub_pos, memory_order_relaxed);
+    const int sdone = atomic_load_explicit(&s->done, memory_order_acquire);
+    const uint32_t total = sdone ? song_total(s) : UINT32_MAX;
+    const uint32_t ready = atomic_load_explicit(&s->frames_ready, memory_order_acquire);
+    sh_ring *g = k->sh_w >= 0 ? &k->sh[k->sh_w] : NULL;
+    uint32_t lo = g ? atomic_load_explicit(&g->lo, memory_order_relaxed) : 0, hi = g ? atomic_load_explicit(&g->hi, memory_order_relaxed) : 0;
+    if (!g || atomic_load_explicit(&g->gen, memory_order_relaxed) != gen || ksh_shift(k->ksh) != want ||
+        pos < lo || pos > hi + KAR_SR / 2) {
+        if (pos >= total) return 0;
+        const int using = atomic_load_explicit(&k->sh_using, memory_order_relaxed);
+        const int r = using == 1 ? 1 : using == 2 ? 0 : (k->sh_w >= 0 ? k->sh_w : 0);
+        g = &k->sh[r];
+        const uint32_t q = atomic_load_explicit(&g->seq, memory_order_relaxed);
+        atomic_store_explicit(&g->seq, q + 1u, memory_order_relaxed);
+        atomic_thread_fence(memory_order_release);
+        atomic_store_explicit(&g->gen, gen, memory_order_relaxed);
+        atomic_store_explicit(&g->shift, want, memory_order_relaxed);
+        atomic_store_explicit(&g->lo, pos, memory_order_relaxed);
+        atomic_store_explicit(&g->hi, pos, memory_order_relaxed);
+        atomic_store_explicit(&g->seq, q + 2u, memory_order_release);
+        ksh_start(k->ksh, want, pos);
+        k->sh_w = r;
+        lo = hi = pos;
+    }
+    if (hi >= total) return 0;                                 /* rendered to the end */
+    const uint32_t lead = hi > pos ? hi - pos : 0;
+    if (lead >= (urgent ? (uint32_t)SH_LOW : (uint32_t)SH_LEAD)) return 0;
+    int max = SH_STEP;
+    const uint32_t room = pos + SH_CAP - SH_BEHIND - hi;       /* frames left before the ring reaches back to the playhead */
+    if ((uint32_t)max > room) max = (int)room;
+    if (max <= 0) return 0;
+    const int got = ksh_render(k->ksh, s->pcm, ready, total, k->sh_tmp, max);
+    if (got <= 0) return 0;                                    /* waiting for the decoder */
+    const uint32_t nhi = hi + (uint32_t)got;
+    if (nhi - lo > SH_CAP) {                                   /* the oldest frames go: say so first */
+        atomic_store_explicit(&g->lo, nhi - SH_CAP, memory_order_relaxed);
+        atomic_thread_fence(memory_order_release);
+    }
+    const uint32_t at = hi % SH_CAP, first = SH_CAP - at < (uint32_t)got ? SH_CAP - at : (uint32_t)got;
+    memcpy(g->pcm + 2 * (size_t)at, k->sh_tmp, (size_t)first * 2 * sizeof(int16_t));
+    memcpy(g->pcm, k->sh_tmp + 2 * (size_t)first, (size_t)((uint32_t)got - first) * 2 * sizeof(int16_t));
+    atomic_store_explicit(&g->hi, nhi, memory_order_release);
+    return 1;
+}
+
 static void put_le(FILE *f, uint32_t v, int bytes)
 {
     for (int i = 0; i < bytes; i++) fputc((int)((v >> (8 * i)) & 0xFF), f);
@@ -1605,7 +1769,9 @@ int kar_worker_step(kar_t *k)
         else if (c.op == KAR_CMD_SCORE) best_save(k, c.arg, (uint32_t)c.flag);
         return 1;
     }
+    if (shift_step(k, 1)) return 1;
     if (k->dec_active) { dec_step(k); return 1; }
+    if (shift_step(k, 0)) return 1;
     if (key_step(k)) return 1;
     return did;
 }
@@ -1656,6 +1822,18 @@ kar_t *kar_create(const char *module_dir, const char *extra_dir, int start_threa
     if (!k->dec_out) { free(k); return NULL; }
     snprintf(k->rec_dir, sizeof(k->rec_dir), "%s", module_dir ? module_dir : ".");
     k->rec = calloc(REC_FRAMES, 4 * sizeof(int16_t));      /* optional: without it the mic test refuses */
+    /* the key shifter (optional: without it the track plays in its own key) */
+    k->sh_w = -1;
+    k->sh_src = -1;
+    k->ksh = ksh_new();
+    k->sh_tmp = malloc((size_t)SH_STEP * 2 * sizeof(int16_t));
+    k->sh[0].pcm = malloc((size_t)SH_CAP * 2 * sizeof(int16_t));
+    k->sh[1].pcm = malloc((size_t)SH_CAP * 2 * sizeof(int16_t));
+    if (!k->ksh || !k->sh_tmp || !k->sh[0].pcm || !k->sh[1].pcm) {
+        ksh_free(k->ksh);
+        k->ksh = NULL;
+    }
+    atomic_store(&k->sh_using, -1);
     atomic_store(&k->h_lim_milli, 1000u);
     cdg_reset(&k->cdg);
     cdg_view_reset(&k->view);
@@ -1694,5 +1872,9 @@ void kar_destroy(kar_t *k)
     if (!l_seen) kar_library_free(l);
     free(k->dec_out);
     free(k->rec);
+    ksh_free(k->ksh);
+    free(k->sh_tmp);
+    free(k->sh[0].pcm);
+    free(k->sh[1].pcm);
     free(k);
 }

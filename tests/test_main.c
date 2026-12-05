@@ -25,6 +25,7 @@
 #include "speaker.h"
 #include "blend.h"
 #include "keyfind.h"
+#include "shift.h"
 #include "dsp.h"
 
 /* ---------------------------------------------------------------- alloc hook */
@@ -472,6 +473,149 @@ static void copy_file(const char *from, const char *to)
 
 static char state_probe[4096];
 
+/* ---------------------------------------------------------------- key shifter */
+/* a pure tone's frequency from its interpolated zero crossings (upward) */
+static double zc_freq(const int16_t *x, int stride, int n)
+{
+    double first = -1.0, last = -1.0;
+    int c = 0;
+    for (int i = 1; i < n; i++) {
+        const double a = x[(i - 1) * stride], b = x[i * stride];
+        if (a < 0.0 && b >= 0.0) {
+            const double t = (i - 1) + a / (a - b);
+            if (first < 0.0) first = t;
+            last = t;
+            c++;
+        }
+    }
+    return c > 1 ? (c - 1) * (double)SR / (last - first) : 0.0;
+}
+
+static double rms16(const int16_t *x, int stride, int n)
+{
+    double s = 0.0;
+    for (int i = 0; i < n; i++) s += (double)x[i * stride] * x[i * stride];
+    return sqrt(s / (n > 0 ? n : 1)) / 32768.0;
+}
+
+static void test_shift(void)
+{
+    const int len = 4 * 44100;
+    int16_t *src = malloc((size_t)len * 2 * sizeof(int16_t)), *out = malloc((size_t)len * 2 * sizeof(int16_t));
+    ksh_t *sh = ksh_new();
+    CHECK(src && out && sh, "shifter made");
+    if (!src || !out || !sh) { free(src); free(out); ksh_free(sh); return; }
+
+    /* a tone in each channel lands a whole number of semitones away, at the same level */
+    static const int sts[] = { 1, 2, -3, 6, -6 };
+    for (int i = 0; i < len; i++) {
+        src[2 * i] = (int16_t)(0.5 * 32767.0 * sin(2.0 * M_PI * 440.0 * i / SR));
+        src[2 * i + 1] = (int16_t)(0.25 * 32767.0 * sin(2.0 * M_PI * 261.63 * i / SR));
+    }
+    for (size_t q = 0; q < sizeof(sts) / sizeof(sts[0]); q++) {
+        ksh_start(sh, sts[q], 0);
+        const int got = ksh_render(sh, src, (uint32_t)len, (uint32_t)len, out, len);
+        const double r = pow(2.0, sts[q] / 12.0);
+        const int a = 44100, n = 2 * 44100;                   /* the middle: a steady tone */
+        const double fl = zc_freq(out + 2 * a, 2, n), fr = zc_freq(out + 2 * a + 1, 2, n);
+        const double gl = 20.0 * log10(rms16(out + 2 * a, 2, n) / (0.5 / sqrt(2.0)));
+        const double gr = 20.0 * log10(rms16(out + 2 * a + 1, 2, n) / (0.25 / sqrt(2.0)));
+        CHECK(got == len && fabs(fl / (440.0 * r) - 1.0) < 0.001 && fabs(fr / (261.63 * r) - 1.0) < 0.001 &&
+              fabs(gl) < 1.0 && fabs(gr) < 1.0,
+              "shift %+d: %.2f / %.2f Hz (want %.2f / %.2f), level %+.2f / %+.2f dB, %d frames",
+              sts[q], fl, fr, 440.0 * r, 261.63 * r, gl, gr, got);
+    }
+
+    /* starting partway: full level from the first frame (no fade in) */
+    ksh_start(sh, 3, 100000);
+    CHECK(ksh_pos(sh) == 100000 && ksh_shift(sh) == 3, "starts where asked");
+    int got = ksh_render(sh, src, (uint32_t)len, (uint32_t)len, out, 44100);
+    const double head = rms16(out, 2, 256), body = rms16(out + 2 * 20000, 2, 4096);
+    CHECK(got == 44100 && fabs(20.0 * log10(head / body)) < 1.0, "a start partway is complete at once (%.2f dB)", 20.0 * log10(head / body));
+
+    /* in step with the song: a burst's energy stays where it was */
+    memset(src, 0, (size_t)len * 2 * sizeof(int16_t));
+    const int c0 = 2 * 44100, bw = 2205;                      /* 100 ms burst centred at 2 s */
+    for (int i = -bw; i < bw; i++) {
+        const double e = 0.5 + 0.5 * cos(M_PI * i / bw);
+        src[2 * (c0 + i)] = src[2 * (c0 + i) + 1] = (int16_t)(0.5 * 32767.0 * e * sin(2.0 * M_PI * 700.0 * i / SR));
+    }
+    for (int q = 0; q < 2; q++) {
+        const int st = q ? -5 : 5;
+        ksh_start(sh, st, 0);
+        got = ksh_render(sh, src, (uint32_t)len, (uint32_t)len, out, len);
+        double sw = 0.0, s = 0.0;
+        for (int i = 0; i < got; i++) { const double v = (double)out[2 * i] * out[2 * i]; sw += v * i; s += v; }
+        const double ms = (sw / (s > 0.0 ? s : 1.0) - c0) * 1000.0 / SR;
+        CHECK(fabs(ms) < 5.0, "shift %+d keeps time: the burst %+.2f ms off", st, ms);
+    }
+
+    /* the stereo image stays: left alone stays left */
+    for (int i = 0; i < len; i++) { src[2 * i] = (int16_t)(0.5 * 32767.0 * sin(2.0 * M_PI * 330.0 * i / SR)); src[2 * i + 1] = 0; }
+    ksh_start(sh, -2, 0);
+    got = ksh_render(sh, src, (uint32_t)len, (uint32_t)len, out, len);
+    const double lft = rms16(out + 2 * 44100, 2, 88200), rgt = rms16(out + 2 * 44100 + 1, 2, 88200);
+    CHECK(got == len && 20.0 * log10(rgt / lft + 1e-12) < -60.0, "left stays left (%.1f dB in the right)", 20.0 * log10(rgt / lft + 1e-12));
+
+    /* waits for the decoder, and gives the same frames as all at once */
+    for (int i = 0; i < len; i++) {
+        const double t = i / SR;
+        src[2 * i] = (int16_t)(8000.0 * sin(2.0 * M_PI * 196.0 * t) + 5000.0 * sin(2.0 * M_PI * 1234.5 * t * (1.0 + 0.1 * t)));
+        src[2 * i + 1] = (int16_t)(6000.0 * sin(2.0 * M_PI * 523.25 * t));
+    }
+    int16_t *ref = malloc((size_t)len * 2 * sizeof(int16_t));
+    if (ref) {
+        ksh_start(sh, 4, 0);
+        const int all = ksh_render(sh, src, (uint32_t)len, (uint32_t)len, ref, len);
+        ksh_start(sh, 4, 0);
+        int done = 0, waits = 0, over = 0;
+        for (uint32_t avail = 4410; done < len; avail += 4410) {
+            const uint32_t av = avail < (uint32_t)len ? avail : (uint32_t)len;
+            const int w = ksh_render(sh, src, av, av >= (uint32_t)len ? (uint32_t)len : UINT32_MAX, out + 2 * done, len - done);
+            if (w < len - done) waits++;
+            done += w;
+            if ((uint32_t)done > av) over++;                  /* never ahead of what was decoded */
+            if (av >= (uint32_t)len && w == 0) break;
+        }
+        CHECK(all == len && done == len && waits > 10 && !over && !memcmp(ref, out, (size_t)len * 2 * sizeof(int16_t)),
+              "waits for the song to decode and gives the same frames (%d waits, %d ahead)", waits, over);
+        free(ref);
+    }
+
+    /* drum hits stay sharp: little of a hit leaks into the 30 ms before it */
+    {
+        const int period = 22050;
+        uint32_t rnd = 1;
+        for (int i = 0; i < len; i++) {
+            const int ph = i % period;
+            double v = 0.0;
+            if (ph < 8000) { rnd = rnd * 1664525u + 1013904223u; v = ((double)(rnd >> 9) / 4194304.0 - 1.0) * exp(-ph / 1500.0); }
+            src[2 * i] = src[2 * i + 1] = (int16_t)(v * 16000.0);
+        }
+        ksh_start(sh, 3, 0);
+        got = ksh_render(sh, src, (uint32_t)len, (uint32_t)len, out, len);
+        double pre = 0.0, post = 0.0;
+        for (int h = 2; h < 7; h++) {
+            const int c = h * period;
+            for (int i = c - 1323; i < c - 88; i++) pre += (double)out[2 * i] * out[2 * i];
+            for (int i = c; i < c + 1323; i++) post += (double)out[2 * i] * out[2 * i];
+        }
+        const double db = 10.0 * log10(post / (pre > 0.0 ? pre : 1e-9));
+        CHECK(got == len && db > 18.0, "a hit shifted +3 stays sharp: the 30 ms before it %.1f dB down", db);
+    }
+
+    /* shifting up doesn't fold the top down */
+    for (int i = 0; i < len; i++) src[2 * i] = src[2 * i + 1] = (int16_t)(0.5 * 32767.0 * sin(2.0 * M_PI * 19000.0 * i / SR));
+    ksh_start(sh, 6, 0);
+    got = ksh_render(sh, src, (uint32_t)len, (uint32_t)len, out, len);
+    const double al = 20.0 * log10(rms16(out + 2 * 44100, 2, 88200) / (0.5 / sqrt(2.0)) + 1e-12);
+    CHECK(got == len && al < -50.0, "19 kHz shifted up 6 doesn't alias (%.1f dB)", al);
+
+    ksh_free(sh);
+    free(src);
+    free(out);
+}
+
 static void test_engine(void)
 {
     printf("engine\n");
@@ -680,6 +824,86 @@ static void test_engine(void)
 }
 
 /* the worker thread for real, with the audio thread running alongside */
+/* the key shifter in the engine: the worker renders ahead, the audio thread switches without a gap */
+static void test_shift_engine(void)
+{
+    kar_t *k = kar_create("tests/fixtures", NULL, 0);
+    CHECK(k != NULL, "create");
+    if (!k) return;
+    drain(k);
+    int16_t out[2 * 128];
+    static float L[3 * 44100];
+    const int allocs = g_rt_allocs;
+    rt_set(k, "key", "2");
+    rt_set(k, "play_song", "1");                           /* the 2 s 440 Hz tone, autoplay */
+    drain(k);
+    rt_render(k, NULL, out, 128);
+    CHECK(status_f(k, 2) == 0.0f && status_f(k, 4) == 1.0f, "shifted, not ready yet: waits (pos %.3f, buffering %.0f)", status_f(k, 2), status_f(k, 4));
+    drain(k);                                              /* the worker renders the shifted track */
+    int n = 0, gaps = 0;
+    for (int blk = 0; blk < 120; blk++) {
+        rt_render(k, NULL, out, 128);
+        for (int i = 0; i < 128; i++) L[n + i] = out[2 * i] / 32768.0f;
+        if (status_f(k, 4) != 0.0f) gaps++;
+        n += 128;
+    }
+    float p = pitch_of(L + 4096, 8192, SR, 200, 1000);
+    CHECK(gaps == 0 && fabsf(p - 440.0f * powf(2.0f, 2.0f / 12.0f)) < 1.5f, "key +2: %.2f Hz (want %.2f), %d gaps", p, 440.0f * powf(2.0f, 2.0f / 12.0f), gaps);
+
+    /* a key change while it plays: the old key carries on until the new one is there, then fades over */
+    rt_set(k, "key", "-1");
+    n = 0;
+    float lo_db = 0.0f;
+    double ref = 0.0;
+    for (int blk = 0; blk < 150; blk++) {
+        if (blk == 5) drain(k);                            /* the worker gets to it a few blocks later */
+        const float before = status_f(k, 2);
+        rt_render(k, NULL, out, 128);
+        double e = 0.0;                                    /* the level over the last 512 frames */
+        for (int i = 0; i < 128; i++) L[n + i] = out[2 * i] / 32768.0f;
+        for (int i = n + 128 - 512; i < n + 128; i++) if (i >= 0) e += (double)L[i] * L[i];
+        e = sqrt(e / 512.0);
+        if (blk < 3) ref = blk == 2 ? e : 0.0;
+        else if (ref > 0.0 && 20.0 * log10(e / ref + 1e-9) < lo_db) lo_db = (float)(20.0 * log10(e / ref + 1e-9));
+        if (status_f(k, 4) != 0.0f || status_f(k, 2) <= before) gaps++;
+        n += 128;
+    }
+    p = pitch_of(L + 8192, 8192, SR, 200, 1000);
+    CHECK(gaps == 0 && lo_db > -4.0f && fabsf(p - 440.0f * powf(2.0f, -1.0f / 12.0f)) < 1.5f,
+          "key +2 -> -1 while playing: %.2f Hz, %d gaps, quietest block %.1f dB", p, gaps, lo_db);
+
+    /* a seek: waits for the shifted track there, rather than play the song's own key */
+    rt_set(k, "seek", "0.25");
+    rt_render(k, NULL, out, 128);
+    CHECK(fabsf(status_f(k, 2) - 0.25f) < 0.001f && status_f(k, 4) == 1.0f, "after a seek: waits at %.3f", status_f(k, 2));
+    drain(k);
+    n = 0;
+    gaps = 0;
+    for (int blk = 0; blk < 120; blk++) {
+        rt_render(k, NULL, out, 128);
+        for (int i = 0; i < 128; i++) L[n + i] = out[2 * i] / 32768.0f;
+        if (status_f(k, 4) != 0.0f) gaps++;
+        n += 128;
+    }
+    p = pitch_of(L + 4096, 8192, SR, 200, 1000);
+    CHECK(gaps == 0 && fabsf(p - 440.0f * powf(2.0f, -1.0f / 12.0f)) < 1.5f, "after the seek: %.2f Hz, %d gaps", p, gaps);
+
+    /* back to the song's own key: at once, no worker needed */
+    rt_set(k, "key", "0");
+    n = 0;
+    gaps = 0;
+    for (int blk = 0; blk < 100; blk++) {
+        rt_render(k, NULL, out, 128);
+        for (int i = 0; i < 128; i++) L[n + i] = out[2 * i] / 32768.0f;
+        if (status_f(k, 4) != 0.0f) gaps++;
+        n += 128;
+    }
+    p = pitch_of(L + 4096, 8192, SR, 200, 1000);
+    CHECK(gaps == 0 && fabsf(p - 440.0f) < 1.5f, "key 0: %.2f Hz at once, %d gaps", p, gaps);
+    CHECK(g_rt_allocs == allocs, "no allocation on the audio thread while shifting (%d)", g_rt_allocs - allocs);
+    kar_destroy(k);
+}
+
 static void test_threaded(void)
 {
     printf("engine, threaded\n");
@@ -697,6 +921,28 @@ static void test_threaded(void)
         rt_set(k, "play_song", round & 1 ? "0" : "1");
         for (int i = 0; i < 300; i++) rt_render(k, NULL, out, 128);
     }
+    /* the key shifter against a running worker: keys and seeks thrown at it, then it settles */
+    rt_set(k, "play_song", "1");
+    static const char *const ks[] = { "3", "-2", "5", "0", "-6", "1" };
+    for (int round = 0; round < 12; round++) {
+        rt_set(k, "key", ks[round % 6]);
+        if (round % 3 == 2) rt_set(k, "seek", round & 1 ? "0.4" : "1.1");
+        for (int i = 0; i < 40; i++) { rt_render(k, NULL, out, 128); if (i % 4 == 0) nap_ms(1); }
+    }
+    rt_set(k, "key", "3");
+    rt_set(k, "seek", "0.2");
+    static float tl[4096];
+    int waits = 0, n = 0;
+    for (int i = 0; i < 400; i++) {
+        rt_render(k, NULL, out, 128);
+        if (i % 3 == 0) nap_ms(1);
+        if (i >= 200) {
+            if (status_f(k, 4) != 0.0f) waits++;
+            for (int j = 0; j < 128 && n < 4096; j++) tl[n++] = out[2 * j] / 32768.0f;
+        }
+    }
+    const float tp = pitch_of(tl, 4096, SR, 200, 1000);
+    CHECK(waits == 0 && fabsf(tp - 440.0f * powf(2.0f, 3.0f / 12.0f)) < 2.0f, "threaded shifting settles: %.2f Hz, %d waits", tp, waits);
     CHECK(g_rt_allocs == 0, "threaded: audio thread allocated %d times", g_rt_allocs);
     kar_destroy(k);
 }
@@ -1083,6 +1329,18 @@ static void test_keys_engine(void)
     rt_set(k, "seek", "0.1");                                              /* back: the chord before */
     rt_render(k, mic, out, 128);
     CHECK(rt_get(k, "chord", v, sizeof(v)) >= 0 && !strcmp(v, "C"), "the chord back at 0.1 s: %s", v);
+    rt_set(k, "key", "2");                                                 /* the track up a tone: the key and chords too */
+    rt_render(k, mic, out, 128);
+    CHECK(rt_get(k, "vkey", v, sizeof(v)) > 0 && !strcmp(v, "D") && rt_get(k, "chord", b, sizeof(b)) >= 0 && !strcmp(b, "D"),
+          "key +2: the tuning key %s, the chord %s", v, b);
+    rt_set(k, "seek", "0.6");
+    rt_render(k, mic, out, 128);
+    CHECK(rt_get(k, "vkey", v, sizeof(v)) > 0 && !strcmp(v, "E") && rt_get(k, "vscale", b, sizeof(b)) > 0 && !strcmp(b, "Minor"),
+          "key +2 at 0.6 s: %s %s", v, b);
+    CHECK(rt_get(k, "chord", v, sizeof(v)) >= 0 && !strcmp(v, "G"), "key +2: the chord at 0.6 s: %s", v);
+    rt_set(k, "key", "0");
+    rt_set(k, "seek", "0.1");
+    rt_render(k, mic, out, 128);
     rt_set(k, "seek", "0.6");
     rt_render(k, mic, out, 128);
     rt_set(k, "vscale", "Chromatic");                                      /* the user's hand: it stays */
@@ -1440,9 +1698,11 @@ int main(void)
     test_library();
     test_engine();
     test_threaded();
+    test_shift_engine();
     test_cdg();
     test_lyrics_engine();
     test_pads();
+    test_shift();
     test_keyfind();
     test_keys_engine();
     test_score();

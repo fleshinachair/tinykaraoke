@@ -170,4 +170,14 @@ assert.deepEqual(sent, [["overtake_dsp:delete_song", "1|B | Two"]]);
     press(els.echosync);
     assert.deepEqual(sent[0], ["overtake_dsp:echosync", "0"]);
 }
+// track key: the knob follows the Move, in semitones
+{
+    const el = id => ctx.document.getElementById(id);
+    onParams({ "overtake_dsp:key": "2" });
+    assert.equal(el("key_v").textContent, "+2 st");
+    onParams({ "overtake_dsp:key": "-9" });
+    assert.equal(el("key_v").textContent, "-6 st", "kept to -6..+6");
+    onParams({ "overtake_dsp:key": "0" });
+    assert.equal(el("key_v").textContent, "original");
+}
 console.log("web_ui.html: ok");

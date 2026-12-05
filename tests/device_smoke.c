@@ -5,6 +5,8 @@
  * song, renders it with a synthetic mic, and times the render against the
  * host's ~2370 us budget per 128-frame block. Run it with the Move's audio
  * running: it is a separate process and does not touch the Move's audio.
+ * TK_KEY=<st> plays every song shifted, and changes key halfway through each:
+ * blocks that waited for the shifted track are counted (none once it plays).
  */
 #define _GNU_SOURCE
 #include <dlfcn.h>
@@ -75,6 +77,9 @@ int main(int argc, char **argv)
     if (count == 0) { api->get_param(inst, "status", buf, sizeof(buf)); printf("FAIL no songs (status %s)\n", buf); return 1; }
 
     int fails = 0;
+    const char *tk_key = getenv("TK_KEY");
+    if (tk_key && !*tk_key) tk_key = NULL;
+    if (tk_key) { api->set_param(inst, "key", tk_key); printf("key shift %s\n", tk_key); }
     for (int s = 0; s < count; s++) {
         char key[24], name[256];
         snprintf(key, sizeof(key), "song:%d", s);
@@ -91,10 +96,16 @@ int main(int argc, char **argv)
         int worst_block = -1, cpu_worst_block = -1;
         long blocks = 0;
         double peak = 0;
+        int waits = 0, waits_change = 0, playing = 0;
         for (int b = 0; b < 344 * 8; b++) {                 /* 8 s of audio, in real time */
             for (int i = 0; i < MOVE_FRAMES_PER_BLOCK; i++) {
                 float v = 0.25f * sinf(2 * 3.14159265f * 196.0f * (b * 128 + i) / 44100.0f);
                 mic[2 * i] = mic[2 * i + 1] = (int16_t)(v * 32767);
+            }
+            if (tk_key && b == 344 * 4) {                  /* halfway: another key */
+                char k2[8];
+                snprintf(k2, sizeof(k2), "%d", atoi(tk_key) > 0 ? atoi(tk_key) - 3 : atoi(tk_key) + 3);
+                api->set_param(inst, "key", k2);
             }
             double a = now_us(), ca = cpu_us();
             api->render_block(inst, out, MOVE_FRAMES_PER_BLOCK);
@@ -105,9 +116,13 @@ int main(int argc, char **argv)
             if (cd > cpu_worst) { cpu_worst = cd; cpu_worst_block = b; }
             blocks++;
             for (int i = 0; i < 2 * MOVE_FRAMES_PER_BLOCK; i++) if (abs(out[i]) > peak) peak = abs(out[i]);
+            api->get_param(inst, "status", buf, sizeof(buf));
             if (first_sound < 0) {
-                api->get_param(inst, "status", buf, sizeof(buf));
-                if (strtod(strchr(buf, '|') ? strchr(strchr(buf, '|') + 1, '|') + 1 : buf, NULL) > 0.0) first_sound = (now_us() - tl) / 1000.0;
+                if (strtod(strchr(buf, '|') ? strchr(strchr(buf, '|') + 1, '|') + 1 : buf, NULL) > 0.0) { first_sound = (now_us() - tl) / 1000.0; playing = 1; }
+            } else {
+                int bf = 0;
+                sscanf(buf, "%*u|%*d|%*f|%*f|%d", &bf);
+                if (bf && playing && b >= 344) { if (b >= 344 * 4) waits_change++; else waits++; }   /* past the first second: loading is over */
             }
             double sleep_left = 2902 - d;
             if (sleep_left > 0) usleep((useconds_t)sleep_left);
@@ -116,6 +131,10 @@ int main(int argc, char **argv)
         printf("%-30s wall avg %4.0f worst %4.0f us (block %d) | cpu avg %4.0f worst %4.0f us (block %d) | playing after %3.0f ms, peak %5.0f\n",
                name, sum / blocks, worst, worst_block, cpu_sum / blocks, cpu_worst, cpu_worst_block, first_sound, peak);
         printf("  status %s\n", buf);
+        if (tk_key) {
+            printf("  shifted: waited %d blocks while playing, %d after the key change\n", waits, waits_change);
+            if (waits + waits_change > 0) { printf("  FAIL the shifted track ran dry\n"); fails++; }
+        }
         {   /* the pads' reading, as ui.js polls it */
             char pads[96] = "";
             if (api->get_param(inst, "pads", pads, sizeof(pads)) <= 0 || !strchr(pads, '|')) { printf("  FAIL pads \"%s\"\n", pads); fails++; }

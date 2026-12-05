@@ -24,7 +24,7 @@ EXTRA=()
 [ "${SANITIZE:-0}" = 1 ] && EXTRA+=(-fsanitize=address,undefined -fno-omit-frame-pointer)
 
 INC=(-I"$ROOT/src/dsp" -I"$ROOT/src/tv" -I"$ROOT/src/third_party")
-SRC=("$ROOT"/src/dsp/{engine,vocal,limiter,resample,library,cdg,speaker,blend,keyfind}.c "$ROOT"/src/tv/{cher,psola,verb}.c)
+SRC=("$ROOT"/src/dsp/{engine,vocal,limiter,resample,library,cdg,speaker,blend,keyfind,shift}.c "$ROOT"/src/tv/{cher,psola,verb}.c)
 
 # third-party libraries: their own warnings are not ours
 [ "$OUT/third_party.o" -nt "$ROOT/src/third_party/third_party.c" ] && [ "$OUT/third_party.o" -nt "$ROOT/src/third_party/dr_mp3.h" ] \

@@ -186,7 +186,7 @@
       <div class="ctl"><div class="knob" id="tune" role="slider" tabindex="0" aria-label="Pitch tune"><svg viewBox="0 0 64 64"><path class="trk" d="M12.2 51.8A28 28 0 1 1 51.8 51.8"/><path class="val" id="tune_arc" pathLength="100" d="M12.2 51.8A28 28 0 1 1 51.8 51.8"/><circle class="cap" cx="32" cy="32" r="21"/><line class="ptr" id="tune_ptr" x1="32" y1="14" x2="32" y2="22"/></svg></div><div class="label">Pitch tune</div><output id="tune_v"></output></div>
       <div class="ctl"><div class="knob cool" id="mic_gain" role="slider" tabindex="0" aria-label="Mic gain"><svg viewBox="0 0 64 64"><path class="trk" d="M12.2 51.8A28 28 0 1 1 51.8 51.8"/><path class="val" id="mic_gain_arc" pathLength="100" d="M12.2 51.8A28 28 0 1 1 51.8 51.8"/><circle class="cap" cx="32" cy="32" r="21"/><line class="ptr" id="mic_gain_ptr" x1="32" y1="14" x2="32" y2="22"/></svg></div><div class="label">Mic gain</div><output id="mic_gain_v"></output></div>
       <div class="ctl"><div class="knob cool" id="mix" role="slider" tabindex="0" aria-label="Mic / track mix"><svg viewBox="0 0 64 64"><path class="trk" d="M12.2 51.8A28 28 0 1 1 51.8 51.8"/><path class="val" id="mix_arc" pathLength="100" d="M12.2 51.8A28 28 0 1 1 51.8 51.8"/><circle class="cap" cx="32" cy="32" r="21"/><line class="ptr" id="mix_ptr" x1="32" y1="14" x2="32" y2="22"/></svg></div><div class="label">Mic / track</div><output id="mix_v"></output></div>
-      <div class="ctl"><div class="knob cool" id="key" role="slider" tabindex="-1" aria-label="Track key" aria-disabled="true"><svg viewBox="0 0 64 64"><path class="trk" d="M12.2 51.8A28 28 0 1 1 51.8 51.8"/><circle class="cap" cx="32" cy="32" r="21"/><line class="ptr" x1="32" y1="14" x2="32" y2="22"/></svg></div><div class="label">Track key</div><output>soon</output></div>
+      <div class="ctl"><div class="knob cool" id="key" role="slider" tabindex="0" aria-label="Track key"><svg viewBox="0 0 64 64"><path class="trk" d="M12.2 51.8A28 28 0 1 1 51.8 51.8"/><path class="val" id="key_arc" pathLength="100" d="M12.2 51.8A28 28 0 1 1 51.8 51.8"/><circle class="cap" cx="32" cy="32" r="21"/><line class="ptr" id="key_ptr" x1="32" y1="14" x2="32" y2="22"/></svg></div><div class="label">Track key</div><output id="key_v"></output></div>
       <div class="ctl"><button id="mute" type="button" aria-pressed="false">Mute mic</button></div>
     </div>
 
@@ -208,6 +208,7 @@
       <p>Drag a knob up or down (hold Shift for fine steps), scroll on it, or use the arrow keys. Double-click resets it. Pitch tune and the 3rd / 5th harmonies follow the tuning key and scale (and with Auto key, the harmonies follow the chords too).</p>
       <p>Speaker mode is for a mic and loudspeakers. It cuts the mic between phrases, notches out any tone that starts to howl, shifts the voice up by 3 Hz so the room can't ring, and trims the low end, reverb and echo repeats. Keep the speakers in front of you, facing away. Leave it off with headphones.</p>
       <p>Auto blend keeps your voice just above the music: it turns a quiet singer up and a loud one down (up to 9 dB, slowly, and only while you sing, so it never turns up the room), and while you sing it dips the music by 4 dB around 2.5 kHz, where words carry, so your voice sits in the song instead of on top of it. The Mix slider still moves the balance from there.</p>
+      <p>Track key: moves the whole backing track up or down, a semitone at a time (up to 6 either way), at the same tempo. A new key takes a moment to start: the old key carries on until it is ready, then fades over. The tuning key, the scale and the harmonies' chords move with it.</p>
       <p>Auto key: TinyKaraoke listens to each song once (in the background, after it starts) to find its key, and shows it in the song book. When a song plays, the tuning key and scale follow it, including key changes partway through. A song without a clear key stays chromatic. Picking a key or scale yourself overrides it for the rest of that song.</p>
       <p>Echo in time: TinyKaraoke also finds each song's tempo when it listens for the key, and sets the echo's two repeats to the note lengths (an eighth, a dotted sixteenth, ...) nearest to the preset's own times, so the repeats land on the beat. Before a song's tempo is known, or with this off, the preset's times are used.</p>
       <p>Score: sing a song to the end (or stop it most of the way through) and you get a score out of 100. In tune is how much of what you sang was on a note of the song's key (within a fifth of a semitone counts in full); Words is how much of the time the words were colouring in you were singing. Each song's best is kept on the Move. MP3+G has no melody in it, so it can't tell a right note from a wrong one in the same key.</p>
@@ -236,7 +237,7 @@
 "use strict";
 var R = window.schwungRemote;
 var P = "overtake_dsp:";
-var KNOBS = { echo: [0, 100], reverb: [0, 100], polish: [0, 100], tune: [0, 100], mic_gain: [-12, 24], mix: [0, 100] };
+var KNOBS = { key: [-6, 6], echo: [0, 100], reverb: [0, 100], polish: [0, 100], tune: [0, 100], mic_gain: [-12, 24], mix: [0, 100] };
 var SELECTS = ["harmony", "vkey", "vscale"];
 var PRESETS = ["Clean Studio", "Classic Pub K", "Arena Ballad", "Pop Polish", "90s Hard Tune", "Octave Duet", "Vocoder", "Monster/Chipmunk"];
 var $ = function (id) { return document.getElementById(id); };
@@ -270,6 +271,7 @@ function isHeld(key) { return held[key] && now() < held[key]; }
 function clamp(key, v) { return Math.max(KNOBS[key][0], Math.min(KNOBS[key][1], Math.round(v))); }
 function valueText(key, v) {
   if (key === "mic_gain") return (v > 0 ? "+" : "") + v + " dB";
+  if (key === "key") return v === 0 ? "original" : (v > 0 ? "+" : "") + v + " st";
   if (key === "mix") return v === 50 ? "both full" : v < 50 ? "mic " + (v * 2) + "%" : "track " + ((100 - v) * 2) + "%";
   return v + "%";
 }

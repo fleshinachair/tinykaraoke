@@ -2,7 +2,7 @@
 
 **A karaoke machine in your Ableton Move.** Load MP3+G karaoke songs, sing into the Move's mic or line input, and shape your voice with eight knobs: polish, pitch tune, harmony, echo and reverb, built on the vocal engine from TinyVoice.
 
-TinyKaraoke is an overtake module for [Schwung](https://github.com/charlesvestal/schwung). **v0.1.0 is an early development build**: songs, playback, the vocal chain and a browser remote and lyrics on the Move's screen work; key shift is still to come.
+TinyKaraoke is an overtake module for [Schwung](https://github.com/charlesvestal/schwung). **v0.1.0 is an early development build**: songs, playback, the vocal chain, key shift, a browser remote and lyrics on the Move's screen work.
 
 ## Songs
 
@@ -31,7 +31,7 @@ If a Schwung slot is also using the mic (for example Line In with effects), you 
 | Play | Play / pause. **Shift + Play**: stop and rewind |
 | Back | Close the song list. **Shift + Back**: speaker mode on / off |
 | Menu | Lyrics (full screen) / song info. **Shift + Menu**: rescan the song folders |
-| Knob 1 **Track Key** | −6 … +6 semitones *(the key shifter arrives in a later version)* |
+| Knob 1 **Track Key** | Moves the backing track −6 … +6 semitones, same tempo (see **Track key**) |
 | Knob 2 **Vocal Preset** | Clean Studio, Classic Pub K, Arena Ballad, Pop Polish, 90s Hard Tune, Octave Duet, Vocoder, Monster/Chipmunk |
 | Knob 3 **Polish / Comp** | High-pass, compression, de-esser, presence and air |
 | Knob 4 **Pitch Tune** | Off at 0; full-strength natural correction by ~35%; a hard, instant snap at the top |
@@ -43,6 +43,14 @@ If a Schwung slot is also using the mic (for example Line In with effects), you 
 | Shift + Volume + Jog click | Exit (Schwung's own escape) |
 
 Pitch Tune and the +3rd / +5th harmonies follow the song's key (see **Auto key**), or the key and scale you set in the browser remote. The harmonies also follow the song's chords.
+
+## Track key
+
+Knob 1 (or **Track key** in the browser remote) moves the whole backing track up or down a semitone at a time, up to six either way, without changing its tempo or the lyrics' timing. Turn it down if the song sits too high for you, up if it's too low.
+
+- A new key takes a moment to get going: the old key carries on until it's ready, then fades over. After jumping somewhere else in the song, the music waits a moment for the new key there.
+- The tuning key and scale, and the chords the harmonies follow, move with it (a song in C played at +2 tunes your voice to D).
+- The setting stays for the next song too, until you turn it back (Shift + touch the knob resets it).
 
 ## Pads
 
