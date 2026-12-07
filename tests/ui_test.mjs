@@ -126,9 +126,19 @@ assert.ok(!screen.some(t => t.includes("Playing")), "Menu again: lyrics");
 const rescans = sets.filter(([k]) => k === "rescan").length;
 cc(49, 127); cc(50, 127); cc(49, 0);
 assert.equal(sets.filter(([k]) => k === "rescan").length, rescans + 1, "Shift+Menu rescans");
+// a blank disc screen (between pages, before the first words) stays the lyrics screen while it plays: no flick to the title bar
 lyrics = "8|0|";
 tick(4);
-assert.ok(screen.some(t => t.includes("Playing")), "no ink: the HUD");
+assert.ok(!screen.some(t => t.includes("Playing") || t.includes("B - Two")), "no ink while playing: blank, not the title: " + screen.join(" / "));
+const playingStatus = status;
+status = playingStatus.replace(/^(\d+)\|1\|/, "$1|0|");        // paused
+tick(12);
+assert.ok(screen.some(t => t.includes("Paused")), "no ink and paused: the HUD: " + screen.join(" / "));
+status = playingStatus;
+tick(12);
+assert.ok(!screen.some(t => t.includes("Paused")), "playing again: blank");
+cc(50, 127); tick(1);                                  // Menu: the HUD for what follows
+assert.ok(screen.some(t => t.includes("Playing")), "Menu: the HUD again");
 
 // Shift+Back: speaker mode, with a toast; plain Back still only closes things
 cc(49, 127); cc(51, 127); cc(49, 0); tick(1);

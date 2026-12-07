@@ -280,6 +280,18 @@ static int draw_band(const cdg_t *c, const band *b, int k, int ox0, int oy0, uin
     return any;
 }
 
+uint32_t cdg_layout_sig(const cdg_t *c)
+{
+    band b[MAX_LINES];
+    const int n = find_bands(c, b);
+    uint32_t h = 2166136261u ^ (uint32_t)n;
+    for (int i = 0; i < n; i++) {
+        const int f[4] = { b[i].y0, b[i].y1, b[i].x0, b[i].x1 };
+        for (int j = 0; j < 4; j++) h = (h ^ (uint32_t)f[j]) * 16777619u;
+    }
+    return h;
+}
+
 int cdg_render_oled(const cdg_t *c, cdg_view *v, uint8_t *bits)
 {
     memset(bits, 0, CDG_OLED_ROW * CDG_OLED_H);

@@ -1701,6 +1701,46 @@ static void test_lyrics_engine(void)
     kar_destroy(k);
 }
 
+/* a line being drawn tile by tile is shown once it holds still, not half-built */
+static void test_lyrics_settle(void)
+{
+    printf("lyrics, layout settles\n");
+    mkdir_p("build/settle"); mkdir_p("build/settle/songs");
+    copy_file("tests/fixtures/songs/Loose Test - Pair.mp3", "build/settle/songs/Settle Test.mp3");
+    FILE *f = fopen("build/settle/songs/Settle Test.cdg", "wb");
+    uint8_t p[CDG_PACKET];
+    int pre[2] = { 0, 0 };
+    for (int i = 0; i < 300; i++) {
+        if (i == 0) pk_palette(p);
+        else if (i == 1) pk(p, 1, pre, 2);
+        else if (i >= 10 && i < 70 && (i - 10) % 3 == 0) pk_tile(p, 0, 1, 8, 4 + (i - 10) / 3);   /* 20 tiles, one every 10 ms */
+        else memset(p, 0, sizeof(p));
+        if (f) fwrite(p, 1, sizeof(p), f);
+    }
+    if (f) fclose(f);
+    kar_t *k = kar_create("build/settle", NULL, 0);
+    drain(k);
+    rt_set(k, "play_song", "0");
+    drain(k);
+    int16_t out[256];
+    char b[LYR_TEST_MAX];
+    int blocks_run = 0, revs_during = 0, last_rev = -1, ink_mid = -1;
+    for (; blocks_run < 190; blocks_run++) {                                  /* ~0.55 s of song */
+        rt_render(k, NULL, out, 128);
+        if (blocks_run % 2 == 0) kar_worker_step(k);
+        if (blocks_run % 8 == 7 && rt_get(k, "lyrics", b, sizeof(b)) > 0) {
+            const int rev = atoi(b);
+            if (blocks_run < 100 && last_rev >= 0 && rev != last_rev) revs_during++;      /* drawing runs to ~0.2 s: 69 blocks */
+            if (blocks_run >= 63 && blocks_run < 72) ink_mid = strstr(b, "|1|") != NULL;
+            last_rev = rev;
+        }
+    }
+    drain(k);
+    CHECK(ink_mid == 0 && revs_during == 0, "half-built line not shown: ink at 0.2 s %d, %d redraws while drawing", ink_mid, revs_during);
+    CHECK(rt_get(k, "lyrics", b, sizeof(b)) > 0 && strstr(b, "|1|") && strchr(b, '/'), "then the finished line shows: %.30s", b);
+    kar_destroy(k);
+}
+
 /* ---------------------------------------------------------------- queue and meters */
 static const char *queue_of(kar_t *k)
 {
@@ -1988,6 +2028,7 @@ int main(void)
     test_shift_engine();
     test_cdg();
     test_lyrics_engine();
+    test_lyrics_settle();
     test_pads();
     test_shift();
     test_keyfind();

@@ -28,6 +28,8 @@
 #define FADE_FRAMES    441             /* 10 ms play / pause fade */
 #define LYR_MAX        16512           /* the OLED lyric window as runs text: 64 rows x 64 runs x 4 + 63 */
 #define LYR_BUDGET     30000           /* CD+G packets per worker step while catching up (100 s of song) */
+#define LYR_SETTLE     (CDG_RATE / 10) /* a changed layout (a title card or page being drawn tile by tile) is shown once it has held this long ... */
+#define LYR_HOLD_MAX   (CDG_RATE * 3 / 5)   /* ... or this long after it first changed, however it moves */
 #define CUE_BUDGET     20000           /* CD+G packets per worker step while scanning ahead for the count-in */
 #define CUE_MAX        512             /* sung stretches remembered per song */
 #define CUE_TITLE      1800            /* a first stretch shorter than 6 s (and under 5 s in) is the title card */
@@ -194,6 +196,8 @@ struct kar {
     cdg_view view;
     uint32_t cdg_gen;                /* the song cdg was decoded from */
     uint32_t lyr_drawn_pkt;
+    uint32_t lyr_sig, lyr_sig_pub;   /* the layout now, and the one on the screen */
+    uint32_t lyr_sig_pkt, lyr_hold_pkt, lyr_last_pkt;   /* when it last moved, when it first moved since showing, last redraw */
     int   lyr_dirty;
     uint8_t lyr_bits[CDG_OLED_ROW * CDG_OLED_H], lyr_prev[CDG_OLED_ROW * CDG_OLED_H];
     char  lyr_tmp[LYR_MAX];
@@ -1779,6 +1783,24 @@ static int lyrics_step(kar_t *k)
     if (k->cdg.pkt < target && k->cdg.pkt < end) return 1;                    /* still catching up */
     /* redraw every 6 packets (20 ms) of song, or while the window is still moving */
     if (k->cdg.pkt - k->lyr_drawn_pkt < 6 && k->view.settled && k->lyr_drawn_pkt) return 0;
+    {   /* a layout still being drawn is not shown half-built: wait until it holds still (a jump, a seek or a new song shows at once) */
+        const uint32_t pkt = k->cdg.pkt, sig = cdg_layout_sig(&k->cdg);
+        const int jumped = !k->lyr_drawn_pkt || pkt < k->lyr_last_pkt || pkt - k->lyr_last_pkt > CDG_RATE / 4;
+        k->lyr_last_pkt = pkt;
+        if (jumped) { k->lyr_sig = k->lyr_sig_pub = sig; k->lyr_sig_pkt = k->lyr_hold_pkt = pkt; }
+        else if (sig != k->lyr_sig) {
+            if (k->lyr_sig == k->lyr_sig_pub) k->lyr_hold_pkt = pkt;
+            k->lyr_sig = sig;
+            k->lyr_sig_pkt = pkt;
+        }
+        if (k->lyr_sig != k->lyr_sig_pub) {
+            if (pkt - k->lyr_sig_pkt < LYR_SETTLE && pkt - k->lyr_hold_pkt < LYR_HOLD_MAX) {
+                k->lyr_drawn_pkt = pkt ? pkt : 1;
+                return 0;                                  /* keep what is shown; look again in 20 ms */
+            }
+            k->lyr_sig_pub = k->lyr_sig;
+        }
+    }
     k->lyr_drawn_pkt = k->cdg.pkt ? k->cdg.pkt : 1;
     const int ink = cdg_render_oled(&k->cdg, &k->view, k->lyr_bits);
     if (memcmp(k->lyr_bits, k->lyr_prev, sizeof(k->lyr_bits)) == 0 && ink == k->lyr_ink) return 0;

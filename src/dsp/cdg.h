@@ -75,6 +75,11 @@ void cdg_view_reset(cdg_view *v);
  * per row. Returns 1 if any ink shows. */
 int  cdg_render_oled(const cdg_t *c, cdg_view *v, uint8_t *bits);
 
+/* A fingerprint of where the text lines are (count and extents, not their colours): changes when
+ * lines appear, go or move (a title card or a page being drawn tile by tile, a page turn), not
+ * while a line is being coloured in. */
+uint32_t cdg_layout_sig(const cdg_t *c);
+
 /* The bitmap as text for ui.js: rows separated by '/', each row a list of
  * runs "xxww" (start, width; two hex digits each). Returns the length, or -1
  * if cap is too small. */

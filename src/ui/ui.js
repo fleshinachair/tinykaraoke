@@ -731,7 +731,7 @@ function drawPrompt() {
 function draw() {
     clear_screen();
     if (scoreCard && !browsing) drawScore();
-    else if (!browsing && showLyrics && lyrInk && st.song >= 0) drawLyrics();      /* full screen */
+    else if (!browsing && showLyrics && st.song >= 0 && (lyrInk || (st.playing && !st.loading && !st.buffering))) drawLyrics();   /* full screen; blank between pages, as on a disc (not the title bar) */
     else if (browsing) drawBrowser();             /* the top bar only if the big view can't draw */
     else {
         drawTopBar();
