@@ -13,12 +13,15 @@
 #define VOC_VEL_LEAD   110       /* the carrier's voices (MIDI velocity: its amplitude) */
 #define VOC_VEL_HARM   80
 #define VOC_VEL_BASS   64
+#define VOC_TILT       1.0f      /* daft's band tilt (+-9 dB across its bands): a saw carrier falls ~3 dB an octave, so
+                                  * untilted the vocoder is 7-12 dB under a voice at 2-8 kHz and the music masks it */
 #define VOC_FORMANT_ST 4.0f      /* Formant - / + on the vocoder: a bigger / smaller robot */
 #define VOC_GLIDE_MS   150.0f    /* the carrier's glide at Pitch Tune 0 (none at 100%) */
 #define VOC_LEVEL_S    0.3f      /* level match: the dry voice and the vocoder measured over this */
 #define VOC_GAIN_MIN   0.03f
 #define VOC_GAIN_MAX   3.0f
 #define VOC_PK_HOLD_MS 150.0f    /* peak guard: the dry voice's peak falls back over this */
+#define VOC_PK_HEAD    1.41f     /* and the vocoder may peak 3 dB over it (the output limiter has the rest) */
 #define VOC_PK_REL_MS  40.0f     /* and the guard lets go over this */
 
 void vocal_init(vocal_t *v, float sr)
@@ -213,7 +216,7 @@ void vocal_process(vocal_t *v, const float *in, float *out_l, float *out_r, int 
         if (p->harmony == KAR_HARM_FORMANT_DOWN) vf -= VOC_FORMANT_ST;
         if (p->harmony == KAR_HARM_FORMANT_UP)   vf += VOC_FORMANT_ST;
         const float t = 1.0f - p->tune;
-        daft_set_params(&v->voc, 0, 8.0f, VOC_GLIDE_MS * t * t, 0.5f, 0.0f, 0.6f, vf, -60.0f);
+        daft_set_params(&v->voc, 0, 8.0f, VOC_GLIDE_MS * t * t, 0.5f, VOC_TILT, 0.6f, vf, -60.0f);
         daft_set_auto(&v->voc, 1);
         daft_set_beauty(&v->voc, 0.3f);
         daft_set_stereo(&v->voc, 0.3f, 0.3f);
@@ -286,7 +289,7 @@ void vocal_process(vocal_t *v, const float *in, float *out_l, float *out_r, int 
             /* peak guard: a vocoder's crest is far above a voice's (phrase starts most), so its peaks are
              * kept under the dry voice's own; the output limiter then sees what the voice would give it */
             const float ax = fabsf(x);
-            v->voc_in_pk = kar_flush(ax > v->voc_in_pk ? ax : v->voc_in_pk * pk_fall);
+            v->voc_in_pk = kar_flush(ax * VOC_PK_HEAD > v->voc_in_pk ? ax * VOC_PK_HEAD : v->voc_in_pk * pk_fall);
             const float o = fmaxf(fabsf(vl), fabsf(vr)) * v->voc_gain;
             v->voc_pk_gain += pk_rel * (1.0f - v->voc_pk_gain);
             if (o * v->voc_pk_gain > v->voc_in_pk && o > 1e-6f) v->voc_pk_gain = v->voc_in_pk / o;

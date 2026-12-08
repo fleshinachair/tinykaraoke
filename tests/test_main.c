@@ -373,6 +373,36 @@ static void test_vocoder(void)
         CHECK(fabs(db) < 3.0, "vocoder level %.1f dB from the dry voice", db);
     }
     const double off494 = hann_db(l + half, 16384, 493.88), off523 = hann_db(l + half, 16384, 523.25);
+    /* as bright as the voice: a saw carrier falls ~3 dB an octave, so without daft's tilt the 2-8 kHz the words carry
+     * in comes out 7-12 dB under the voice's (heard as a vocoder lost in the music). A G3 voice with harmonics to 6 kHz:
+     * the share of its power above ~2 kHz in, against out */
+    {
+        float *bin = malloc(sizeof(float) * n);
+        for (int i = 0; i < n; i++) {
+            float x = 0.0f;
+            for (int h = 1; h <= 30; h++) x += sinf(2.0f * (float)M_PI * 196.0f * (float)h * (float)i / SR) / (float)h;
+            bin[i] = x * 0.08f;
+        }
+        vocal_init(&g_v, SR);
+        vocal_set(&g_v, &p);
+        g_in_rt = 1;
+        for (int i = 0; i < n; i += 256) vocal_process(&g_v, bin + i, l + i, r + i, n - i < 256 ? n - i : 256);
+        g_in_rt = 0;
+        double share[2];
+        for (int w = 0; w < 2; w++) {
+            const float a = expf(-2.0f * (float)M_PI * 2000.0f / SR);
+            float z[4] = { 0 }, prev[4] = { 0 };
+            double all = 0, hi = 0;
+            for (int i = 0; i < n; i++) {
+                float y = w ? 0.5f * (l[i] + r[i]) : bin[i];
+                for (int s = 0; s < 4; s++) { const float o = a * (z[s] + y - prev[s]); prev[s] = y; z[s] = o; y = o; }
+                if (i >= half) { const double x = w ? 0.5 * (l[i] + r[i]) : bin[i]; all += x * x; hi += (double)y * y; }
+            }
+            share[w] = 10 * log10(hi / all);
+        }
+        CHECK(share[1] - share[0] > -9.0, "vocoder's top end %.1f dB against the voice's", share[1] - share[0]);
+        free(bin);
+    }
 
     /* +3rd: B3 joins (seen at its 2nd harmonic, where the voice has a band open) */
     p.harmony = KAR_HARM_THIRD;
