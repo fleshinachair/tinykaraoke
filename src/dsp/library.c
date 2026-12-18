@@ -330,6 +330,20 @@ static int zip_ustar(mz_zip_archive *z, uint8_t **audio, size_t *audio_len, uint
             mz_zip_reader_get_filename(z, (mz_uint)j, an, sizeof(an));
             if (kar_strcasecmp(base_of(an), base_of(h.audio)) == 0) ai = j;
         }
+        if (ai < 0) {                                          /* named .mp3 but shipped as .ogg, and the like */
+            char stem[KAR_NAME_MAX * 2];
+            stem_of(base_of(h.audio), stem, sizeof(stem));
+            static const char *const ext[] = { ".ogg", ".mp3", ".flac", ".wav" };
+            for (int x = 0; x < 4 && ai < 0; x++)
+                for (int j = 0; j < n && ai < 0; j++) {
+                    char an[512], other[KAR_NAME_MAX * 2];
+                    if (mz_zip_reader_is_file_a_directory(z, (mz_uint)j)) continue;
+                    mz_zip_reader_get_filename(z, (mz_uint)j, an, sizeof(an));
+                    if (!kar_has_ext(an, ext[x])) continue;
+                    stem_of(base_of(an), other, sizeof(other));
+                    if (kar_strcasecmp(stem, other) == 0) ai = j;
+                }
+        }
         if (ai < 0) { free(txt); set_err(err, errlen, "the chart's audio isn't in the .zip"); return -1; }
         const int rc = ustar_cdg_of(txt, txt_len, cdg, cdg_len, err, errlen);
         free(txt);

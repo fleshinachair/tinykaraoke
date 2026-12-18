@@ -2076,10 +2076,10 @@ static void test_ustar(void)
     /* the library */
     const char *dirs[] = { "tests/fixtures/ustar" };
     kar_library *lib = kar_library_scan(dirs, 1);
-    CHECK(lib && lib->count == 5, "5 UltraStar songs (%d): the chart without #BPM and README.txt aren't", lib ? lib->count : -1);
-    if (!lib || lib->count != 5) { kar_library_free(lib); return; }
-    const char *want[] = { "Fixture - Flac Song", "Fixture - Named Mp3", "Fixture - Ogg Song", "Fixture - Wav Song", "Zipped Song" };
-    for (int i = 0; i < 5; i++) {
+    CHECK(lib && lib->count == 6, "6 UltraStar songs (%d): the chart without #BPM and README.txt aren't", lib ? lib->count : -1);
+    if (!lib || lib->count != 6) { kar_library_free(lib); return; }
+    const char *want[] = { "Fixture - Flac Song", "Fixture - Named Mp3", "Fixture - Ogg Song", "Fixture - Wav Song", "Zipped Named", "Zipped Song" };
+    for (int i = 0; i < 6; i++) {
         CHECK(strcmp(lib->e[i].name, want[i]) == 0, "song %d is '%s' (want '%s')", i, lib->e[i].name, want[i]);
         uint8_t *a, *g;
         size_t al, gl;
@@ -2088,13 +2088,13 @@ static void test_ustar(void)
         free(a);
         free(g);
     }
-    CHECK(lib->e[4].kind == KAR_KIND_ZIP && lib->e[0].kind == KAR_KIND_USTAR && lib->e[1].kind == KAR_KIND_USTAR, "kinds: loose chart, zip");
+    CHECK(lib->e[4].kind == KAR_KIND_ZIP && lib->e[5].kind == KAR_KIND_ZIP && lib->e[0].kind == KAR_KIND_USTAR && lib->e[1].kind == KAR_KIND_USTAR, "kinds: loose chart, zip");
     CHECK(lib->skipped_mp3 == 0, "no .mp3 counted as missing its .cdg (%d)", lib->skipped_mp3);
     kar_library_free(lib);
     /* the engine plays each, with its lyrics */
     kar_t *k = kar_create("build/ustar", "tests/fixtures/ustar", 0);
     drain(k);
-    for (int i = 0; i < 5; i++) {
+    for (int i = 0; i < 6; i++) {
         char key[16], name[128];
         snprintf(key, sizeof(key), "%d", i);
         rt_set(k, "cue", key);

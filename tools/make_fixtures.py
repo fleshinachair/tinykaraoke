@@ -10,6 +10,7 @@ and tests/fixtures/ustar/ (UltraStar charts, one folder each, 3 s at 44.1 kHz):
   Wav Song/    song.txt + audio.wav             16-bit mono 11.025 kHz
   Flac Song/   song.txt + audio.flac            mono 22.05 kHz
   Zipped Song.zip   a chart and its .ogg inside
+  Zipped Named.zip  the chart says .mp3, the zip holds the .ogg
   Named Mp3 Song/   chart says #MP3:audio.mp3 but only audio.ogg is there (found by its stem)
   Broken Song/ song.txt (no #BPM: not a chart)  README.txt (not a chart either)
 
@@ -58,6 +59,9 @@ def ustar_fixtures():
     with zipfile.ZipFile(os.path.join(UOUT, "Zipped Song.zip"), "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("Zipped/song.txt", chart("Zipped Song", "#MP3:audio.ogg"))
         z.writestr("Zipped/audio.ogg", ogg)
+    with zipfile.ZipFile(os.path.join(UOUT, "Zipped Named.zip"), "w", zipfile.ZIP_DEFLATED) as z:   # chart says .mp3, the zip has .ogg
+        z.writestr("song.txt", chart("Zipped Named", "#MP3:audio.mp3"))
+        z.writestr("audio.ogg", ogg)
     print("wrote", os.path.normpath(UOUT))
 
 
