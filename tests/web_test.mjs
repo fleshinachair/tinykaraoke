@@ -238,4 +238,17 @@ assert.deepEqual(sent, [["overtake_dsp:delete_song", "1|B | Two"]]);
     intervals.watch();
     assert.deepEqual(sent, [["overtake_dsp:watch", "1"]]);
 }
+{   // feedback warning: a new count with speaker mode off shows the banner; its button turns speaker mode on
+    ctx.document.getElementById("howl").hidden = true;                                            // as the page starts (the hidden attribute)
+    onParams({ "overtake_dsp:speaker": "0", "overtake_dsp:howl": "3" });
+    assert.equal(els.howl.hidden, true, "the first count seen is the baseline");
+    onParams({ "overtake_dsp:howl": "4" });
+    assert.equal(els.howl.hidden, false, "a new warning shows the banner");
+    sent.length = 0;
+    els.howl_btn.handlers.click();
+    assert.deepEqual(sent, [["overtake_dsp:speaker", "1"]]);
+    assert.equal(els.howl.hidden, true, "and it goes");
+    onParams({ "overtake_dsp:speaker": "1", "overtake_dsp:howl": "5" });
+    assert.equal(els.howl.hidden, true, "no banner with speaker mode on");
+}
 console.log("web_ui.html: ok");

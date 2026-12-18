@@ -138,8 +138,8 @@
   #sc_best { color:var(--dim); font-size:13px; margin:2px 0 10px; }
   #sc_best.new { color:var(--ink); font-weight:700; }
 
-  #clash { border:1px solid var(--pink); border-radius:14px; padding:12px 14px; display:flex; gap:12px; align-items:center; justify-content:space-between; flex-wrap:wrap; }
-  #clash[hidden] { display:none; }
+  #clash, #howl { border:1px solid var(--pink); border-radius:14px; padding:12px 14px; display:flex; gap:12px; align-items:center; justify-content:space-between; flex-wrap:wrap; }
+  #clash[hidden], #howl[hidden] { display:none; }
 
   @media (max-width:520px) {
     body { padding:8px; }
@@ -163,6 +163,11 @@
     <div class="brand">Tiny<b>Karaoke</b></div>
     <div class="lamp" id="lamp">Ready</div>
   </header>
+
+  <div id="howl" role="alert" hidden>
+    <span>That sounded like feedback (a whistle or howl). Singing through loudspeakers? Speaker mode stops it.</span>
+    <button id="howl_btn" type="button">Turn on speaker mode</button>
+  </div>
 
   <div id="clash" role="alert" hidden>
     <span id="clash_text"></span>
@@ -290,6 +295,7 @@ var SELECTS = ["harmony", "vkey", "vscale"];
 var PRESETS = ["Clean Studio", "Classic Pub K", "Arena Ballad", "Pop Polish", "90s Hard Tune", "Octave Duet", "Vocoder", "Monster/Chipmunk"];
 var $ = function (id) { return document.getElementById(id); };
 
+var howlSeen = null;                   /* the feedback warnings counted so far: a new one shows the banner */
 var echosyncOn = true;
 var scoreSeen = null;                  /* the last score id seen: a new one shows the card */
 var song = -1, playing = false, pos = 0, posAt = 0, dur = 0, muted = false, speakerOn = false, blendOn = true, autokeyOn = true;
@@ -752,6 +758,12 @@ function onParams(params) {
     $("speaker").textContent = speakerOn ? "Speaker mode" + (nn ? " · " + nn + " howl" + (nn === 1 ? "" : "s") + " tamed" : " on") : "Speaker mode";
     $("speaker").setAttribute("aria-pressed", String(speakerOn));
   }
+  if (s.howl !== undefined) {
+    var hw = Number(s.howl);
+    if (howlSeen !== null && hw !== howlSeen && !speakerOn) $("howl").hidden = false;
+    howlSeen = hw;
+  }
+  if (speakerOn) $("howl").hidden = true;
   if (s.blend !== undefined) {
     blendOn = s.blend === "1";
     var bd = Number(s.blendDb || 0);
@@ -850,6 +862,7 @@ $("q_clear").addEventListener("click", function () { send("queue_clear", "1"); }
 $("rescan").addEventListener("click", function () { send("rescan", "1"); });
 $("mute").addEventListener("click", function () { send("mic_mute", muted ? "0" : "1"); });
 $("speaker").addEventListener("click", function () { send("speaker", speakerOn ? "0" : "1"); });
+$("howl_btn").addEventListener("click", function () { $("howl").hidden = true; send("speaker", "1"); });
 $("blend").addEventListener("click", function () { send("blend", blendOn ? "0" : "1"); });
 $("autokey").addEventListener("click", function () { send("autokey", autokeyOn ? "0" : "1"); });
 $("echosync").addEventListener("click", function () { send("echosync", echosyncOn ? "0" : "1"); });

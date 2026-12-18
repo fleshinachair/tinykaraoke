@@ -102,6 +102,7 @@ const padWant = new Array(32).fill(0), padSent = new Array(32).fill(-1);
 let padScan = 0;
 const pad = { db: -120, clip: false, gate: -1, voiced: false, cents: 0, cue: 0, prog: -1 };
 let padCatches = -1, flashUntil = 0;
+let padWarns = -1, warnUntil = 0;     /* feedback heard with speaker mode off: red blink on the mic row, and a toast */
 let tuneOn = false, tuneRun = 0, tuneCents = 0;
 
 /* mic clash: bit i = Schwung slot i */
@@ -211,6 +212,14 @@ function pollPads() {
     const catches = +f[3];
     if (padCatches >= 0 && catches > padCatches) flashUntil = tickN + 24;
     padCatches = catches;
+    if (f.length > 10) {
+        const warns = +f[10];
+        if (padWarns >= 0 && warns > padWarns && !speakerOn) {
+            warnUntil = tickN + 60;
+            showToast("Feedback?\nShift+Back turns on\nspeaker mode", 150);
+        }
+        padWarns = warns;
+    }
     pad.voiced = f[4] === "1" && pad.db > -50; pad.cents = +f[5]; pad.cue = +f[6];
     if (f.length > 8) blendDb = +f[8];
     /* line progress only goes forward, or back to the start of a new line: a small step
@@ -270,6 +279,7 @@ function padsPlaying() {
     }
     if (pad.clip) setPad(3, 7, RED);
     if (tickN < flashUntil) for (let i = 0; i < 8; i++) setPad(3, i, E_VIOLET);
+    if (tickN < warnUntil && ((warnUntil - tickN) / 6 | 0) % 2) for (let i = 0; i < 8; i++) setPad(3, i, RED);
 }
 
 /* the score: the pads fill up from the bottom left (red, orange, yellow, green rows) to it;
@@ -701,14 +711,18 @@ function drawScore() {
     print(mid(foot), 53, foot, 1);
 }
 
-function showToast(t) { toast = t; toastUntil = tickN + 90; dirty = true; }
+function showToast(t, ticks = 90) { toast = t; toastUntil = tickN + ticks; dirty = true; }
 
+/* a toast may have two lines ("\n") */
 function drawToast() {
-    const w = text_width(toast) + 12;
-    const x = Math.max(0, (W - w) >> 1);
-    fill_rect(x, 24, w, 16, 0);
-    draw_rect(x, 24, w, 16, 1);
-    print(x + 6, 28, toast, 1);
+    const lines = toast.split("\n");
+    let w = 0;
+    for (const l of lines) w = Math.max(w, text_width(l));
+    w += 12;
+    const x = Math.max(0, (W - w) >> 1), h = 6 + 10 * lines.length, y = 24 - 5 * (lines.length - 1);
+    fill_rect(x, y, w, h, 0);
+    draw_rect(x, y, w, h, 1);
+    lines.forEach((l, i) => print(x + 6, y + 4 + 10 * i, l, 1));
 }
 
 /* over the foot of the screen while the next queued song counts down; on the score card it

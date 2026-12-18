@@ -18,6 +18,12 @@
  *   (vocal.c) a higher low cut, half the compressor make-up, less reverb and
  *             echo feedback when vocal_params.speaker is set.
  *
+ * WATCH     with speaker mode OFF the same analysis still listens to the vocal
+ *             bus (spk_watch), without touching the sound. A lone tone that is
+ *             both steady for ~0.35 s and either climbing 9 dB or already very
+ *             hot (a held "ooh" does neither) counts as a warning, at most one
+ *             every 20 s, so the UI can say "turn speaker mode on".
+ *
  * It can't fix a mic held in front of the speaker: that loop is louder than
  * any of this can take out.
  */
@@ -60,6 +66,12 @@ typedef struct {
     float cand_hz, cand_db;
     int   cand_n;
 
+    /* watch (speaker mode off) */
+    int   w_n;
+    float w_hz, w_db, w_db0;
+    uint32_t w_last;            /* frame of the last warning */
+    uint32_t warns;             /* warnings since start (for the UI) */
+
     spk_notch notch[SPK_NOTCHES];
     uint32_t catches;           /* howls caught since speaker mode went on (for the UI) */
 
@@ -77,6 +89,8 @@ void spk_gate(spk_t *s, float *mic, int n, float gain);
 /* Notches, howl detection and the frequency shift on the vocal bus, in place. */
 void spk_process(spk_t *s, float *l, float *r, int n);
 int  spk_notches(const spk_t *s);
+/* Speaker mode off: listen only (the signal is not touched). Counts s->warns. */
+void spk_watch(spk_t *s, const float *l, const float *r, int n);
 
 /* exposed for tests: the analysis of the last SPK_FFT samples, as spk_process
  * runs it. Returns 1 and the frequency if it looks like feedback. */

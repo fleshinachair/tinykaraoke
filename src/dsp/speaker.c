@@ -13,6 +13,10 @@
 #define HOWL_FRAMES    8           /* ... for 8 hops (~93 ms) */
 #define HOWL_LO_HZ     150.0f
 #define HOWL_HI_HZ     8000.0f
+#define WATCH_FRAMES   30          /* ~0.35 s of one steady lone tone ... */
+#define WATCH_RISE_DB  9.0f        /* ... that grew by this much since it began, */
+#define WATCH_HOT_DB   (-15.0f)    /* ... or that is already this loud (a loop that ran away before we saw it) */
+#define WATCH_GAP_S    20.0f       /* at most one warning in this time */
 #define NOTCH_FIRST_DB (-12.0f)
 #define NOTCH_STEP_DB  (-6.0f)
 #define NOTCH_MAX_DB   (-30.0f)
@@ -52,6 +56,7 @@ void spk_set(spk_t *s, int on)
     on = on ? 1 : 0;
     if (on == s->on) return;
     s->on = on;
+    s->w_n = 0;
     if (!on) return;
     /* start clean: everything but the tables */
     memset(s->notch, 0, sizeof(s->notch));
@@ -202,6 +207,43 @@ static void detect(spk_t *s)
     const uint32_t hold = (uint32_t)(NOTCH_HOLD_S * s->sr / (float)SPK_HOP);
     for (int i = 0; i < SPK_NOTCHES; i++)
         if (s->notch[i].freq > 0.0f && s->frame - s->notch[i].last_hit > hold) s->notch[i].depth_db = 0.0f;
+}
+
+/* ---------------------------------------------------------------- watching */
+static void watch_detect(spk_t *s)
+{
+    s->frame++;
+    float hz, db;
+    if (spk_analyse(s, &hz, &db)) {
+        const float bin = s->sr / (float)SPK_FFT;
+        const float tol = hz * 0.03f > 1.5f * bin ? hz * 0.03f : 1.5f * bin;
+        if (s->w_n > 0 && fabsf(hz - s->w_hz) < tol && db > s->w_db - 3.0f) s->w_n++;
+        else { s->w_n = 1; s->w_db0 = db; }
+        s->w_hz = hz;
+        s->w_db = db;
+        const uint32_t gap = (uint32_t)(WATCH_GAP_S * s->sr / (float)SPK_HOP);
+        if (s->w_n >= WATCH_FRAMES && (db >= s->w_db0 + WATCH_RISE_DB || db >= WATCH_HOT_DB) &&
+            (s->warns == 0 || s->frame - s->w_last > gap)) {
+            s->warns++;
+            s->w_last = s->frame;
+            s->w_n = 0;
+        }
+    } else {
+        s->w_n = 0;
+    }
+}
+
+void spk_watch(spk_t *s, const float *l, const float *r, int n)
+{
+    for (int i = 0; i < n; i++) {
+        s->ring[s->ring_w] = 0.5f * (l[i] + r[i]);
+        s->ring_w = (s->ring_w + 1) & (SPK_FFT - 1);
+    }
+    s->hop_left -= n;
+    while (s->hop_left <= 0) {
+        s->hop_left += SPK_HOP;
+        watch_detect(s);
+    }
 }
 
 /* ---------------------------------------------------------------- the bus */

@@ -237,6 +237,28 @@ assert.equal(slots[3]["slot:muted"], "0", "next start restores a slot left muted
     tick(30);
     assert.deepEqual(row(3), [86, 86, 86, 86, 86, 78, 78, 1], "gate shut: dim; clipped: red: " + row(3));
 
+    // feedback heard with speaker mode off: a toast and a red blink on the mic row; nothing with it on
+    padsReading = "-30.0|0|-1|0|0|0|0|-1|0.0|0.0|0";      // the count so far is the baseline
+    tick(40);
+    assert.ok(!screen.includes("Feedback?"), "no warning yet: " + screen.join(" / "));
+    padsReading = "-30.0|0|-1|0|0|0|0|-1|0.0|0.0|1";      // one warning
+    tick(4);
+    assert.ok(screen.includes("Feedback?") && screen.includes("speaker mode"), "feedback toast: " + screen.join(" / "));
+    let blinks = 0;
+    for (let i = 0; i < 14; i++) { tick(1); if (row(3).every(v => v === 1)) blinks++; }
+    assert.ok(blinks > 0 && blinks < 14, "the mic row blinks red (" + blinks + " of 14 ticks)");
+    tick(160);
+    assert.ok(!screen.includes("Feedback?"), "the warning goes");
+    cc(49, 127); cc(51, 127); cc(49, 0); tick(1);        // speaker mode on: a warning now means nothing
+    assert.equal(last("speaker"), "1");
+    tick(100);
+    padsReading = "-30.0|0|1|0|0|0|0|-1|0.0|0.0|2";
+    tick(2);
+    assert.ok(!screen.includes("Feedback?"), "no warning with speaker mode on: " + screen.join(" / "));
+    cc(49, 127); cc(51, 127); cc(49, 0); tick(1);
+    assert.equal(last("speaker"), "0");
+    tick(100);
+
     padsReading = "-30.0|0|1|0|1|0|0|-1|3.4|-4.0";         // auto blend: the voice up 3.4 dB
     tick(4);
     note(7, 127); tick(2);                                   // touch the Mix knob

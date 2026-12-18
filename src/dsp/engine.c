@@ -98,6 +98,7 @@ struct kar {
     vocal_t vocal;
     spk_t spk;                       /* speaker mode: on while vp.speaker */
     uint32_t spk_seen;               /* catches already announced (rev) */
+    uint32_t warn_seen;              /* feedback warnings already announced (rev) */
     blend_t blend;                   /* auto blend: the voice's level and room in the music */
     int   blend_on;
     int   blend_seen_db;             /* the voice gain last put in "state" (whole dB) */
@@ -587,6 +588,7 @@ void kar_render(kar_t *k, const int16_t *mic_in, int16_t *out, int frames)
             k->cents_on = 1;
         } else k->cents_on = 0;
         if (k->spk.on) spk_process(&k->spk, k->vl, k->vr, n);
+        else spk_watch(&k->spk, k->vl, k->vr, n);          /* only listens: counts warnings for the UI */
 
         kar_song *s = k->cur;
         uint32_t ready = s ? atomic_load_explicit(&s->frames_ready, memory_order_acquire) : 0;
@@ -691,6 +693,7 @@ void kar_render(kar_t *k, const int16_t *mic_in, int16_t *out, int frames)
         atomic_store_explicit(&k->m_on, k->watch_left > 0, memory_order_relaxed);
     }
     if (k->spk.catches != k->spk_seen) { k->spk_seen = k->spk.catches; k->rev++; }   /* the page shows the notches */
+    if (k->spk.warns != k->warn_seen) { k->warn_seen = k->spk.warns; k->rev++; }     /* ... and the feedback warning */
     {   /* and the auto blend's voice gain, in whole dB */
         const int gdb = (int)lrintf(k->blend.gain_db);
         if (gdb != k->blend_seen_db) { k->blend_seen_db = gdb; k->rev++; }
@@ -992,12 +995,12 @@ static int get_param_rt(kar_t *k, const char *key, char *buf, int len)
     } else if (!strcmp(key, "pads")) {
         /* mic dB | clipped in the last second | gate (-1 speaker mode off, 0 closed, 1 open) | howls caught |
          * voiced | cents from the nearest in-key note | count-in pads | line sung (0..1000, -1 none) |
-         * auto blend: voice gain dB, music word band dB (0 when off) */
+         * auto blend: voice gain dB, music word band dB (0 when off) | feedback warnings (speaker mode off) */
         const vocal_t *v = &k->vocal;
-        n = snprintf(buf, (size_t)len, "%.1f|%d|%d|%u|%d|%.0f|%d|%d|%.1f|%.1f", kar_lin_to_db(k->mic_lvl), k->mic_clip > 0,
+        n = snprintf(buf, (size_t)len, "%.1f|%d|%d|%u|%d|%.0f|%d|%d|%.1f|%.1f|%u", kar_lin_to_db(k->mic_lvl), k->mic_clip > 0,
                      k->spk.on ? k->spk.gate_g > 0.5f : -1, k->spk.catches, v->meter_voiced, k->cents_avg,
                      atomic_load_explicit(&k->pad_cue, memory_order_relaxed),
-                     atomic_load_explicit(&k->pad_prog, memory_order_relaxed), k->blend.gain_db, blend_duck_db(&k->blend));
+                     atomic_load_explicit(&k->pad_prog, memory_order_relaxed), k->blend.gain_db, blend_duck_db(&k->blend), k->spk.warns);
     } else if (!strcmp(key, "queue"))
         n = snprintf(buf, (size_t)len, "%d|%d|%s", k->q_n, queue_secs(k),
                      k->q_n && k->lib && k->q_idx[0] < k->lib->count ? k->lib->e[k->q_idx[0]].name : "");
@@ -1069,13 +1072,13 @@ static int get_param_rt(kar_t *k, const char *key, char *buf, int len)
         n = snprintf(buf, (size_t)len,
                      "{\"rev\":\"%u\",\"key\":\"%d\",\"preset\":\"%s\",\"polish\":\"%d\",\"tune\":\"%d\","
                      "\"harmony\":\"%s\",\"echo\":\"%d\",\"reverb\":\"%d\",\"mix\":\"%d\",\"mic_mute\":\"%d\","
-                     "\"mic_gain\":\"%.0f\",\"speaker\":\"%d\",\"blend\":\"%d\",\"blendDb\":\"%d\",\"autokey\":\"%d\",\"songKey\":\"%s\",\"echosync\":\"%d\",\"songBpm\":\"%s\",\"notches\":\"%d\",\"vkey\":\"%s\",\"vscale\":\"%s\",\"playing\":\"%d\",\"pos\":\"%.2f\","
+                     "\"mic_gain\":\"%.0f\",\"speaker\":\"%d\",\"blend\":\"%d\",\"blendDb\":\"%d\",\"autokey\":\"%d\",\"songKey\":\"%s\",\"echosync\":\"%d\",\"songBpm\":\"%s\",\"notches\":\"%d\",\"howl\":\"%u\",\"vkey\":\"%s\",\"vscale\":\"%s\",\"playing\":\"%d\",\"pos\":\"%.2f\","
                      "\"dur\":\"%.2f\",\"song\":\"%d\",\"songs\":\"%d\",\"loading\":\"%d\",\"clash\":\"%d\",\"clashMuted\":\"%d\",\"muteReq\":\"%u\","
                      "\"cdg\":\"%u\",\"scoreId\":\"%d\",\"score\":\"%d\",\"scoreTune\":\"%d\",\"scoreWords\":\"%d\",\"scoreBest\":\"%d\",\"scoreNew\":\"%d\","
                      "\"name\":\"%s\",\"msg\":\"%s\",\"queue\":\"%s\",\"queueIn\":\"%d\"",
                      k->rev, k->key_shift, kar_presets[k->preset].name, pct(k->vp.polish), pct(k->vp.tune),
                      kar_harmony_names[k->vp.harmony], pct(k->vp.echo), pct(k->vp.reverb), pct(k->mix), k->mic_mute,
-                     k->vp.mic_gain_db, k->vp.speaker, k->blend_on, k->blend_seen_db, k->autokey, skey, k->echosync, sbpm, spk_notches(&k->spk), k_root_names[k->vp.root], k_scale_names[k->vp.scale], k->playing, pos_s,
+                     k->vp.mic_gain_db, k->vp.speaker, k->blend_on, k->blend_seen_db, k->autokey, skey, k->echosync, sbpm, spk_notches(&k->spk), k->spk.warns, k_root_names[k->vp.root], k_scale_names[k->vp.scale], k->playing, pos_s,
                      dur_s, s ? s->lib_index : -1, k->lib ? k->lib->count : 0, k->status_loading, k->mic_clash,
                      k->mic_clash_muted, k->mute_req, k->web_cdg_seen, k->score_id, k->score, k->score_tune, k->score_words,
                      k->score_best, k->score_new, name, msg, queue, queue_secs(k));

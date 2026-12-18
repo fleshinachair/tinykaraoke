@@ -504,6 +504,50 @@ static void test_speaker(void)
     spk_set(&s, 1);
     CHECK(spk_notches(&s) == 0, "back on: notches cleared");
 
+    /* watch (speaker mode off): it listens, never touches the sound, and warns only for feedback */
+    {
+        static const float amp_db[] = { -26.0f, -20.0f };
+        for (int a = 0; a < 2; a++) {                          /* a held pure "ooh": steady, not hot */
+            spk_init(&s, SR);
+            const float amp = powf(10.0f, amp_db[a] / 20.0f);
+            for (int i = 0; i < n; i++) l[i] = r[i] = amp * sinf(2 * KAR_PI * 440.0f * i / SR);
+            for (int i = 0; i < n; i += 128) spk_watch(&s, l + i, r + i, 128);
+            CHECK(s.warns == 0, "watch: a steady tone at %.0f dBFS is no warning (%u)", amp_db[a], s.warns);
+        }
+        spk_init(&s, SR);                                      /* a loud voice (harmonics, vibrato) */
+        {
+            double ph = 0;
+            for (int i = 0; i < n; i++) {
+                double f0 = 330.0 * (1.0 + 0.01 * sin(2 * M_PI * 5.5 * i / SR));
+                ph += 2 * M_PI * f0 / SR;
+                float v = 0;
+                for (int h = 1; h <= 12; h++) v += (float)(sin(h * ph) / h);
+                l[i] = r[i] = 0.3f * v;
+            }
+        }
+        for (int i = 0; i < n; i += 128) spk_watch(&s, l + i, r + i, 128);
+        CHECK(s.warns == 0, "watch: a loud voice is no warning (%u)", s.warns);
+
+        spk_init(&s, SR);                                      /* a tone that grows 30 dB in 1.5 s: feedback */
+        for (int i = 0; i < n; i++) {
+            const float g = powf(10.0f, (-45.0f + 30.0f * fminf(1.0f, (float)i / (1.5f * SR))) / 20.0f);
+            l[i] = r[i] = g * sinf(2 * KAR_PI * 1700.0f * i / SR);
+        }
+        for (int i = 0; i < n; i += 128) spk_watch(&s, l + i, r + i, 128);
+        CHECK(s.warns == 1, "watch: a growing tone warns, once (%u)", s.warns);
+
+        spk_init(&s, SR);                                      /* already screaming: hot and steady */
+        for (int i = 0; i < n; i++) l[i] = r[i] = 0.4f * sinf(2 * KAR_PI * 1700.0f * i / SR);
+        for (int i = 0; i < n; i += 128) spk_watch(&s, l + i, r + i, 128);
+        CHECK(s.warns == 1, "watch: a hot steady tone warns (%u)", s.warns);
+        const float keep = l[1000];
+        spk_watch(&s, l, r, 128);
+        CHECK(l[1000] == keep && s.notch[0].freq == 0.0f && s.catches == 0, "watch: sound and notches untouched");
+        spk_set(&s, 1);
+        spk_set(&s, 0);
+        CHECK(s.w_n == 0, "watch: restarts after speaker mode was on");
+    }
+
     /* the gate: room noise drops 18 dB, singing passes */
     spk_init(&s, SR);
     spk_set(&s, 1);
@@ -536,11 +580,12 @@ static void test_speaker(void)
             memcpy(bl, mic, sizeof(bl));
             memcpy(br, mic, sizeof(br));
             if (on) spk_process(&s, bl, br, 128);
+            else spk_watch(&s, bl, br, 128);
             for (int j = 0; j < 128; j++) out[t + j] = tanhf(bl[j]);    /* the speaker clips */
         }
         const double end = 20 * log10(rms(out + LEN - 44100, 44100) + 1e-9);
-        if (!on) CHECK(end > -10.0, "speaker mode off: the room howls (%.1f dBFS)", end);
-        else CHECK(end < -40.0 && s.catches > 0, "speaker mode on: quiet (%.1f dBFS, %u catches, %d notches)",
+        if (!on) CHECK(end > -10.0 && s.warns >= 1 && s.warns <= 2, "speaker mode off: the room howls (%.1f dBFS) and the watch says so (%u)", end, s.warns);
+        else CHECK(end < -40.0 && s.catches > 0 && s.warns == 0, "speaker mode on: quiet (%.1f dBFS, %u catches, %d notches)",
                    end, s.catches, spk_notches(&s));
         printf("  room loop, speaker %s: last second %.1f dBFS, %d notches\n", on ? "on " : "off", end, spk_notches(&s));
         free(out);
@@ -1634,6 +1679,12 @@ static void test_pads(void)
     rt_get(k, "pads", pb, sizeof(pb));
     sscanf(pb, "%f|%d|%d", &db, &clip, &gate);
     CHECK(db > -17.0f && db < -12.0f && clip == 0 && gate == -1, "mic -14.7 dBFS: %s", pb);
+    {   /* 11 fields; the last, the feedback warnings, is 0 for a square wave (it has harmonics) */
+        int bars = 0;
+        for (const char *c = pb; *c; c++) bars += *c == '|';
+        const char *lastf = strrchr(pb, '|');
+        CHECK(bars == 10 && lastf && atoi(lastf + 1) == 0, "pads: 11 fields, no warnings (%s)", pb);
+    }
     mic[10] = 32767;
     rt_render(k, mic, out, 128);
     mic[10] = 6000;

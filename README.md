@@ -22,7 +22,7 @@ TinyKaraoke is an overtake module for [Schwung](https://github.com/charlesvestal
    ```
 3. **Add songs:** open `http://move.local:7700`, **Remote UI**, **Tool** tab, and use **Import songs** (or drop files on the song book). More ways are in [Songs](#songs).
 4. **Start it:** on the Move, choose **TinyKaraoke** in Schwung's overtake section. Turn the jog wheel to pick a song, click it to play, and sing. Knobs 1-8 shape your voice (see [Controls](#controls)).
-5. **Singing through loudspeakers?** Press **Shift + Back** for [speaker mode](#speaker-mode) first, or the mic will whistle.
+5. **Singing through loudspeakers?** Press **Shift + Back** for [speaker mode](#speaker-mode) first, or the mic will whistle. If it does, TinyKaraoke tells you: a "Feedback?" message on the Move and a red blink on the top pad row (and a banner in the browser remote).
 6. **To leave:** Shift + Volume + Jog click.
 
 <p align="center"><img src="docs/img/remote-score.png" alt="The score card at the end of a song, over the lyrics" width="420"></p>
@@ -155,6 +155,8 @@ For singing through loudspeakers instead of headphones. Turn it on with **Shift 
 - listens for feedback (one steady tone with no harmonics, unlike a voice) and puts a narrow notch on it, deeper if it keeps ringing; up to 8 notches, each released after 2 quiet minutes;
 - shifts the voice up 3 Hz, so a room resonance can't build in place;
 - raises the low cut to 150 Hz, halves the compressor's make-up gain, and trims reverb and echo repeats.
+
+With speaker mode **off** it still listens, without changing the sound. If it hears feedback (one steady tone, with no harmonics, that is growing or already very loud) it shows **Feedback? Shift + Back turns on speaker mode** on the Move, blinks the mic-meter pad row red, and puts a banner with a **Turn on speaker mode** button in the browser remote. At most one warning every 20 seconds; a held "ooh" doesn't trigger it, and with speaker mode on it never shows.
 
 Placement still matters most: speakers in front of you and facing away, mic held close. Nothing can stop the Move's built-in mic howling next to its own speakers; use a wired mic.
 
