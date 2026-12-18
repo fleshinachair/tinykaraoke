@@ -1,40 +1,14 @@
 # Roadmap
 
-TinyKaraoke plays MP3+G today. This is where it could go next. Order is a plan, not a promise; items marked *feasible* have a known route, items marked *research* need an experiment first.
-
-## 0.1.0: released (2026-12-18)
-
-- [x] Tried on a real voice and mic on a Move (a few songs, no problems). More listening with different singers is still welcome: the vocal chain was tuned mostly on synthetic signals.
-- [x] Speaker mode tested through a loud speaker, plus a "Feedback?" warning on the Move and in the browser when the mic howls with speaker mode off.
-- [x] Version bumped, tagged, `TinyKaraoke.tar.gz` attached to the [release](https://github.com/fleshinachair/tinykaraoke/releases/tag/v0.1.0), on-device help added.
-- [x] Audio-thread cost measured on a Move: about 0.5 ms of CPU per 2.9 ms block, worst 1.1 ms.
-
-## 0.2.1: released (2026-12-18)
-
-- [x] The remote's import button says "Import songs / soundfont", since it also takes a `.sf2`.
-
-## 0.2.0: released (2026-12-18)
-
-- [x] **MIDI karaoke** (`.kar`, or a `.mid` with lyrics; loose or in a `.zip`) plays through a General MIDI soundfont that you supply (`soundfont.sf2` in the songs folder). The lyrics are drawn from the file's lyric events. Key, chords and tempo come from the notes, not the audio. The browser remote imports `.kar` / `.mid` and a `.sf2`, and draws lyrics at 4x with smoothing. Tested with a public-domain `.kar` on a Move. Not bundled: a soundfont is 30 MB or more.
-
-## 0.1.2: released (2026-12-18)
-
-- [x] UltraStar zips: a zipped chart whose audio is named `.mp3` but shipped as `.ogg` (and the like) now loads. `tools/zip_ustar.py` makes one small zip per song from the free packs' folders.
-
-## 0.1.1: released (2026-12-18)
-
-- [x] **UltraStar songs play** (`.txt` + `.mp3`/`.ogg`/`.wav`/`.flac`, loose or in a `.zip`): the lyrics are drawn from the chart. Tried on real songs from the free packs. Still to do: score by the chart's notes, a guide line, the browser Import for them, `RELATIVE` charts, duets.
-- [x] Ogg Vorbis, WAV and FLAC decoders (for UltraStar audio).
-- [x] Speaker mode: the voice sits 6 dB over the track (the track gives way, never the voice's feedback margin); the Mix label and the web button show the track's cut.
-- [x] Preset pads are full-bright colours; the chosen one is white.
+TinyKaraoke plays MP3+G, UltraStar and MIDI karaoke today. This is where it could go next, nearest first. Order is a plan, not a promise; items marked *feasible* have a known route, items marked *research* need an experiment first.
 
 ## Next
 
 - [ ] **Schwung catalog:** [pull request open](https://github.com/charlesvestal/schwung/pull/763); once it is merged, update the README install steps to use the catalog.
 - [ ] Screen-reader announcements for the Move's screen (the catalog guidelines ask for them).
-- [ ] Fix whatever turns up from more people singing through it (a 0.1.1).
+- [ ] Fix whatever turns up from more people singing through UltraStar and MIDI songs (a 0.2.x patch).
 
-## 0.2: more kinds of song file (feasible)
+## 0.3: more kinds of song file (feasible)
 
 All of these keep the device doing what it does now (decode on the worker, lyrics drawn by the module); none needs the internet.
 
@@ -46,7 +20,7 @@ All of these keep the device doing what it does now (decode on the worker, lyric
 | **MIDI karaoke** (`.kar` / `.mid`) | The huge MIDI karaoke archives | Plays since 0.2.0 (TinySoundFont plus a soundfont you supply); lyrics and timing come with the file. Sounds only as good as the soundfont. See the ideas below for scoring on its melody |
 | **Karafun `.kfn`, video (`.mp4`) karaoke** | | Not planned: proprietary or encrypted (`.kfn`), or needs video |
 
-## 0.2+: SingStar-style singing game (needs UltraStar songs, which carry the melody)
+## 0.4: SingStar-style singing game (needs UltraStar songs, which carry the melody)
 
 Once songs carry a target note per syllable, the module can do what the classic singing games do. All of this is on the Move's screen, the pads and the browser remote; none of it needs the internet.
 
@@ -73,7 +47,7 @@ A `.kar` file often carries the vocal melody as its own track, which an MP3+G fi
 - **A better bundled soundfont,** or an optional download, once one with a clear licence and a sensible size is picked (the licences and sizes of FluidR3 and GeneralUser GS are noted in the README discussion; neither is bundled now).
 - Not in `.kar` files, so UltraStar-only: golden notes, rap sections and duets.
 
-## 0.3: bring your own MP3s (feasible, as a PC-side tool)
+## 0.5: bring your own MP3s (feasible, as a PC-side tool)
 
 Turn an ordinary MP3 into a karaoke song: work out what it is, find its lyrics, take the vocals out. Doing it all **on the Move** isn't realistic (see below), so the plan is an **importer that runs on your computer** (or in the browser remote) and hands the Move a normal MP3+G `.zip`. The Move side doesn't change, and the Move needs no internet.
 
@@ -93,6 +67,34 @@ Fine print: this only makes sense with music you own. Lyrics are copyrighted and
 - Record your take and save it with the backing track.
 - A guide-melody line for UltraStar songs, shown on the pads and screen.
 - Playlists saved on the Move, and a party-mode queue that mixes singers.
+
+## Released (newest first)
+
+### 0.2.1: released (2026-12-18)
+
+- [x] The remote's import button says "Import songs / soundfont", since it also takes a `.sf2`.
+
+### 0.2.0: released (2026-12-18)
+
+- [x] **MIDI karaoke** (`.kar`, or a `.mid` with lyrics; loose or in a `.zip`) plays through a General MIDI soundfont that you supply (`soundfont.sf2` in the songs folder). The lyrics are drawn from the file's lyric events. Key, chords and tempo come from the notes, not the audio. The browser remote imports `.kar` / `.mid` and a `.sf2`, and draws lyrics at 4x with smoothing. Tested with a public-domain `.kar` on a Move. Not bundled: a soundfont is 30 MB or more.
+
+### 0.1.2: released (2026-12-18)
+
+- [x] UltraStar zips: a zipped chart whose audio is named `.mp3` but shipped as `.ogg` (and the like) now loads. `tools/zip_ustar.py` makes one small zip per song from the free packs' folders.
+
+### 0.1.1: released (2026-12-18)
+
+- [x] **UltraStar songs play** (`.txt` + `.mp3`/`.ogg`/`.wav`/`.flac`, loose or in a `.zip`): the lyrics are drawn from the chart. Tried on real songs from the free packs. Still to do: score by the chart's notes, a guide line, the browser Import for them, `RELATIVE` charts, duets.
+- [x] Ogg Vorbis, WAV and FLAC decoders (for UltraStar audio).
+- [x] Speaker mode: the voice sits 6 dB over the track (the track gives way, never the voice's feedback margin); the Mix label and the web button show the track's cut.
+- [x] Preset pads are full-bright colours; the chosen one is white.
+
+### 0.1.0: released (2026-12-18)
+
+- [x] Tried on a real voice and mic on a Move (a few songs, no problems). More listening with different singers is still welcome: the vocal chain was tuned mostly on synthetic signals.
+- [x] Speaker mode tested through a loud speaker, plus a "Feedback?" warning on the Move and in the browser when the mic howls with speaker mode off.
+- [x] Version bumped, tagged, `TinyKaraoke.tar.gz` attached to the [release](https://github.com/fleshinachair/tinykaraoke/releases/tag/v0.1.0), on-device help added.
+- [x] Audio-thread cost measured on a Move: about 0.5 ms of CPU per 2.9 ms block, worst 1.1 ms.
 
 ## Done
 
