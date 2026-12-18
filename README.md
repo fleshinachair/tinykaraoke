@@ -8,26 +8,32 @@ TinyKaraoke is an overtake module for [Schwung](https://github.com/charlesvestal
 
 *The browser remote (Schwung Manager, Remote UI, Tool tab), showing a made-up demo song.*
 
-- **Plays MP3+G** from `.zip` files or loose `.mp3` + `.cdg` pairs, with the lyrics on the Move's screen and in the browser, in the disc's own colours.
-- **A live vocal chain** on the mic: polish, pitch tune, harmony, echo, reverb, a vocoder preset, and a speaker mode against feedback.
-- **Listens to each song:** finds its key, chords and tempo, so the tuning, the +3rd / +5th harmonies and the echo follow the song.
-- **Auto blend** levels your voice to the music and makes room for the words; a **score** at the end of each song; a **queue**; and **Track key** to move the backing track up or down six semitones.
+**Jump to:** [Quick start](#quick-start) · [Controls](#controls) · [Songs](#songs) · [Browser remote](#browser-remote) · [Speaker mode](#speaker-mode) · [Building](#building) · [Roadmap](ROADMAP.md)
+
+## At a glance
+
+| I want to... | Do this | More |
+|---|---|---|
+| Pick and play a song | Turn the **jog**, click to play; **Play** pauses | [Controls](#controls), [Songs](#songs) |
+| Change my voice | **Knobs 2-7**: preset, polish, pitch tune, harmony, echo, reverb | [Controls](#controls), [Vocoder](#vocoder) |
+| Balance voice and music | **Knob 8** (Auto blend does most of it) | [Auto blend](#auto-blend) |
+| Move the song up or down | **Knob 1**, six semitones either way | [Track key](#track-key) |
+| Sing through loudspeakers | **Shift + Back** (speaker mode) | [Speaker mode](#speaker-mode) |
+| See how I'm doing | The **pads**: tuner, lyrics count-in, mic level | [Pads](#pads), [Score](#score) |
+| Use a browser instead | `http://move.local:7700`: songs, queue, meters, all the controls | [Browser remote](#browser-remote), [Queue](#queue) |
+| Have it follow the song | Automatic: key, chords and tempo | [Auto key](#auto-key), [Echo in time](#echo-in-time) |
 
 ## Quick start
 
 1. **You need** an Ableton Move running [Schwung](https://github.com/charlesvestal/schwung), a microphone (the Move's own, or one on its line input), and some MP3+G karaoke files.
-2. **Install** (no release package yet, so build and sideload; see [Building](#building)):
+2. **Install:** download `TinyKaraoke.tar.gz` from the [latest release](https://github.com/fleshinachair/tinykaraoke/releases/latest), unpack it so you have `/data/UserData/schwung/modules/overtake/tinykaraoke/` on the Move, and restart Schwung. Or build and sideload in one step (see [Building](#building)):
    ```bash
-   bash scripts/install.sh --build      # then restart Schwung the first time
+   bash scripts/install.sh --build
    ```
 3. **Add songs:** open `http://move.local:7700`, **Remote UI**, **Tool** tab, and use **Import songs** (or drop files on the song book). More ways are in [Songs](#songs).
 4. **Start it:** on the Move, choose **TinyKaraoke** in Schwung's overtake section. Turn the jog wheel to pick a song, click it to play, and sing. Knobs 1-8 shape your voice (see [Controls](#controls)).
-5. **Singing through loudspeakers?** Press **Shift + Back** for [speaker mode](#speaker-mode) first, or the mic will whistle. If it does, TinyKaraoke tells you: a "Feedback?" message on the Move and a red blink on the top pad row (and a banner in the browser remote).
+5. **Singing through loudspeakers?** Press **Shift + Back** for [speaker mode](#speaker-mode) first, or the mic will whistle (TinyKaraoke warns you if it does).
 6. **To leave:** Shift + Volume + Jog click.
-
-<p align="center"><img src="docs/img/remote-score.png" alt="The score card at the end of a song, over the lyrics" width="420"></p>
-
-*The score at the end of a song: in-tune and words, with your best kept for next time.*
 
 ## Songs
 
@@ -138,6 +144,10 @@ While it listens it also works out the song's chords (major and minor triads, a 
 On unless you turn it off (the **Echo in time** button in the browser remote). While TinyKaraoke listens to a song for its key, it also finds its tempo, and sets the echo's two repeats to the note lengths nearest to the preset's own times: Clean Studio's quick slapback becomes a sixteenth and a dotted sixteenth, Arena Ballad's long echo an eighth and a dotted eighth, and so on, so the repeats land on the beat. Touch knob 6 to see the tempo. Before a song has been listened to, or in a song without a steady beat, the preset's times are used.
 
 ## Score
+
+<p align="center"><img src="docs/img/remote-score.png" alt="The score card at the end of a song, over the lyrics" width="420"></p>
+
+*The score at the end of a song: in-tune and words, with your best kept for next time.*
 
 Sing a song to the end (or stop it at least 60% of the way through) and the Move shows your score out of 100, with the pads filling up to it. The browser remote shows it too. Press any button, turn the jog or tap a pad to close it.
 
