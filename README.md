@@ -2,7 +2,7 @@
 
 **A karaoke machine in your Ableton Move.** Load MP3+G, UltraStar or MIDI karaoke songs, sing into the Move's mic or line input, and shape your voice with eight knobs: polish, pitch tune, harmony, echo and reverb, built on the vocal engine from TinyVoice.
 
-TinyKaraoke is an overtake module for [Schwung](https://github.com/charlesvestal/schwung). **v0.2.0 is an early development build**: songs (MP3+G, and newer and rougher UltraStar and MIDI karaoke), playback, the vocal chain, key shift, a browser remote with a song queue, and lyrics on the Move's screen work. What's planned is in the [roadmap](ROADMAP.md).
+TinyKaraoke is an overtake module for [Schwung](https://github.com/charlesvestal/schwung). **v0.2.1 is an early development build**: songs (MP3+G, and newer and rougher UltraStar and MIDI karaoke), playback, the vocal chain, key shift, a browser remote with a song queue, and lyrics on the Move's screen work. What's planned is in the [roadmap](ROADMAP.md).
 
 <p align="center"><img src="docs/img/remote.png" alt="The browser remote: lyrics, transport, live meters, vocal presets and knobs, queue and song book" width="420"></p>
 
@@ -31,7 +31,7 @@ TinyKaraoke is an overtake module for [Schwung](https://github.com/charlesvestal
    ```bash
    bash scripts/install.sh --build
    ```
-3. **Add songs:** open `http://move.local:7700`, **Remote UI**, **Tool** tab, and use **Import songs** (or drop files on the song book). More ways are in [Songs](#songs). MIDI karaoke (`.kar`) also needs a General MIDI soundfont named `soundfont.sf2` in the songs folder.
+3. **Add songs:** open `http://move.local:7700`, **Remote UI**, **Tool** tab, and use **Import songs / soundfont** (or drop files on the song book). More ways are in [Songs](#songs). MIDI karaoke (`.kar`) also needs a General MIDI soundfont named `soundfont.sf2` in the songs folder.
 4. **Start it:** on the Move, choose **TinyKaraoke** in Schwung's overtake section. Turn the jog wheel to pick a song, click it to play, and sing. Knobs 1-8 shape your voice (see [Controls](#controls)).
 5. **Singing through loudspeakers?** Press **Shift + Back** for [speaker mode](#speaker-mode) first, or the mic will whistle (TinyKaraoke warns you if it does).
 6. **To leave:** Shift + Volume + Jog click.
