@@ -1,7 +1,8 @@
 /* Copyright (c) 2026 Mathew Taylor — Licensed under GPL-3.0-only */
 /*
- * One way to read a song's audio, whatever it is: MP3, Ogg Vorbis, WAV or FLAC (found by the
- * file's first bytes, not its name). Decodes from memory to interleaved int16, mono or stereo.
+ * One way to read a song's audio, whatever it is: MP3, Ogg Vorbis, WAV or FLAC, or a MIDI file played
+ * through the soundfont (midisynth.h): found by the file's first bytes, not its name. Decodes from
+ * memory to interleaved int16, mono or stereo.
  * WORKER THREAD ONLY: opening and reading allocate.
  */
 #ifndef TINYKARAOKE_DECODER_H
@@ -10,7 +11,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-enum { KAR_DEC_MP3 = 0, KAR_DEC_OGG, KAR_DEC_WAV, KAR_DEC_FLAC };
+enum { KAR_DEC_MP3 = 0, KAR_DEC_OGG, KAR_DEC_WAV, KAR_DEC_FLAC, KAR_DEC_MIDI };
 
 typedef struct {
     int      kind;

@@ -36,6 +36,8 @@
 
 #include <stdint.h>
 
+#include "midikar.h"
+
 #define KF_SEGS 8
 #define KF_CHORDS_MAX 2000            /* chord changes kept per song (~30 min at one a second) */
 
@@ -56,6 +58,9 @@ typedef struct keyfind keyfind_t;
 keyfind_t *kf_new(int sample_rate);
 void kf_push(keyfind_t *f, const int16_t *pcm, int frames, int channels);   /* interleaved */
 void kf_finish(keyfind_t *f, key_map *m, kf_info *info);                     /* info may be NULL */
+/* instead of kf_push: a MIDI file's notes (not drums), same results by kf_finish; bpm is the file's tempo (0 unknown).
+ * Returns 0, or -1 (no notes, out of memory). */
+int  kf_push_notes(keyfind_t *f, const mk_ev *ev, int n_ev, uint32_t dur_ms, float bpm);
 /* after kf_finish: the chord timeline (owned by f, gone with kf_free). Returns the count. */
 int  kf_chords(const keyfind_t *f, const chord_seg **out);
 /* after kf_finish: the tempo in BPM, 0 unknown */

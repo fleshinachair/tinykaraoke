@@ -325,6 +325,14 @@ uint8_t *ustar_make_cdg(const ustar_song *u, size_t *len)
         slot_free[s] = end + 300;
         if (end > last_end) last_end = end;
     }
+    /* a slot no later line comes to keeps its sung (yellow) line: clear it as the others are cleared (the
+     * song's last line stays a little longer), so old lines don't sit under the ones being sung */
+    for (int s = 0; s < SLOTS && !q.fail; s++) {
+        if (!old[s].ink) continue;
+        uint32_t when_ms = slot_free[s];
+        if (when_ms - 300 >= last_end) when_ms += 1200;
+        erase_strip(&q, slot_of_ms(when_ms), &old[s]);
+    }
     for (int s = 0; s < SLOTS; s++) strip_free(&old[s]);
     if (q.fail) { free(q.e); return NULL; }
 

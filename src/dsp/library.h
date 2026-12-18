@@ -6,7 +6,9 @@
  * A song is an MP3+G .zip (an .mp3 and a .cdg inside), a loose .mp3 with a .cdg of the
  * same name beside it (extension case ignored), or an UltraStar .txt with the audio it names
  * (MP3, Ogg, WAV or FLAC) beside it, loose or in a .zip. UltraStar songs get their CD+G made
- * for them (ustar_cdg.c). Folders are scanned up to KAR_SCAN_DEPTH levels deep.
+ * for them (ustar_cdg.c). A MIDI karaoke file (.kar, or a .mid with lyrics; loose or in a .zip) is a
+ * song too: it is played through a soundfont (midisynth.h) and its lyrics drawn the same way.
+ * Folders are scanned up to KAR_SCAN_DEPTH levels deep.
  */
 #ifndef TINYKARAOKE_LIBRARY_H
 #define TINYKARAOKE_LIBRARY_H
@@ -22,7 +24,7 @@
 #define KAR_MAX_FILE   (64u << 20)   /* largest song file we read (64 MB) */
 #define KAR_LIST_MAX   49152         /* bytes of song names offered to the Remote UI (64 KB param buffer) */
 
-enum { KAR_KIND_ZIP = 0, KAR_KIND_LOOSE = 1, KAR_KIND_USTAR = 2 };
+enum { KAR_KIND_ZIP = 0, KAR_KIND_LOOSE = 1, KAR_KIND_USTAR = 2, KAR_KIND_MIDI = 3 };
 
 typedef struct {
     char    name[KAR_NAME_MAX];      /* file name without extension: usually "Artist - Title" */

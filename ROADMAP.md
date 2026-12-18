@@ -9,6 +9,10 @@ TinyKaraoke plays MP3+G today. This is where it could go next. Order is a plan, 
 - [x] Version bumped, tagged, `TinyKaraoke.tar.gz` attached to the [release](https://github.com/fleshinachair/tinykaraoke/releases/tag/v0.1.0), on-device help added.
 - [x] Audio-thread cost measured on a Move: about 0.5 ms of CPU per 2.9 ms block, worst 1.1 ms.
 
+## 0.2.0: released (2026-12-18)
+
+- [x] **MIDI karaoke** (`.kar`, or a `.mid` with lyrics; loose or in a `.zip`) plays through a General MIDI soundfont that you supply (`soundfont.sf2` in the songs folder). The lyrics are drawn from the file's lyric events. Tested with a public-domain `.kar` on a Move. Not bundled: a soundfont is 30 MB or more.
+
 ## 0.1.2: released (2026-12-18)
 
 - [x] UltraStar zips: a zipped chart whose audio is named `.mp3` but shipped as `.ogg` (and the like) now loads. `tools/zip_ustar.py` makes one small zip per song from the free packs' folders.
@@ -35,7 +39,7 @@ All of these keep the device doing what it does now (decode on the worker, lyric
 | **UltraStar** (`.txt` + audio) | Syllable-timed lyrics **and the melody**, so the score can tell a right note from a wrong note, and a guide line can be shown | Plays since 0.1.1 (the lyrics are made from the chart); the notes aren't used for scoring yet. Lots of freely licensed songs |
 | **Other audio next to a `.cdg`** (`.ogg`, `.flac`, `.wav`) | MP3+G collections that aren't MP3 | The decoders are in (0.1.1, used for UltraStar); the library scan doesn't pair them with a `.cdg` yet |
 | **LRC** (`.lrc` next to any audio) | Timed lyrics for ordinary songs, line by line (or word by word in "enhanced" LRC) | Needs a text lyric screen on the OLED (the font is there) and in the browser |
-| **MIDI karaoke** (`.kar` / `.mid`) | The huge MIDI karaoke archives | Needs a software synth on the worker (a small MIT sampler such as TinySoundFont plus a soundfont). Lyrics and timing come with the file. Sounds only as good as the soundfont |
+| **MIDI karaoke** (`.kar` / `.mid`) | The huge MIDI karaoke archives | Plays since 0.2.0 (TinySoundFont plus a soundfont you supply); lyrics and timing come with the file. Sounds only as good as the soundfont. See the ideas below for scoring on its melody |
 | **Karafun `.kfn`, video (`.mp4`) karaoke** | | Not planned: proprietary or encrypted (`.kfn`), or needs video |
 
 ## 0.2+: SingStar-style singing game (needs UltraStar songs, which carry the melody)
@@ -49,6 +53,16 @@ Once songs carry a target note per syllable, the module can do what the classic 
 - **Guide vocals** on or off, for songs that come with a separate vocals track.
 - **Party modes:** pass the mic between singers, duets (the `P1`/`P2` parts in UltraStar files), and a medley of song snippets. Two singers at once needs two mic inputs (the built-in mic plus line in): *research*.
 - Not planned: playing SingStar's own song packages. Their audio and notes are in Sony's protected format, so use UltraStar songs (a community format built around the same idea) instead.
+
+## Ideas for MIDI karaoke (potential, not promised)
+
+A `.kar` file often carries the vocal melody as its own track, which an MP3+G file never does. These would use it:
+
+- **Melody guide and per-note scoring:** find the melody track (nothing in the file says which one it is, so match its notes against the lyric timings), give each syllable a target pitch, and score on that. It would share its code with UltraStar scoring. Files with no clear melody track would keep the key-and-words score, and a wrong or doubled melody would give odd scores, so it needs testing on many real files.
+- **Sing it yourself:** a switch to mute the melody track (the synth can already mute a channel), or leave it as a guide.
+- **Exact key and tempo changes:** transposing the notes before they are rendered, with none of the smearing of shifting audio.
+- **A better bundled soundfont,** or an optional download, once one with a clear licence and a sensible size is picked (the licences and sizes of FluidR3 and GeneralUser GS are noted in the README discussion; neither is bundled now).
+- Not in `.kar` files, so UltraStar-only: golden notes, rap sections and duets.
 
 ## 0.3: bring your own MP3s (feasible, as a PC-side tool)
 

@@ -5,6 +5,7 @@
   Loose Test - Pair.mp3/.CDG 44.1 kHz stereo (1.0 s, 1 kHz L / 500 Hz R), upper-case .CDG
   Orphan.mp3                 no .cdg: the scan must skip it
 
+and tests/fixtures/midi/ (Twinkle Test.kar: a .kar with Text-event lyrics; Twinkle Lyric.mid: Lyric events; Zipped Kar.zip)
 and tests/fixtures/ustar/ (UltraStar charts, one folder each, 3 s at 44.1 kHz):
   Ogg Song/    song.txt + audio.ogg             Vorbis
   Wav Song/    song.txt + audio.wav             16-bit mono 11.025 kHz
@@ -83,6 +84,92 @@ def tiny_cdg(seconds):
     return head + bytes(24) * (int(seconds * 300) - 3)
 
 
+MOUT = os.path.join(os.path.dirname(__file__), "..", "tests", "fixtures", "midi")
+
+
+def vlq(n):
+    out = [n & 0x7F]
+    n >>= 7
+    while n:
+        out.append((n & 0x7F) | 0x80)
+        n >>= 7
+    return bytes(reversed(out))
+
+
+def midi_fixtures():
+    """Twinkle Test.kar: a .kar of the traditional tune and words (public domain): format 1, 480 ticks a quarter,
+    100 BPM, lyrics as Text events on a "Words" track ("/" starts a line, "@T" lines give title and artist),
+    a melody (flute), chords (strings) and drums; plus Twinkle Lyric.mid, the same with Lyric events."""
+    os.makedirs(MOUT, exist_ok=True)
+    tpq = 480
+    q = tpq
+    C, D, E, F, G, A = 60, 62, 64, 65, 67, 69
+    # (note, quarters, syllable)
+    phrases = [
+        [(C, 1, "Twin"), (C, 1, "kle "), (G, 1, "twin"), (G, 1, "kle "), (A, 1, "lit"), (A, 1, "tle "), (G, 2, "star")],
+        [(F, 1, "How "), (F, 1, "I "), (E, 1, "won"), (E, 1, "der "), (D, 1, "what "), (D, 1, "you "), (C, 2, "are")],
+        [(G, 1, "Up "), (G, 1, "a"), (F, 1, "bove "), (F, 1, "the "), (E, 1, "world "), (E, 1, "so "), (D, 2, "high")],
+        [(G, 1, "Like "), (G, 1, "a "), (F, 1, "di"), (F, 1, "a"), (E, 1, "mond "), (E, 1, "in "), (D, 1, "the "), (D, 1, "sky")],
+        [(C, 1, "Twin"), (C, 1, "kle "), (G, 1, "twin"), (G, 1, "kle "), (A, 1, "lit"), (A, 1, "tle "), (G, 2, "star")],
+        [(F, 1, "How "), (F, 1, "I "), (E, 1, "won"), (E, 1, "der "), (D, 1, "what "), (D, 1, "you "), (C, 2, "are")],
+    ]
+    def meta(dt, typ, data):
+        return vlq(dt) + bytes([0xFF, typ]) + vlq(len(data)) + data
+    def track(body):
+        body += meta(0, 0x2F, b"")
+        return b"MTrk" + len(body).to_bytes(4, "big") + body
+
+    def events(evs, head=b""):
+        """[(tick, order, bytes)] -> track body: deltas from absolute ticks (note offs first at one tick)"""
+        body, last = head, 0
+        for tick, _, data in sorted(evs, key=lambda e: (e[0], e[1])):
+            body += vlq(tick - last) + data
+            last = tick
+        return body
+
+    def build(kind):
+        t0 = meta(0, 0x03, b"Twinkle Test") + meta(0, 0x51, (60000000 // 100).to_bytes(3, "big")) + meta(0, 0x58, bytes([4, 2, 24, 8]))
+        wev, mev = [], []
+        if kind == "kar":
+            for txt in (b"@KMIDI KARAOKE FILE", b"@LENGL", b"@TTwinkle Test", b"@TTraditional"):
+                wev.append((0, 0, bytes([0xFF, 0x01]) + vlq(len(txt)) + txt))
+        t = 0
+        for pi, ph in enumerate(phrases):
+            for ni, (note, beats, syl) in enumerate(ph):
+                text = syl.encode()
+                if ni == 0 and pi:
+                    text = b"/" + text
+                wev.append((t, 1, bytes([0xFF, 0x01 if kind == "kar" else 0x05]) + vlq(len(text)) + text))
+                mev.append((t, 2, bytes([0x90, note, 90])))
+                mev.append((t + beats * q - 20, 1, bytes([0x80, note, 0])))
+                t += beats * q
+        cev = []
+        prog = [(48, 52, 55), (53, 57, 60), (48, 52, 55), (55, 59, 62)]
+        for b in range(t // (4 * q) + 1):
+            for k in prog[b % 4]:
+                cev.append((b * 4 * q, 2, bytes([0x91, k, 60])))
+                cev.append((b * 4 * q + 4 * q - 10, 1, bytes([0x81, k, 0])))
+        dev = []
+        for b in range(t // q):
+            k = 36 if b % 2 == 0 else 38
+            dev.append((b * q, 2, bytes([0x99, k, 90])))
+            dev.append((b * q + 60, 1, bytes([0x89, k, 0])))
+        words = events(wev, meta(0, 0x03, b"Words"))
+        mel = events(mev, meta(0, 0x03, b"Melody") + vlq(0) + bytes([0xC0, 73]))
+        ch = events(cev, meta(0, 0x03, b"Chords") + vlq(0) + bytes([0xC1, 48]))
+        dr = events(dev, meta(0, 0x03, b"Drums"))
+        header = b"MThd" + (6).to_bytes(4, "big") + (1).to_bytes(2, "big") + (5).to_bytes(2, "big") + tpq.to_bytes(2, "big")
+        return header + track(t0) + b"MTrk" + len(words + meta(0, 0x2F, b"")).to_bytes(4, "big") + words + meta(0, 0x2F, b"") \
+            + track(mel) + track(ch) + track(dr)
+
+    kar = build("kar")
+    with zipfile.ZipFile(os.path.join(MOUT, "Zipped Kar.zip"), "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("Twinkle Test.kar", kar)
+    open(os.path.join(MOUT, "Twinkle Test.kar"), "wb").write(kar)
+    open(os.path.join(MOUT, "Twinkle Lyric.mid"), "wb").write(build("mid"))
+    print("wrote", os.path.normpath(MOUT))
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
     t = np.arange(int(48000 * 2.0)) / 48000
@@ -98,6 +185,7 @@ def main():
     open(os.path.join(OUT, "Orphan.mp3"), "wb").write(mp3(st[:4410], 44100, 2))
     print("wrote", os.path.normpath(OUT))
     ustar_fixtures()
+    midi_fixtures()
 
 
 if __name__ == "__main__":

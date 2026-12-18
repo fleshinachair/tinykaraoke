@@ -52,6 +52,8 @@ int  ustar_header(const uint8_t *buf, size_t len, ustar_hdr *h);
 /* Parse a whole file. NULL with err set if it can't be used. */
 ustar_song *ustar_parse(const uint8_t *buf, size_t len, char *err, int errlen);
 void ustar_free(ustar_song *u);
+/* A malloc'd, NUL-ended UTF-8 copy of text in any of the usual encodings (UTF-8, else Windows-1252). */
+char *ustar_utf8(const uint8_t *buf, size_t len);
 static inline const char *ustar_text(const ustar_song *u, const ustar_note *n) { return u->pool + n->text; }
 /* The note being sung at t ms, or -1. No allocation: fine on the audio thread. */
 int  ustar_note_at(const ustar_song *u, uint32_t t);

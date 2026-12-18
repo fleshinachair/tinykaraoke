@@ -20,6 +20,8 @@
 #define LYR_TEST_MAX 20000
 #include "library.h"
 #include "decoder.h"
+#include "midikar.h"
+#include "midisynth.h"
 #include "ustar.h"
 #include "ustar_cdg.h"
 #include "limiter.h"
@@ -2016,6 +2018,128 @@ static void test_queue(void)
     kar_destroy(k);
 }
 
+/* ================================================================ MIDI karaoke */
+static void test_midi(void)
+{
+    printf("midi karaoke\n");
+    /* the reader: Text-event lyrics with @T lines (.kar), and Lyric events (.mid) */
+    static const char *const f[] = { "tests/fixtures/midi/Twinkle Test.kar", "tests/fixtures/midi/Twinkle Lyric.mid" };
+    for (int i = 0; i < 2; i++) {
+        uint8_t *b;
+        size_t len;
+        CHECK(kar_read_file(f[i], &b, &len, 1u << 22) == 0 && mk_is_midi(b, len), "reads %s", f[i]);
+        char err[80] = "";
+        mk_song *m = mk_parse(b, len, err, sizeof(err));
+        CHECK(m != NULL, "%s parses: %s", f[i], err);
+        if (m) {
+            CHECK(m->n_ev == 262 && fabs((double)m->dur_ms - 33688.0) < 100.0, "%s: %d events, %u ms", f[i], m->n_ev, m->dur_ms);
+            const ustar_song *u = m->lyrics;
+            CHECK(u && u->n_notes == 43 && u->n_lines == 6, "%s: 43 syllables in 6 lines (%d, %d)", f[i], u ? u->n_notes : -1, u ? u->n_lines : -1);
+            if (u && u->n_lines == 6) {
+                CHECK(u->notes[u->line_first[1]].t0 == 4800 && u->notes[0].t0 == 0, "line 2 starts at 4.8 s (%u)", u->notes[u->line_first[1]].t0);
+                CHECK(strcmp(ustar_text(u, &u->notes[0]), "Twin") == 0 && fabs(u->bpm - 100.0) < 1e-6, "first syllable '%s', %.1f BPM", ustar_text(u, &u->notes[0]), u->bpm);
+                CHECK(i ? u->hdr.title[0] == '\0' : strcmp(u->hdr.title, "Twinkle Test") == 0 && strcmp(u->hdr.artist, "Traditional") == 0,
+                      "@T title and artist: '%s' / '%s'", u->hdr.title, u->hdr.artist);
+                size_t n;
+                uint8_t *cdg = ustar_make_cdg(u, &n);
+                CHECK(cdg && n > 3 * 300 * 24, "CD+G from the lyrics: %zu bytes", n);
+                if (cdg) {   /* no sung line is left on the screen once the song has ended (slots with no later line are cleared) */
+                    static cdg_t c;
+                    cdg_reset(&c);
+                    const uint32_t end_pkt = (u->notes[u->n_notes - 1].t1 + 3000) / 1000 * 300;
+                    cdg_run(&c, cdg, (uint32_t)n, end_pkt, end_pkt);
+                    int ink = 0;
+                    for (int y = 12; y < CDG_H - 12; y++)
+                        for (int x = 6; x < CDG_W - 6; x++) ink += c.px[y][x] != c.px[12][6];
+                    CHECK(ink == 0, "lyrics screen is empty 3 s after the last syllable (%d px)", ink);
+                }
+                free(cdg);
+            }
+            {   /* key, chords and tempo from the notes: C major (the audio's chroma said G: the flute's 3rd harmonic), 100 BPM */
+                keyfind_t *kf = kf_new(44100);
+                key_map km;
+                CHECK(kf && kf_push_notes(kf, m->ev, m->n_ev, m->dur_ms, m->lyrics ? (float)m->lyrics->bpm : 0.0f) == 0, "%s: notes fed to the key finder", f[i]);
+                if (kf) {
+                    kf_finish(kf, &km, NULL);
+                    const chord_seg *ch;
+                    const int nc = kf_chords(kf, &ch);
+                    CHECK(km.main == 0 && km.n == 1, "%s: key from the notes is C major (%s)", f[i], kf_name(km.main));
+                    CHECK(fabsf(km.bpm - 100.0f) < 0.01f, "%s: tempo from the file (%.1f)", f[i], (double)km.bpm);
+                    int seen[24] = {0};
+                    for (int j = 0; j < nc; j++) if (ch[j].chord >= 0) seen[ch[j].chord] = 1;
+                    CHECK(nc > 4 && seen[0] && seen[5] && seen[7], "%s: chords C, F and G found (%d changes)", f[i], nc);
+                }
+                kf_free(kf);
+            }
+        }
+        mk_free(m);
+        free(b);
+    }
+    {   /* not MIDI, and MIDI without notes */
+        char err[80] = "";
+        const uint8_t junk[20] = { 'M', 'T', 'h', 'd', 0, 0, 0, 6, 0, 1, 0, 0, 0, 96, 'x', 'x', 'x', 'x', 0, 0 };
+        CHECK(mk_parse(junk, sizeof(junk), err, sizeof(err)) == NULL && err[0], "a MIDI header with nothing in it is refused: %s", err);
+        CHECK(mk_parse((const uint8_t *)"RIFFxxxxxxxxxxxxxxxx", 20, err, sizeof(err)) == NULL, "a non-MIDI file is refused");
+    }
+    /* the library */
+    const char *dirs[] = { "tests/fixtures/midi" };
+    kar_library *lib = kar_library_scan(dirs, 1);
+    CHECK(lib && lib->count == 3, "3 MIDI songs (%d)", lib ? lib->count : -1);
+    if (lib && lib->count == 3) {
+        const char *want[] = { "Traditional - Twinkle Test", "Twinkle Lyric", "Zipped Kar" };
+        for (int i = 0; i < 3; i++) {
+            CHECK(strcmp(lib->e[i].name, want[i]) == 0, "song %d is '%s' (want '%s')", i, lib->e[i].name, want[i]);
+            uint8_t *a, *g;
+            size_t al, gl;
+            char err[80] = "";
+            CHECK(kar_song_files(&lib->e[i], &a, &al, &g, &gl, err, sizeof(err)) == 0 && mk_is_midi(a, al) && gl > 3 * 300 * 24,
+                  "'%s' loads: the MIDI bytes and its lyrics (%s)", want[i], err);
+            free(a);
+            free(g);
+        }
+        CHECK(lib->e[0].kind == KAR_KIND_MIDI && lib->e[2].kind == KAR_KIND_ZIP, "kinds: loose, zip");
+    }
+    kar_library_free(lib);
+    /* playing needs a soundfont: the engine's message without one, then (if testdata has one) the real thing */
+    {
+        mkdir_p("build/midi"); mkdir_p("build/midi/songs");
+        copy_file("tests/fixtures/midi/Twinkle Test.kar", "build/midi/songs/Twinkle Test.kar");
+        remove("build/midi/soundfont.sf2");
+        kar_t *k = kar_create("build/midi", NULL, 0);
+        drain(k);
+        rt_set(k, "play_song", "0");
+        drain(k);
+        char b[256];
+        rt_get(k, "status", b, sizeof(b));
+        CHECK(strstr(b, "No soundfont") != NULL, "no soundfont: it says so (%s)", b);
+        kar_destroy(k);
+    }
+    FILE *sf = fopen("testdata/midi/GeneralUser-GS.sf2", "rb");
+    if (!sf) { printf("testdata/midi/GeneralUser-GS.sf2: not there (the playing tests are skipped)\n"); return; }
+    fclose(sf);
+    copy_file("testdata/midi/GeneralUser-GS.sf2", "build/midi/soundfont.sf2");
+    kar_t *k = kar_create("build/midi", NULL, 0);
+    drain(k);
+    rt_set(k, "cue", "0");
+    drain(k);
+    const float dur = status_f(k, 3);
+    CHECK(fabsf(dur - 33.7f) < 0.2f, "the .kar plays for %.2f s (want 33.7)", dur);
+    static int16_t out[512];
+    rt_set(k, "seek", "1");
+    rt_set(k, "transport", "play");
+    long peak = 0;
+    for (int j = 0; j < 400; j++) {
+        rt_render(k, NULL, out, 128);
+        kar_worker_step(k);
+        for (int q = 0; q < 256; q++) peak = labs(out[q]) > peak ? labs(out[q]) : peak;
+    }
+    CHECK(peak > 2000, "it makes sound through the soundfont (peak %ld)", peak);
+    static char lyr[LYR_TEST_MAX];
+    CHECK(rt_get(k, "lyrics", lyr, sizeof(lyr)) > 0 && strstr(lyr, "|1|"), "the lyrics are drawn (%.20s)", lyr);
+    rt_set(k, "transport", "stop");
+    kar_destroy(k);
+}
+
 /* ================================================================ UltraStar + audio formats */
 static void test_ustar(void)
 {
@@ -2241,6 +2365,7 @@ int main(void)
     test_score();
     test_queue();
     test_ustar();
+    test_midi();
     test_real_songs("testdata", NULL, "testdata/songs", 0);       /* tools/ustar2mp3g.py makes these */
     test_real_songs("build/real_ustar", "testdata/ustar", "testdata/ustar", 1);   /* UltraStar folders from the free packs */
     printf("%d checks, %d failed\n", g_checks, g_fails);

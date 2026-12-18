@@ -24,16 +24,19 @@ EXTRA=()
 [ "${SANITIZE:-0}" = 1 ] && EXTRA+=(-fsanitize=address,undefined -fno-omit-frame-pointer)
 
 INC=(-I"$ROOT/src/dsp" -I"$ROOT/src/tv" -I"$ROOT/src/third_party")
-SRC=("$ROOT"/src/dsp/{engine,vocal,limiter,resample,library,decoder,ustar,ustar_cdg,cdg,speaker,blend,keyfind,shift}.c "$ROOT"/src/tv/{cher,psola,verb,daft}.c)
+SRC=("$ROOT"/src/dsp/{engine,vocal,limiter,resample,library,decoder,midikar,midisynth,ustar,ustar_cdg,cdg,speaker,blend,keyfind,shift}.c "$ROOT"/src/tv/{cher,psola,verb,daft}.c)
 
 # third-party libraries: their own warnings are not ours
 [ "$OUT/third_party.o" -nt "$ROOT/src/third_party/third_party.c" ] && [ "$OUT/third_party.o" -nt "$ROOT/src/third_party/dr_mp3.h" ] && [ "$OUT/third_party.o" -nt "$ROOT/src/third_party/stb_vorbis.c" ] \
   || "${CCMD[@]}" -std=c11 -O2 -w "${EXTRA[@]}" -c "$ROOT/src/third_party/third_party.c" -o "$OUT/third_party.o"
 
+[ "$OUT/third_party_tsf.o" -nt "$ROOT/src/third_party/tsf.h" ] && [ "$OUT/third_party_tsf.o" -nt "$ROOT/src/third_party/third_party_tsf.c" ] \
+  || "${CCMD[@]}" -std=c11 -O2 -w "${EXTRA[@]}" -c "$ROOT/src/third_party/third_party_tsf.c" -o "$OUT/third_party_tsf.o"
+
 # ours: strict, and every allocation counted (tests/alloc_hook.h)
 "${CCMD[@]}" -std=c11 -O1 -g -Wall -Wextra -Werror -pedantic "${EXTRA[@]}" "${INC[@]}" \
     -include "$ROOT/tests/alloc_hook.h" "${SRC[@]}" \
-    -x c "$ROOT/tests/test_main.c" -x none "$OUT/third_party.o" -o "$OUT/test_runner" -lm -lpthread
+    -x c "$ROOT/tests/test_main.c" -x none "$OUT/third_party.o" "$OUT/third_party_tsf.o" -o "$OUT/test_runner" -lm -lpthread
 
 cd "$ROOT"
 "$OUT/test_runner"

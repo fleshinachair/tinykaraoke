@@ -1,8 +1,8 @@
 # TinyKaraoke
 
-**A karaoke machine in your Ableton Move.** Load MP3+G karaoke songs, sing into the Move's mic or line input, and shape your voice with eight knobs: polish, pitch tune, harmony, echo and reverb, built on the vocal engine from TinyVoice.
+**A karaoke machine in your Ableton Move.** Load MP3+G, UltraStar or MIDI karaoke songs, sing into the Move's mic or line input, and shape your voice with eight knobs: polish, pitch tune, harmony, echo and reverb, built on the vocal engine from TinyVoice.
 
-TinyKaraoke is an overtake module for [Schwung](https://github.com/charlesvestal/schwung). **v0.1.0 is an early development build**: songs, playback, the vocal chain, key shift, a browser remote with a song queue, and lyrics on the Move's screen work. What's planned is in the [roadmap](ROADMAP.md).
+TinyKaraoke is an overtake module for [Schwung](https://github.com/charlesvestal/schwung). **v0.2.0 is an early development build**: songs (MP3+G, and newer and rougher UltraStar and MIDI karaoke), playback, the vocal chain, key shift, a browser remote with a song queue, and lyrics on the Move's screen work. What's planned is in the [roadmap](ROADMAP.md).
 
 <p align="center"><img src="docs/img/remote.png" alt="The browser remote: lyrics, transport, live meters, vocal presets and knobs, queue and song book" width="420"></p>
 
@@ -15,6 +15,7 @@ TinyKaraoke is an overtake module for [Schwung](https://github.com/charlesvestal
 | I want to... | Do this | More |
 |---|---|---|
 | Pick and play a song | Turn the **jog**, click to play; **Play** pauses | [Controls](#controls), [Songs](#songs) |
+| Play UltraStar or MIDI karaoke (`.kar`) songs | Copy them in like any song; MIDI needs a `soundfont.sf2` beside them | [Songs](#songs) |
 | Change my voice | **Knobs 2-7**: preset, polish, pitch tune, harmony, echo, reverb | [Controls](#controls), [Vocoder](#vocoder) |
 | Balance voice and music | **Knob 8** (Auto blend does most of it) | [Auto blend](#auto-blend) |
 | Move the song up or down | **Knob 1**, six semitones either way | [Track key](#track-key) |
@@ -25,12 +26,12 @@ TinyKaraoke is an overtake module for [Schwung](https://github.com/charlesvestal
 
 ## Quick start
 
-1. **You need** an Ableton Move running [Schwung](https://github.com/charlesvestal/schwung), a microphone (the Move's own, or one on its line input), and some MP3+G karaoke files.
+1. **You need** an Ableton Move running [Schwung](https://github.com/charlesvestal/schwung), a microphone (the Move's own, or one on its line input), and some karaoke songs (MP3+G, UltraStar or MIDI `.kar`: see [Songs](#songs)).
 2. **Install:** download `TinyKaraoke.tar.gz` from the [latest release](https://github.com/fleshinachair/tinykaraoke/releases/latest), unpack it so you have `/data/UserData/schwung/modules/overtake/tinykaraoke/` on the Move, and restart Schwung. Or build and sideload in one step (see [Building](#building)):
    ```bash
    bash scripts/install.sh --build
    ```
-3. **Add songs:** open `http://move.local:7700`, **Remote UI**, **Tool** tab, and use **Import songs** (or drop files on the song book). More ways are in [Songs](#songs).
+3. **Add songs:** open `http://move.local:7700`, **Remote UI**, **Tool** tab, and use **Import songs** (or drop files on the song book). More ways are in [Songs](#songs). MIDI karaoke (`.kar`) also needs a General MIDI soundfont named `soundfont.sf2` in the songs folder.
 4. **Start it:** on the Move, choose **TinyKaraoke** in Schwung's overtake section. Turn the jog wheel to pick a song, click it to play, and sing. Knobs 1-8 shape your voice (see [Controls](#controls)).
 5. **Singing through loudspeakers?** Press **Shift + Back** for [speaker mode](#speaker-mode) first, or the mic will whistle (TinyKaraoke warns you if it does).
 6. **To leave:** Shift + Volume + Jog click.
@@ -42,7 +43,9 @@ TinyKaraoke plays standard **MP3+G** files:
 - a `.zip` holding one `.mp3` and one `.cdg`, or
 - an `.mp3` and a `.cdg` with the same name, side by side,
 
-and **UltraStar** songs (new, and rough still, see below): a `.txt` chart and the audio it names (`.mp3`, `.ogg`, `.wav` or `.flac`) in one folder, or both inside a `.zip`. The free [UltraStar-Deluxe songs](https://github.com/UltraStar-Deluxe/songs) (Creative Commons) and [Performous](https://performous.org/songs) packs come that way. The lyrics are drawn from the chart's syllables, so the screen, the count-in and the pads work as for MP3+G. The easiest way in is **one `.zip` per song**: `python tools/zip_ustar.py <song folders or a whole pack> <output folder>` makes a small zip for each chart (the chart and its audio only, named "Artist - Title"), and those import from the browser remote or Schwung Manager like any MP3+G zip. The scores still judge key and words, not the chart's notes. Not supported yet: `RELATIVE` charts and duets (the first singer's part plays).
+and **MIDI karaoke** (`.kar`, or a `.mid` that has lyrics; loose or in a `.zip`) and **UltraStar** songs (both new, and rough still, see below): a `.txt` chart and the audio it names (`.mp3`, `.ogg`, `.wav` or `.flac`) in one folder, or both inside a `.zip`. The free [UltraStar-Deluxe songs](https://github.com/UltraStar-Deluxe/songs) (Creative Commons) and [Performous](https://performous.org/songs) packs come that way. The lyrics are drawn from the chart's syllables, so the screen, the count-in and the pads work as for MP3+G. The easiest way in is **one `.zip` per song**: `python tools/zip_ustar.py <song folders or a whole pack> <output folder>` makes a small zip for each chart (the chart and its audio only, named "Artist - Title"), and those import from the browser remote or Schwung Manager like any MP3+G zip. The scores still judge key and words, not the chart's notes. Not supported yet: `RELATIVE` charts and duets (the first singer's part plays).
+
+**MIDI karaoke** needs a **General MIDI soundfont** to turn the notes into sound: put a `.sf2` file named `soundfont.sf2` in TinyKaraoke's songs folder (it's kept when you update). Without one the Move says "No soundfont.sf2". None is bundled: [GeneralUser GS](https://www.schristiancollins.com/generaluser) (about 32 MB; its licence allows use in software, though its author says he can't be sure of every sample's origin) works well, and any General MIDI `.sf2` will do. The file's lyric events are drawn like any other song's, and the key finder, key shift and the vocal chain work as usual. The song is played from the soundfont as it loads, so a long song takes a few seconds to be ready, and the soundfont uses memory (roughly twice its size) while a MIDI song is open. The sound is only as good as the soundfont. Lyric markers vary between files (`/` starts a line, `\` a paragraph; `@T` lines give title and artist), so tell me about any file that shows odd lines or timing.
 
 Import them from the browser remote (below), upload them in Schwung Manager (`http://move.local:7700`, **Modules → TinyKaraoke → Assets**), or copy them into `/data/UserData/schwung/modules/overtake/tinykaraoke/songs/` or `/data/UserData/UserLibrary/Karaoke/`. Sub-folders are fine. Press **Shift + Menu** on the Move to rescan. Updating TinyKaraoke keeps your songs; uninstalling it deletes the `songs/` folder inside it.
 
@@ -112,8 +115,8 @@ While a song plays, the four rows of pads are, from the bottom:
 
 | Row | Shows |
 |---|---|
-| 1 (bottom) | The 8 vocal presets, in knob 2's order. Tap one to switch; the chosen one is bright |
-| 2 | A tuner: a needle that glides left when you're flat and right when you're sharp (half a semitone at the edges). Green when you hold a note within 10 cents of the nearest note of the voice key (or the nearest semitone on Chromatic): both middle pads light. Yellow within 25 cents, red further. It can't tell you whether it's the *right* note: MP3+G has no melody in it |
+| 1 (bottom) | The 8 vocal presets, in knob 2's order, each in its own bright colour. Tap one to switch; the chosen one is white |
+| 2 | A tuner: a needle that glides left when you're flat and right when you're sharp (half a semitone at the edges). Green when you hold a note within 10 cents of the nearest note of the voice key (or the nearest semitone on Chromatic): both middle pads light. Yellow within 25 cents, red further. It can't tell you whether it's the *right* note: it doesn't read the song's melody (not even from UltraStar or MIDI songs, yet) |
 | 3 | The lyrics. Before the first line, and after any gap of 5 s or more, all 8 light cyan and go out one every half second (the last second in white): sing when the last one goes out. While a line is sung it fills yellow as the words are coloured in |
 | 4 (top) | Mic level, green to red. The top pad stays red for a second if the mic clipped. In speaker mode the meter dims while the gate is shut, and the row flashes violet when a howl is caught |
 
@@ -123,7 +126,7 @@ With the song list open (turn the jog, or **Shift + any pad**) the 32 pads are s
 
 On unless you turn it off (the **Auto blend** button in the browser remote). It keeps your voice sitting in the song:
 
-- **Level:** it listens to the music and to your voice while you sing, and turns your voice up or down (by up to 9 dB, a few dB a second) to sit just above the music. Between phrases it holds still, so it never turns up the room. In speaker mode it boosts by 3 dB at most, so it can't push the room into feedback.
+- **Level:** it listens to the music and to your voice while you sing, and turns your voice up or down (by up to 9 dB, a few dB a second) to sit just above the music. Between phrases it holds still, so it never turns up the room. In speaker mode the voice is boosted by 3 dB at most, so it can't push the room into feedback; instead the music gives way (never less than 3 dB while you sing, up to 12 dB) so your voice sits about 6 dB over it. The Mix label and the remote's **Auto blend** button show the music's cut.
 - **Room for the words:** while you sing, the music dips by 4 dB around 2.5 kHz, where words carry, so you don't fight the guide melody or backing vocals. The music doesn't sound quieter, and it comes back within half a second of you stopping.
 
 The Mix knob still sets the balance on top of that.
@@ -157,7 +160,7 @@ Sing a song to the end (or stop it at least 60% of the way through) and the Move
 - **Words:** how much of the time the words were colouring in you were singing.
 - **Score:** 60% In tune and 40% Words (In tune alone if the song has no lyrics to follow).
 
-Each song's best score is kept in `scores.txt` in TinyKaraoke's folder, and the card says when you beat it. You need to have sung for 10 seconds or more to get a score. MP3+G has no melody in it, so the score can't tell a right note from a wrong note that is still in the key.
+Each song's best score is kept in `scores.txt` in TinyKaraoke's folder, and the card says when you beat it. You need to have sung for 10 seconds or more to get a score. MP3+G has no melody in it, and the score doesn't read the notes of UltraStar or MIDI songs yet, so it can't tell a right note from a wrong note that is still in the key.
 
 ## Speaker mode
 
@@ -166,7 +169,8 @@ For singing through loudspeakers instead of headphones. Turn it on with **Shift 
 - turns the mic down 18 dB between phrases, so the room can't build up a ring;
 - listens for feedback (one steady tone with no harmonics, unlike a voice) and puts a narrow notch on it, deeper if it keeps ringing; up to 8 notches, each released after 2 quiet minutes;
 - shifts the voice up 3 Hz, so a room resonance can't build in place;
-- raises the low cut to 150 Hz, halves the compressor's make-up gain, and trims reverb and echo repeats.
+- raises the low cut to 150 Hz, halves the compressor's make-up gain, and trims reverb and echo repeats;
+- keeps your voice audible without turning it up: the track is lowered under you (see [Auto blend](#auto-blend)), because the mic also hears the track from the speakers.
 
 With speaker mode **off** it still listens, without changing the sound. If it hears feedback (one steady tone, with no harmonics, that is growing or already very loud) it shows **Feedback? Shift + Back turns on speaker mode** on the Move, blinks the mic-meter pad row red, and puts a banner with a **Turn on speaker mode** button in the browser remote. At most one warning every 20 seconds; a held "ooh" doesn't trigger it, and with speaker mode on it never shows.
 

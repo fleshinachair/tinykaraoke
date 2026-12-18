@@ -49,6 +49,7 @@ int main(int argc, char **argv)
     memset(&e, 0, sizeof(e));
     snprintf(e.path, sizeof(e.path), "%s", argv[1]);
     if (kar_has_ext(argv[1], ".zip")) e.kind = KAR_KIND_ZIP;
+    else if (kar_has_ext(argv[1], ".kar") || kar_has_ext(argv[1], ".mid") || kar_has_ext(argv[1], ".midi")) e.kind = KAR_KIND_MIDI;
     else {
         e.kind = KAR_KIND_LOOSE;
         snprintf(e.cdg_path, sizeof(e.cdg_path), "%.*s.cdg", (int)strlen(argv[1]) - 4, argv[1]);

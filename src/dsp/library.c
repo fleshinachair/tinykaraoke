@@ -1,6 +1,7 @@
 /* Copyright (c) 2026 Mathew Taylor — Licensed under GPL-3.0-only */
 #include "library.h"
 #include "miniz.h"
+#include "midikar.h"
 #include "ustar.h"
 #include "ustar_cdg.h"
 
@@ -10,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/types.h>
 
 int kar_strcasecmp(const char *a, const char *b)
 {
@@ -128,6 +130,30 @@ static int scan_ustar(scan_t *s, const char *dir, char **names, int nn, int ti)
     return au;
 }
 
+/* A MIDI file with lyrics: add it. */
+static void scan_midi(scan_t *s, const char *path, const char *file, off_t size)
+{
+    if (size <= 0 || (size_t)size > MK_MAX_FILE) return;
+    uint8_t *buf;
+    size_t len;
+    if (kar_read_file(path, &buf, &len, MK_MAX_FILE) != 0) return;
+    mk_song *m = mk_parse(buf, len, NULL, 0);
+    free(buf);
+    if (!m) return;
+    if (m->lyrics) {
+        kar_entry *e = push_entry(s);
+        if (e) {
+            e->kind = KAR_KIND_MIDI;
+            e->bytes = (uint32_t)size;
+            const ustar_hdr *h = &m->lyrics->hdr;
+            if (h->artist[0] && h->title[0]) snprintf(e->name, sizeof(e->name), "%s - %s", h->artist, h->title);
+            else stem_of(file, e->name, sizeof(e->name));
+            snprintf(e->path, sizeof(e->path), "%s", path);
+        }
+    }
+    mk_free(m);
+}
+
 static void scan_dir(scan_t *s, const char *dir, int depth)
 {
     DIR *d = opendir(dir);
@@ -176,6 +202,8 @@ static void scan_dir(scan_t *s, const char *dir, int depth)
             e->bytes = (uint32_t)st.st_size;
             stem_of(nm, e->name, sizeof(e->name));
             snprintf(e->path, sizeof(e->path), "%s", path);
+        } else if (kar_has_ext(nm, ".kar") || kar_has_ext(nm, ".mid") || kar_has_ext(nm, ".midi")) {
+            scan_midi(s, path, nm, st.st_size);
         } else if (kar_has_ext(nm, ".mp3")) {
             char stem[KAR_NAME_MAX * 2], other[KAR_NAME_MAX * 2];
             stem_of(nm, stem, sizeof(stem));
@@ -359,6 +387,40 @@ static int zip_ustar(mz_zip_archive *z, uint8_t **audio, size_t *audio_len, uint
     return 0;
 }
 
+/* The CD+G of a MIDI file's lyrics; the file itself is the "audio". */
+static int midi_cdg_of(const uint8_t *buf, size_t len, uint8_t **cdg, size_t *cdg_len, char *err, int errlen)
+{
+    char why[80] = "";
+    mk_song *m = mk_parse(buf, len, why, sizeof(why));
+    if (!m) { set_err(err, errlen, why[0] ? why : "can't read the MIDI file"); return -1; }
+    if (!m->lyrics) { mk_free(m); set_err(err, errlen, "no lyrics in the MIDI file"); return -1; }
+    *cdg = ustar_make_cdg(m->lyrics, cdg_len);
+    mk_free(m);
+    if (!*cdg) { set_err(err, errlen, "can't make lyrics from the MIDI file"); return -1; }
+    return 0;
+}
+
+static int zip_midi(mz_zip_archive *z, uint8_t **audio, size_t *audio_len, uint8_t **cdg, size_t *cdg_len,
+                    char *err, int errlen)
+{
+    const int n = (int)mz_zip_reader_get_num_files(z);
+    for (int i = 0; i < n; i++) {
+        char nm[512];
+        if (mz_zip_reader_is_file_a_directory(z, (mz_uint)i)) continue;
+        mz_zip_reader_get_filename(z, (mz_uint)i, nm, sizeof(nm));
+        const char *base = base_of(nm);
+        if (base[0] == '.' || strncmp(nm, "__MACOSX/", 9) == 0) continue;
+        if (!kar_has_ext(base, ".kar") && !kar_has_ext(base, ".mid") && !kar_has_ext(base, ".midi")) continue;
+        mz_zip_archive_file_stat fs;
+        if (!mz_zip_reader_file_stat(z, (mz_uint)i, &fs) || fs.m_uncomp_size > MK_MAX_FILE) continue;
+        if (zip_extract(z, i, audio, audio_len) != 0) continue;
+        if (midi_cdg_of(*audio, *audio_len, cdg, cdg_len, err, errlen) == 0) return 1;
+        free(*audio);
+        *audio = NULL;
+    }
+    return 0;
+}
+
 static int song_zip(const kar_entry *e, uint8_t **mp3, size_t *mp3_len,
                     uint8_t **cdg, size_t *cdg_len, char *err, int errlen)
 {
@@ -375,6 +437,14 @@ static int song_zip(const kar_entry *e, uint8_t **mp3, size_t *mp3_len,
             mz_zip_reader_end(&z);
             free(zbuf);
             return us > 0 ? 0 : -1;
+        }
+    }
+    {
+        const int mi = zip_midi(&z, mp3, mp3_len, cdg, cdg_len, err, errlen);
+        if (mi > 0) {
+            mz_zip_reader_end(&z);
+            free(zbuf);
+            return 0;
         }
     }
     int n = (int)mz_zip_reader_get_num_files(&z);
@@ -421,6 +491,11 @@ int kar_song_files(const kar_entry *e, uint8_t **mp3, size_t *mp3_len,
     *mp3 = *cdg = NULL;
     *mp3_len = *cdg_len = 0;
     if (e->kind == KAR_KIND_ZIP) return song_zip(e, mp3, mp3_len, cdg, cdg_len, err, errlen);
+    if (e->kind == KAR_KIND_MIDI) {
+        if (kar_read_file(e->path, mp3, mp3_len, MK_MAX_FILE) != 0) { set_err(err, errlen, "can't read the MIDI file"); return -1; }
+        if (midi_cdg_of(*mp3, *mp3_len, cdg, cdg_len, err, errlen) != 0) { free(*mp3); *mp3 = NULL; return -1; }
+        return 0;
+    }
     if (e->kind == KAR_KIND_USTAR) {
         uint8_t *txt;
         size_t txt_len;

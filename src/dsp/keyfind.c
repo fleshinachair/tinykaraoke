@@ -66,6 +66,7 @@ struct keyfind {
     float *on;                        /* onset curve, one value a hop */
     int   on_n, on_cap;
     float bpm, beat;
+    int   from_notes;                 /* filled from a MIDI file's notes (kf_push_notes): the tempo is given, not heard */
 };
 
 /* ---------------------------------------------------------------- scoring */
@@ -337,6 +338,66 @@ void kf_push(keyfind_t *f, const int16_t *pcm, int frames, int channels)
             f->fill = KF_N - KF_HOP;
         }
     }
+}
+
+/* A MIDI file's notes in place of audio: the same frames and windows the spectra would have made (so the
+ * sections, chords and the rest are the one code), but each frame's chroma is the notes sounding in it, by
+ * overlap time x velocity, drums (channel 10) left out; the bass chroma is the notes at or below 220 Hz.
+ * The pitch classes are exact, so there is no tuning to find. */
+int kf_push_notes(keyfind_t *f, const mk_ev *ev, int n_ev, uint32_t dur_ms, float bpm)
+{
+    if (!f || !ev || n_ev <= 0) return -1;
+    const float hop_ms = (float)KF_HOP * 1000.0f / f->rate, len_ms = (float)KF_N * 1000.0f / f->rate;
+    const int nfr = (int)((float)dur_ms / hop_ms) + 1;
+    if (nfr < 2 || nfr > 2000000) return -1;
+    float (*tr)[12] = calloc((size_t)nfr, sizeof(*tr));
+    float (*bs)[12] = calloc((size_t)nfr, sizeof(*bs));
+    struct { uint32_t t; uint8_t vel; } open_[16][128];
+    memset(open_, 0, sizeof(open_));
+    int ok = tr && bs && grow(f, (nfr - 1) / KF_WINF) == 0 && grow_fr(f, nfr - 1) == 0;
+    for (int i = 0; ok && i < n_ev; i++) {
+        const mk_ev *e = &ev[i];
+        if (e->ch == 9 || e->ch > 15 || e->a > 127) continue;
+        if (e->kind == MK_NOTE_ON && e->b) {
+            if (!open_[e->ch][e->a].vel) { open_[e->ch][e->a].t = e->t_ms; open_[e->ch][e->a].vel = e->b; }
+        } else if (e->kind == MK_NOTE_OFF || e->kind == MK_NOTE_ON) {
+            if (!open_[e->ch][e->a].vel) continue;
+            const float a = (float)open_[e->ch][e->a].t, b = (float)e->t_ms, vel = (float)open_[e->ch][e->a].vel;
+            open_[e->ch][e->a].vel = 0;
+            const int pc = e->a % 12;
+            const int i0 = (int)((a - len_ms) / hop_ms) < 0 ? 0 : (int)((a - len_ms) / hop_ms), i1 = (int)(b / hop_ms);
+            for (int j = i0; j <= i1 && j < nfr; j++) {
+                const float x0 = (float)j * hop_ms, x1 = x0 + len_ms;
+                const float ov = (b < x1 ? b : x1) - (a > x0 ? a : x0);
+                if (ov <= 0.0f) continue;
+                if (e->a >= 36) tr[j][pc] += ov * vel;            /* from C2 (65 Hz) up */
+                if (e->a <= 57) bs[j][pc] += ov * vel;            /* up to A3 (220 Hz) */
+            }
+        }
+    }
+    for (int j = 0; ok && j < nfr; j++) {
+        float ts = 0.0f, bsum = 0.0f;
+        for (int c = 0; c < 12; c++) { ts += tr[j][c]; bsum += bs[j][c]; }
+        if (ts <= 0.0f) continue;                                 /* nothing sounding: no evidence */
+        float *d = f->fine + (size_t)(j / KF_WINF) * KF_FINE;
+        uint16_t *q = f->fr + (size_t)j * 2 * KF_FINE;
+        for (int c = 0; c < 12; c++) {
+            d[c * 10] += tr[j][c] / ts;
+            q[c * 10] = (uint16_t)lrintf(tr[j][c] / ts * KC_SCALE);
+            if (bsum > 0.0f) q[KF_FINE + c * 10] = (uint16_t)lrintf(bs[j][c] / bsum * KC_SCALE);
+        }
+        f->nf[j / KF_WINF]++;
+    }
+    free(tr);
+    free(bs);
+    if (!ok) return -1;
+    f->nfr = nfr;
+    f->nwin = (nfr - 1) / KF_WINF + 1;
+    f->frame = nfr;
+    f->from_notes = 1;
+    f->bpm = bpm > 0.0f ? bpm : 0.0f;
+    f->beat = 1.0f;
+    return 0;
 }
 
 /* ---------------------------------------------------------------- sections */
@@ -641,7 +702,7 @@ void kf_finish(keyfind_t *f, key_map *m, kf_info *info)
     f->ch = NULL;
     f->ch_n = 0;
     find_chords(f, pc_of, m);
-    find_tempo(f);
+    if (!f->from_notes) find_tempo(f);
     m->bpm = f->bpm;
     if (info) info->beat = f->beat;
 out:

@@ -29,7 +29,7 @@
   .lyrics { position:relative; margin:-16px -8px 16px; border-radius:10px; overflow:hidden; background:#000;
             box-shadow:0 0 0 1px #000, 0 0 30px rgba(63,224,255,.12); }
   .lyrics[hidden] { display:none; }
-  #cdg { display:block; width:100%; height:auto; aspect-ratio:3 / 2; image-rendering:pixelated; cursor:zoom-in; }
+  #cdg { display:block; width:100%; height:auto; aspect-ratio:3 / 2; cursor:zoom-in; }
   #cdg_full { position:absolute; right:8px; bottom:8px; padding:4px 10px; font-size:16px; line-height:1; opacity:.55;
               background:rgba(0,0,0,.55); }
   #cdg_full:hover, #cdg_full:focus-visible { opacity:1; }
@@ -184,7 +184,7 @@
         <button id="sc_close" type="button">Close</button>
       </div>
       <div class="lyrics" id="lyr" hidden>
-        <canvas id="cdg" width="288" height="192" role="img" aria-label="Lyrics"></canvas>
+        <canvas id="cdg" width="1152" height="768" role="img" aria-label="Lyrics"></canvas>
         <button id="cdg_full" type="button" title="Full screen (Esc to leave)" aria-label="Lyrics full screen" hidden>&#x26F6;</button>
       </div>
       <div id="title">Connecting to the Move&hellip;</div>
@@ -276,11 +276,11 @@
     <div class="tools">
       <input id="search" type="search" placeholder="Search songs" aria-label="Search songs">
       <button id="import" type="button">Import songs</button>
-      <input id="files" type="file" multiple accept=".zip,.mp3,.cdg" hidden>
+      <input id="files" type="file" multiple accept=".zip,.mp3,.cdg,.kar,.mid,.midi,.sf2" hidden>
     </div>
     <p id="import_log" role="status"></p>
     <ul id="songs"></ul>
-    <p class="hint">Import or drop MP3+G .zip files, or .mp3 and .cdg files with the same name together.</p>
+    <p class="hint">Import or drop .zip files (MP3+G, or UltraStar: one song each), .mp3 and .cdg files with the same name together, or MIDI karaoke .kar / .mid files. A .sf2 soundfont is saved as soundfont.sf2 (replacing the current one) for the MIDI songs.</p>
   </section>
 </main>
 
@@ -562,16 +562,18 @@ var SONGS_DIR = "/data/UserData/schwung/modules/overtake/tinykaraoke/songs";
 var MAX_FILE = 64 * 1024 * 1024;      /* the largest file the DSP will load */
 var importing = false;
 
-/* Which of the chosen files to send: every .zip, and each .mp3 + .cdg that share a name. */
+/* Which of the chosen files to send: every .zip and MIDI karaoke file (.kar, .mid, .midi), each .mp3 + .cdg that
+ * share a name, and a .sf2 soundfont (saved as soundfont.sf2, which is the name the module looks for). */
 function plan(files) {
   var send_ = [], skipped = [], pairs = {};
   files.forEach(function (f) {
-    var m = /^(.*)\.(zip|mp3|cdg)$/i.exec(f.name);
+    var m = /^(.*)\.(zip|mp3|cdg|kar|mid|midi|sf2)$/i.exec(f.name);
     if (f.name.charAt(0) === ".") return;
-    if (!m) { skipped.push(f.name + ": not a .zip, .mp3 or .cdg"); return; }
+    if (!m) { skipped.push(f.name + ": not a song file (.zip, .mp3 + .cdg, .kar, .mid or .sf2)"); return; }
     if (f.size > MAX_FILE) { skipped.push(f.name + ": larger than 64 MB"); return; }
     var ext = m[2].toLowerCase();
-    if (ext === "zip") { send_.push({ title: m[1], files: [f] }); return; }
+    if (ext === "zip" || ext === "kar" || ext === "mid" || ext === "midi") { send_.push({ title: m[1], files: [f] }); return; }
+    if (ext === "sf2") { send_.push({ title: "soundfont", files: [f], as: "soundfont.sf2" }); return; }
     var key = m[1].toLowerCase();
     var pair = Object.prototype.hasOwnProperty.call(pairs, "=" + key) ? pairs["=" + key] : (pairs["=" + key] = { title: m[1] });
     pair[ext] = f;
@@ -584,11 +586,11 @@ function plan(files) {
   return { songs: send_, skipped: skipped };
 }
 
-function upload(file) {
+function upload(file, as) {
   var token = /(?:^|;\s*)csrf_token=([^;]*)/.exec(document.cookie || "");
   var body = new FormData();
   body.append("path", SONGS_DIR);
-  body.append("file", file, file.name);
+  body.append("file", file, as || file.name);
   /* success is a redirect to the manager's assets page, which we don't want to follow */
   return fetch(UPLOAD_URL, { method: "POST", body: body, credentials: "same-origin", redirect: "manual",
                              headers: { "X-CSRF-Token": token ? token[1] : "" } })
@@ -597,7 +599,7 @@ function upload(file) {
 
 function importFiles(files) {
   if (importing || !files.length) return Promise.resolve();
-  var todo = plan(files), done = 0, notes = todo.skipped.slice();
+  var todo = plan(files), done = 0, fonts = 0, notes = todo.skipped.slice();
   var log = $("import_log");
   importing = true;
   $("import").disabled = true;
@@ -605,14 +607,17 @@ function importFiles(files) {
   todo.songs.forEach(function (song, n) {
     chain = chain.then(function () {
       log.textContent = "Importing " + (n + 1) + " of " + todo.songs.length + ": " + song.title;
-      return song.files.reduce(function (p, f) { return p.then(function () { return upload(f); }); }, Promise.resolve())
-        .then(function () { done++; }, function (e) { notes.push(song.title + ": upload failed (" + e.message + ")"); });
+      return song.files.reduce(function (p, f) { return p.then(function () { return upload(f, song.as); }); }, Promise.resolve())
+        .then(function () { if (song.as) fonts++; else done++; }, function (e) { notes.push(song.title + ": upload failed (" + e.message + ")"); });
     });
   });
   return chain.then(function () {
     importing = false;
     $("import").disabled = false;
-    log.textContent = ["Imported " + done + (done === 1 ? " song." : " songs.")].concat(notes).join("\n");
+    var said = [];
+    if (done || !fonts) said.push("Imported " + done + (done === 1 ? " song." : " songs."));
+    if (fonts) said.push("Soundfont saved as soundfont.sf2.");
+    log.textContent = said.concat(notes).join("\n");
     if (done) send("rescan", "1");
   });
 }
@@ -664,16 +669,37 @@ Cdg.prototype.scroll = function (b, d, copy) {
     }
   }
 };
-/* the 288 x 192 inside the border, moved by the scroll offsets */
-Cdg.prototype.draw = function (img) {
-  var out = img.data, px = this.px, pal = this.pal, k = 0;
-  for (var y = 0; y < 192; y++) {
-    var r = (12 + y + this.v) * 300 + 6 + this.h;
-    for (var x = 0; x < 288; x++) {
-      var c = pal[px[r + x]];
-      out[k++] = ((c >> 8) & 15) * 17; out[k++] = ((c >> 4) & 15) * 17; out[k++] = (c & 15) * 17; out[k++] = 255;
+/* Scale2x (AdvanceMAME): doubles an image of palette indexes, rounding the stair-steps of diagonals and curves
+ * and leaving flat areas and straight edges alone. Done twice, the 288 x 192 CD+G text becomes 1152 x 768 with
+ * smooth outlines instead of big square pixels; the browser smooths the rest of the way to the screen. */
+function scale2x(s, w, h, d) {
+  var w2 = w * 2;
+  for (var y = 0; y < h; y++) {
+    var ro = y * w, up = (y ? y - 1 : 0) * w, dn = (y < h - 1 ? y + 1 : y) * w, o = y * 2 * w2;
+    for (var x = 0; x < w; x++) {
+      var e = s[ro + x], b = s[up + x], hh = s[dn + x], l = s[ro + (x ? x - 1 : 0)], r = s[ro + (x < w - 1 ? x + 1 : x)];
+      var p = o + x * 2;
+      if (b !== hh && l !== r) {
+        d[p] = l === b ? l : e; d[p + 1] = b === r ? r : e;
+        d[p + w2] = l === hh ? l : e; d[p + w2 + 1] = hh === r ? r : e;
+      } else { d[p] = d[p + 1] = d[p + w2] = d[p + w2 + 1] = e; }
     }
   }
+}
+var S1 = new Uint8Array(288 * 192), S2 = new Uint8Array(576 * 384), S4 = new Uint8Array(1152 * 768);
+/* the 288 x 192 inside the border, moved by the scroll offsets, drawn at four times the size */
+Cdg.prototype.draw = function (img) {
+  var px = this.px, pal = this.pal, k = 0;
+  for (var y = 0; y < 192; y++) {
+    var r = (12 + y + this.v) * 300 + 6 + this.h;
+    for (var x = 0; x < 288; x++) S1[k++] = px[r + x];
+  }
+  scale2x(S1, 288, 192, S2);
+  scale2x(S2, 576, 384, S4);
+  var out = img.data, lut = new Uint32Array(16), i;
+  for (i = 0; i < 16; i++) { var c = pal[i]; lut[i] = ((c >> 8) & 15) * 17 | (((c >> 4) & 15) * 17) << 8 | ((c & 15) * 17) << 16 | 255 << 24; }
+  var o32 = new Uint32Array(out.buffer, out.byteOffset, out.length >> 2);       /* little-endian RGBA */
+  for (i = 0; i < S4.length; i++) o32[i] = lut[S4[i]];
   this.dirty = false;
 };
 
@@ -713,7 +739,7 @@ function drawLyrics() {
     var cv = $("cdg");
     cdgCtx = cv.getContext ? cv.getContext("2d") : null;
     if (!cdgCtx) return;
-    cdgImg = cdgCtx.createImageData(288, 192);
+    cdgImg = cdgCtx.createImageData(1152, 768);
   }
   cdg.draw(cdgImg);
   cdgCtx.putImageData(cdgImg, 0, 0);

@@ -14,6 +14,9 @@ TinyKaraoke is (c) 2026 Mathew Taylor, GPL-3.0-only (see LICENSE).
   of failing the file (found on a real song), marked "TinyKaraoke patch" in `src/third_party/stb_vorbis.c`.
 - **Aileron** (by "dot colon"; the font Pillow bundles as its default), CC0: the lyric font for UltraStar songs. Only glyph bitmaps
   made from it by `tools/make_font.py` are kept, in `src/dsp/ustar_font.h`.
+- **TinySoundFont** (`tsf.h`, schellingb/TinySoundFont, commit a3621a19c6) by Bernhard Schelling, MIT
+  (`src/third_party/LICENSE.tsf`): the SoundFont synthesizer that plays MIDI karaoke songs. No soundfont is
+  bundled; users supply their own.
 - **miniz** 3.0.2 by Rich Geldreich and contributors, MIT (`src/third_party/LICENSE.miniz`):
   reading .zip files. https://github.com/richgel999/miniz
 - **Schwung plugin API** (`src/host/plugin_api_v1.h`) (c) 2025-2026 Charles Vestal, MIT:

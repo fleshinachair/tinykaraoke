@@ -234,6 +234,8 @@ bad:
     return NULL;
 }
 
+char *ustar_utf8(const uint8_t *buf, size_t len) { return to_utf8(buf, len); }
+
 void ustar_free(ustar_song *u)
 {
     if (!u) return;

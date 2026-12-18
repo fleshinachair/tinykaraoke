@@ -25,12 +25,14 @@ mkdir -p "$OUT" "$OBJ"
 # Third-party single-file libraries: built once, their warnings are not ours.
 "$ZIG" cc -target "$TARGET" $OPT -fPIC -fvisibility=hidden -std=c11 -w \
     -c "$ROOT/src/third_party/third_party.c" -o "$OBJ/third_party.o"
+"$ZIG" cc -target "$TARGET" $OPT -fPIC -fvisibility=hidden -std=c11 -w \
+    -c "$ROOT/src/third_party/third_party_tsf.c" -o "$OBJ/third_party_tsf.o"
 
 "$ZIG" cc -target "$TARGET" $OPT -shared -fPIC -fvisibility=hidden \
     -std=c11 -Wall -Wextra -Werror -pedantic \
     -I"$ROOT/src/host" -I"$ROOT/src/dsp" -I"$ROOT/src/tv" -I"$ROOT/src/third_party" \
-    "$ROOT"/src/dsp/{plugin,engine,vocal,limiter,resample,library,decoder,ustar,ustar_cdg,cdg,speaker,blend,keyfind,shift}.c "$ROOT"/src/tv/{cher,psola,verb,daft}.c \
-    "$OBJ/third_party.o" \
+    "$ROOT"/src/dsp/{plugin,engine,vocal,limiter,resample,library,decoder,midikar,midisynth,ustar,ustar_cdg,cdg,speaker,blend,keyfind,shift}.c "$ROOT"/src/tv/{cher,psola,verb,daft}.c \
+    "$OBJ/third_party.o" "$OBJ/third_party_tsf.o" \
     -o "$OUT/$MODULE_ID.so" -lm -lpthread
 chmod 755 "$OUT/$MODULE_ID.so"
 

@@ -4,6 +4,7 @@
 #endif
 #include "engine.h"
 #include "decoder.h"
+#include "midisynth.h"
 #include "resample.h"
 #include "dsp.h"               /* vt_scale */
 #include "cdg.h"
@@ -36,7 +37,7 @@
 #define MIC_CLIP       32440           /* |sample| of the raw mic that counts as clipping (-0.1 dBFS) */
 #define HEALTH_SECS    10              /* playback seconds per health.log line */
 #define KEY_FILE       "keys.txt"      /* found song keys, in the module folder */
-#define KEY_HEADER     "# TinyKaraoke song keys v3: bytes|main key|ms:key,...|chords: centiseconds then a-x (0-23) or - none, ...|bpm|path (keys: 0-11 C-B major, 12-23 minor, -1 none; bpm 0 unknown)"
+#define KEY_HEADER     "# TinyKaraoke song keys v4: bytes|main key|ms:key,...|chords: centiseconds then a-x (0-23) or - none, ...|bpm|path (keys: 0-11 C-B major, 12-23 minor, -1 none; bpm 0 unknown)"
 #define KEY_LINE_MAX   (KF_CHORDS_MAX * 9 + KAR_PATH_MAX + 256)
 #define KEY_PCM_STEP   (5 * KAR_SR)    /* frames of a loaded song listened to per worker step */
 #define KEY_REST_MS    4               /* the worker rests this long after each step of the key scan */
@@ -1412,6 +1413,32 @@ static void kj_stop(kar_t *k)
     if (k->kj_buf) { kar_dec_close(&k->kj_mp3); free(k->kj_buf); k->kj_buf = NULL; }
 }
 
+/* a MIDI karaoke file's key, chords and tempo, from its notes (no audio to listen to, nor a soundfont needed) */
+static void key_from_midi(kar_t *k, const kar_entry *e)
+{
+    key_map m;
+    memset(&m, 0, sizeof(m));
+    m.n = 1;
+    m.main = m.seg[0].key = -1;
+    const chord_seg *ch = NULL;
+    int nc = 0;
+    uint8_t *mid = NULL, *cdg = NULL;
+    size_t mid_len = 0, cdg_len = 0;
+    char err[80];
+    keyfind_t *kf = NULL;
+    mk_song *ms = NULL;
+    if (kar_song_files(e, &mid, &mid_len, &cdg, &cdg_len, err, sizeof(err)) == 0 && (ms = mk_parse(mid, mid_len, err, sizeof(err))) &&
+        (kf = kf_new(KAR_SR)) && kf_push_notes(kf, ms->ev, ms->n_ev, ms->dur_ms, ms->lyrics ? (float)ms->lyrics->bpm : 0.0f) == 0) {
+        kf_finish(kf, &m, NULL);
+        nc = kf_chords(kf, &ch);
+    }
+    key_found(k, e->path, e->bytes, &m, ch, nc);
+    kf_free(kf);
+    mk_free(ms);
+    free(mid);
+    free(cdg);
+}
+
 /* start listening to library entry i from its file; a file that can't be read gets no key */
 static void key_start_file(kar_t *k, int i)
 {
@@ -1419,6 +1446,7 @@ static void key_start_file(kar_t *k, int i)
     snprintf(k->kj_path, sizeof(k->kj_path), "%s", e->path);
     k->kj_bytes = e->bytes;
     k->kj_pcm = 0;
+    if (e->kind == KAR_KIND_MIDI) { key_from_midi(k, e); return; }
     uint8_t *mp3 = NULL, *cdg = NULL;
     size_t mp3_len = 0, cdg_len = 0;
     char err[80];
@@ -1445,6 +1473,12 @@ static int key_step(kar_t *k)
 {
     if (!k->kj) {
         kar_song *s = k->w_song;
+        const kar_library *wl = k->w_lib;
+        if (s && !atomic_load_explicit(&s->key_ready, memory_order_relaxed) && s->lib_index >= 0 && wl && s->lib_index < wl->count &&
+            wl->e[s->lib_index].kind == KAR_KIND_MIDI) {
+            key_from_midi(k, &wl->e[s->lib_index]);                  /* the loaded MIDI song: from its notes, at once */
+            return 1;
+        }
         if (s && !atomic_load_explicit(&s->key_ready, memory_order_relaxed) && atomic_load_explicit(&s->done, memory_order_acquire)) {
             if (!(k->kj = kf_new(KAR_SR))) return 0;               /* the loaded song: from its PCM */
             k->kj_pcm = 1;
@@ -1534,9 +1568,11 @@ static void do_load(kar_t *k, int idx, int autoplay)
         return;
     }
     if (!kar_dec_open(&k->mp3, mp3, mp3_len)) {
+        const int midi = kar_dec_sniff(mp3, mp3_len) == KAR_DEC_MIDI;
         free(mp3);
         free(cdg);
-        set_status(k, 0, "Can't decode %s", e->name);
+        if (midi && !ms_find()) set_status(k, 0, "%s", "No soundfont.sf2");
+        else set_status(k, 0, "Can't decode %s", e->name);
         return;
     }
     const uint64_t src_frames = k->mp3.frames;
@@ -1994,6 +2030,14 @@ kar_t *kar_create(const char *module_dir, const char *extra_dir, int start_threa
     k->sr = KAR_SR;
     snprintf(k->dirs[0], KAR_PATH_MAX, "%s/songs", module_dir ? module_dir : ".");
     snprintf(k->dirs[1], KAR_PATH_MAX, "%s", extra_dir ? extra_dir : "");
+    {   /* a MIDI karaoke song needs a General MIDI soundfont: soundfont.sf2 in the module's folder or a songs folder */
+        char a[KAR_PATH_MAX], b[KAR_PATH_MAX], c[KAR_PATH_MAX];
+        snprintf(a, sizeof(a), "%s/soundfont.sf2", module_dir ? module_dir : ".");
+        snprintf(b, sizeof(b), "%s/soundfont.sf2", k->dirs[0]);
+        snprintf(c, sizeof(c), "%s/soundfont.sf2", k->dirs[1]);
+        const char *const paths[] = { a, b, c[0] == '/' || c[1] == ':' ? c : "" };
+        ms_set_paths(paths, 3);
+    }
     vocal_init(&k->vocal, k->sr);
     spk_init(&k->spk, k->sr);
     blend_init(&k->blend, k->sr);

@@ -34,7 +34,7 @@ const ctx = {
         addEventListener: (t, f) => { docHandlers[t] = f; }
     },
     window: { schwungRemote: { setParam: (k, v) => sent.push([k, v]), onParamChange: f => { onParams = f; } } },
-    FormData: class { constructor() { this.d = {}; } append(k, v) { this.d[k] = v; } },
+    FormData: class { constructor() { this.d = {}; } append(k, v, n) { this.d[k] = k === "file" ? { name: n || v.name, size: v.size } : v; } },
     fetch: (url, o) => {
         if (String(url).startsWith("meters.txt"))
             return Promise.resolve(meterLine ? { ok: true, text: () => Promise.resolve(meterLine) } : { ok: false, status: 404 });
@@ -68,6 +68,14 @@ const log = els.import_log.textContent;
 for (const part of ["Imported 2 songs.", "Lonely.mp3: needs its .cdg", "notes.txt: not a", "Huge.zip: larger than 64 MB", "constructor.mp3: needs"])
     assert.ok(log.includes(part), "log mentions " + part + ": " + log);
 assert.deepEqual(sent, [["overtake_dsp:rescan", "1"]], "rescans once after importing");
+
+// MIDI karaoke files go as they are, a soundfont is saved under the name the module looks for
+await drop([file("Twinkle.kar"), file("Tune.MID"), file("old.midi"), file("GeneralUser GS v2.sf2", 30 * 1024 * 1024)]);
+assert.deepEqual(names(), ["Twinkle.kar", "Tune.MID", "old.midi", "soundfont.sf2"], "MIDI files, and the soundfont renamed");
+assert.ok(els.import_log.textContent.includes("Imported 3 songs.") && els.import_log.textContent.includes("Soundfont saved as soundfont.sf2."), els.import_log.textContent);
+await drop([file("Big.sf2", 140 * 1024 * 1024)]);
+assert.ok(els.import_log.textContent.includes("Big.sf2: larger than 64 MB"), els.import_log.textContent);
+assert.deepEqual(names(), [], "a soundfont over 64 MB isn't sent");
 
 fail = "x.zip";
 await drop([file("x.zip")]);
@@ -103,9 +111,10 @@ assert.deepEqual(sent, [["overtake_dsp:delete_song", "1|B | Two"]]);
     assert.equal(posts[0].url, "now-playing.cdg?g=7", "fetches the song's CD+G");
     assert.equal(els.lyr.hidden, false, "lyrics shown");
     assert.ok(lastImg, "drawn");
-    const at = (x, y) => lastImg.data[(y * 288 + x) * 4];
-    assert.equal(at(10 * 6 - 6 + 2, 6 * 12 - 12 + 3), 255, "the tile is white");
-    assert.equal(at(5, 5), 0, "the rest is black");
+    /* drawn at 4x (Scale2x twice): the middle of the tile's pixel (x, y) is (4x + 2, 4y + 2) */
+    const at = (x, y) => lastImg.data[(y * 1152 + x) * 4];
+    assert.equal(at(4 * (10 * 6 - 6 + 2) + 2, 4 * (6 * 12 - 12 + 3) + 2), 255, "the tile is white");
+    assert.equal(at(22, 22), 0, "the rest is black");
     onParams({ "overtake_dsp:cdg": "0" });
     assert.equal(els.lyr.hidden, true, "no song: hidden");
 }

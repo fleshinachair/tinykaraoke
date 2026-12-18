@@ -1,0 +1,32 @@
+/* Copyright (c) 2026 Mathew Taylor — Licensed under GPL-3.0-only */
+/*
+ * Plays a parsed MIDI song (midikar.h) through a SoundFont (TinySoundFont) into 44.1 kHz stereo
+ * int16, a block at a time. WORKER THREAD ONLY: loading and rendering allocate and take time.
+ * One General MIDI soundfont plays every channel (a program number picks the instrument in it).
+ */
+#ifndef TINYKARAOKE_MIDISYNTH_H
+#define TINYKARAOKE_MIDISYNTH_H
+
+#include <stdint.h>
+
+#include "midikar.h"
+
+typedef struct ms_synth ms_synth;
+
+/* Where to look for the soundfont (a General MIDI .sf2 or .sf3), in order. */
+void      ms_set_paths(const char *const *paths, int n);
+/* The first of those that exists, or NULL. */
+const char *ms_find(void);
+/* A synth on the soundfont, which is loaded when the first one opens and freed with the last (the
+ * sample data is shared, so a second song or the key finder doesn't load it again; the file's size
+ * or twice it in RAM). NULL if there is no soundfont or it can't be read. */
+ms_synth *ms_open(int rate);
+void      ms_free(ms_synth *s);
+/* Begin a song: all state reset. The song must outlive the playing. */
+void      ms_start(ms_synth *s, const mk_song *m);
+/* Up to `frames` more stereo frames into out; returns how many (fewer at the end, then 0). */
+int       ms_render(ms_synth *s, int16_t *out, int frames);
+/* Mute a MIDI channel (0-15): the vocal melody, for instance. */
+void      ms_mute(ms_synth *s, int channel, int muted);
+
+#endif
