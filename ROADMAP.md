@@ -9,9 +9,13 @@ TinyKaraoke plays MP3+G today. This is where it could go next. Order is a plan, 
 - [x] Version bumped, tagged, `TinyKaraoke.tar.gz` attached to the [release](https://github.com/fleshinachair/tinykaraoke/releases/tag/v0.1.0), on-device help added.
 - [x] Audio-thread cost measured on a Move: about 0.5 ms of CPU per 2.9 ms block, worst 1.1 ms.
 
+## 0.2.1: released (2026-12-18)
+
+- [x] The remote's import button says "Import songs / soundfont", since it also takes a `.sf2`.
+
 ## 0.2.0: released (2026-12-18)
 
-- [x] **MIDI karaoke** (`.kar`, or a `.mid` with lyrics; loose or in a `.zip`) plays through a General MIDI soundfont that you supply (`soundfont.sf2` in the songs folder). The lyrics are drawn from the file's lyric events. Tested with a public-domain `.kar` on a Move. Not bundled: a soundfont is 30 MB or more.
+- [x] **MIDI karaoke** (`.kar`, or a `.mid` with lyrics; loose or in a `.zip`) plays through a General MIDI soundfont that you supply (`soundfont.sf2` in the songs folder). The lyrics are drawn from the file's lyric events. Key, chords and tempo come from the notes, not the audio. The browser remote imports `.kar` / `.mid` and a `.sf2`, and draws lyrics at 4x with smoothing. Tested with a public-domain `.kar` on a Move. Not bundled: a soundfont is 30 MB or more.
 
 ## 0.1.2: released (2026-12-18)
 
@@ -48,10 +52,15 @@ Once songs carry a target note per syllable, the module can do what the classic 
 
 - **Pitch bars:** the song's notes scroll past with your voice drawn against them, so you can see where to go.
 - **Per-note scoring:** your pitch against the target note, with bonus for golden notes, and freestyle and rap sections not judged on pitch. The score card says "right note", not just "in the key".
-- **Difficulty:** easy, medium and hard tolerance for how close counts.
+- **Difficulty:** easy, medium and hard tolerance for how close counts. [Vocaluxe](https://github.com/Vocaluxe/Vocaluxe) (a GPL singing game) uses 2, 1 and 0 semitones, and folds your pitch by octaves to within 6 semitones of the note, so a low voice can sing a high song.
+- **Line bonus:** part of the score (Vocaluxe: 1000 of 10000) is a bonus per line: nothing at 40% of the line sung right or less, all of it at 90% or more, and a steep curve between ((f - 0.4) x 2 squared). It rewards whole lines over scattered hits.
+- **Live rating bar:** a running rating that moves a little after each line (Vocaluxe: up by `fraction x 0.2 - 0.1`, so it takes about five good lines to reach the top), on the pad row or the OLED.
 - **Stars and rank** at the end of a song, as well as the number (and the best score kept per song, as now).
 - **Guide vocals** on or off, for songs that come with a separate vocals track.
+- **Pass-the-mic duel:** two players share the Move's one mic and swap on each line, or each verse (the remote asks you to name them; the screen and pads show whose turn it is). Each player's score is kept apart, and the end card shows both and who won. It needs no second mic input, so it works on a stock Move, and it could use the same swap points as duets once songs mark them.
 - **Party modes:** pass the mic between singers, duets (the `P1`/`P2` parts in UltraStar files), and a medley of song snippets. Two singers at once needs two mic inputs (the built-in mic plus line in): *research*.
+- **Jukebox / shuffle:** random songs one after another, no scoring, for background music at a party (builds on the queue).
+- **Stats and filters:** most played and never sung (the scores file already has what's needed), favourites, and filters by year, genre and artist from the UltraStar headers.
 - Not planned: playing SingStar's own song packages. Their audio and notes are in Sony's protected format, so use UltraStar songs (a community format built around the same idea) instead.
 
 ## Ideas for MIDI karaoke (potential, not promised)
