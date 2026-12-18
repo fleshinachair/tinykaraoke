@@ -9,6 +9,10 @@ TinyKaraoke plays MP3+G today. This is where it could go next. Order is a plan, 
 - [x] Version bumped, tagged, `TinyKaraoke.tar.gz` attached to the [release](https://github.com/fleshinachair/tinykaraoke/releases/tag/v0.1.0), on-device help added.
 - [x] Audio-thread cost measured on a Move: about 0.5 ms of CPU per 2.9 ms block, worst 1.1 ms.
 
+## 0.1.2: released (2026-12-18)
+
+- [x] UltraStar zips: a zipped chart whose audio is named `.mp3` but shipped as `.ogg` (and the like) now loads. `tools/zip_ustar.py` makes one small zip per song from the free packs' folders.
+
 ## 0.1.1: released (2026-12-18)
 
 - [x] **UltraStar songs play** (`.txt` + `.mp3`/`.ogg`/`.wav`/`.flac`, loose or in a `.zip`): the lyrics are drawn from the chart. Tried on real songs from the free packs. Still to do: score by the chart's notes, a guide line, the browser Import for them, `RELATIVE` charts, duets.
