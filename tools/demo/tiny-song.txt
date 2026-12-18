@@ -1,0 +1,51 @@
+#TITLE:Tiny Song
+#ARTIST:Demo
+#MP3:tiny-song.wav
+#BPM:120
+#GAP:3000
+: 0 3 60 Turn 
+: 4 3 62 the 
+: 8 3 64 lights 
+: 12 3 66 down 
+: 16 3 61 low 
+: 20 3 63 tonight
+- 24
+: 30 3 60 Grab 
+: 34 3 62 the 
+: 38 3 64 mic 
+: 42 3 66 and 
+: 46 3 61 hold 
+: 50 3 63 it 
+: 54 3 65 tight
+- 58
+: 64 3 60 Every 
+: 68 3 62 voice 
+: 72 3 64 has 
+: 76 3 66 a 
+: 80 3 61 place 
+: 84 3 63 to 
+: 88 3 65 shine
+- 92
+: 98 3 60 Sing 
+: 102 3 62 along 
+: 106 3 64 and 
+: 110 3 66 you'll 
+: 114 3 61 be 
+: 118 3 63 fine
+- 122
+: 128 3 60 Tiny 
+: 132 3 62 box 
+: 136 3 64 with 
+: 140 3 66 a 
+: 144 3 61 big 
+: 148 3 63 heart
+- 152
+: 158 3 60 Take 
+: 162 3 62 the 
+: 166 3 64 stage 
+: 170 3 66 and 
+: 174 3 61 play 
+: 178 3 63 your 
+: 182 3 65 part
+- 186
+E

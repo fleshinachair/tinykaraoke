@@ -1,0 +1,47 @@
+# Roadmap
+
+TinyKaraoke plays MP3+G today. This is where it could go next. Order is a plan, not a promise; items marked *feasible* have a known route, items marked *research* need an experiment first.
+
+## Before 0.1.0 ships
+
+- [ ] Try the vocal chain with a real voice and mic (everything so far is tuned on synthetic signals).
+- [ ] Speaker mode: test on real loudspeakers and, if a ring still gets through, catch it faster (the notch needs ~93 ms of steady tone) and warn on screen when the mic is howling and speaker mode is off.
+- [ ] Bump the version, tag a release and attach `TinyKaraoke.tar.gz`.
+
+## 0.2: more kinds of song file (feasible)
+
+All of these keep the device doing what it does now (decode on the worker, lyrics drawn by the module); none needs the internet.
+
+| Format | What it adds | Notes |
+|---|---|---|
+| **UltraStar** (`.txt` + audio) | Syllable-timed lyrics **and the melody**, so the score can tell a right note from a wrong note, and a guide line can be shown | The best fit: the parser already exists in `tools/ustar2mp3g.py`. Lots of freely licensed songs |
+| **Other audio next to a `.cdg`** (`.ogg`, `.flac`, `.wav`) | MP3+G collections that aren't MP3 | Small decoders (`dr_flac`, `dr_wav`, `stb_vorbis`), same pipeline |
+| **LRC** (`.lrc` next to any audio) | Timed lyrics for ordinary songs, line by line (or word by word in "enhanced" LRC) | Needs a text lyric screen on the OLED (the font is there) and in the browser |
+| **MIDI karaoke** (`.kar` / `.mid`) | The huge MIDI karaoke archives | Needs a software synth on the worker (a small MIT sampler such as TinySoundFont plus a soundfont). Lyrics and timing come with the file. Sounds only as good as the soundfont |
+| **Karafun `.kfn`, video (`.mp4`) karaoke** | | Not planned: proprietary or encrypted (`.kfn`), or needs video |
+
+## 0.3: bring your own MP3s (feasible, as a PC-side tool)
+
+Turn an ordinary MP3 into a karaoke song: work out what it is, find its lyrics, take the vocals out. Doing it all **on the Move** isn't realistic (see below), so the plan is an **importer that runs on your computer** (or in the browser remote) and hands the Move a normal MP3+G `.zip`. The Move side doesn't change, and the Move needs no internet.
+
+1. **What song is it?** Read the file's tags first (almost always enough). Fall back to the filename, then to an audio fingerprint (Chromaprint, looked up on AcoustID / MusicBrainz) for untagged files. *Feasible.*
+2. **Key:** already done: `keyfind.c` finds each song's key, chords and tempo when it's on the Move (and for the importer, from the original track).
+3. **Lyrics:** fetch timed lyrics from a free community source such as [LRCLIB](https://lrclib.net) by artist, title and length, then draw them as CD+G pages with a wipe. Line-level timing is common; word-level is rarer, so wipes would be spread across each line. Many songs will have none, or lyrics that don't match the file, so the importer needs a preview and a "paste your own" box. *Feasible; coverage is whatever the source has.* The CD+G writer already exists (`tools/ustar2mp3g.py`).
+4. **Remove the vocals:**
+   - *Quick, on the Move:* a mid/side "vocal reduce" that keeps the bass and drums. It's cheap enough for real time but only dims a centre-panned lead voice, and leaves echoes and backing vocals. A useful toggle for songs without a stripped track, not a real fix. *Feasible.*
+   - *Proper, on a computer:* a neural separation model (Demucs or MDX-Net, run through ONNX Runtime or the Python package) gives a real backing track. It takes a minute or two per song on a PC and needs a model download of a few hundred MB. *Feasible off the Move; not on it:* the Move's single spare core already runs the vocal chain and key shifter.
+5. **Package** as `Artist - Title.zip` (mp3 + cdg) and upload it through the same route the **Import songs** button uses.
+
+Fine print: this only makes sense with music you own. Lyrics are copyrighted and community lyric sources vary in quality, so the importer should fetch them for personal use and never bundle them in the repo.
+
+## Later ideas
+
+- Duet mode: two mics (line in plus the built-in), or a split harmony line.
+- Record your take and save it with the backing track.
+- A guide-melody line for UltraStar songs, shown on the pads and screen.
+- Playlists saved on the Move, and a party-mode queue that mixes singers.
+- A Schwung module-catalog entry so it installs without building.
+
+## Done
+
+Playback and decoding, lyrics on the OLED and in the browser, the vocal chain and presets, vocoder, speaker mode, pads, auto blend, auto key and chords, echo in time, key shift, score, queue, browser remote with meters. See the commit history.
