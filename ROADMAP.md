@@ -2,11 +2,18 @@
 
 TinyKaraoke plays MP3+G today. This is where it could go next. Order is a plan, not a promise; items marked *feasible* have a known route, items marked *research* need an experiment first.
 
-## Before 0.1.0 ships
+## 0.1.0: released (2026-12-18)
 
-- [ ] Try the vocal chain with a real voice and mic (everything so far is tuned on synthetic signals).
-- [ ] Speaker mode: test on real loudspeakers and, if a ring still gets through, catch it faster (the notch needs ~93 ms of steady tone) and warn on screen when the mic is howling and speaker mode is off.
-- [ ] Bump the version, tag a release and attach `TinyKaraoke.tar.gz`.
+- [x] Tried on a real voice and mic on a Move (a few songs, no problems). More listening with different singers is still welcome: the vocal chain was tuned mostly on synthetic signals.
+- [x] Speaker mode tested through a loud speaker, plus a "Feedback?" warning on the Move and in the browser when the mic howls with speaker mode off.
+- [x] Version bumped, tagged, `TinyKaraoke.tar.gz` attached to the [release](https://github.com/fleshinachair/tinykaraoke/releases/tag/v0.1.0), on-device help added.
+- [x] Audio-thread cost measured on a Move: about 0.5 ms of CPU per 2.9 ms block, worst 1.1 ms.
+
+## Next
+
+- [ ] **Schwung catalog:** [pull request open](https://github.com/charlesvestal/schwung/pull/763); once it is merged, update the README install steps to use the catalog.
+- [ ] Screen-reader announcements for the Move's screen (the catalog guidelines ask for them).
+- [ ] Fix whatever turns up from more people singing through it (a 0.1.1).
 
 ## 0.2: more kinds of song file (feasible)
 
@@ -40,7 +47,6 @@ Fine print: this only makes sense with music you own. Lyrics are copyrighted and
 - Record your take and save it with the backing track.
 - A guide-melody line for UltraStar songs, shown on the pads and screen.
 - Playlists saved on the Move, and a party-mode queue that mixes singers.
-- A Schwung module-catalog entry so it installs without building.
 
 ## Done
 
