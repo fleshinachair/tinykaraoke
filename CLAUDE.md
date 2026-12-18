@@ -9,6 +9,7 @@ Module id `tinykaraoke`, library `tinykaraoke.so`, installs to `/data/UserData/s
 - `bash scripts/build.sh` - zig cross-compile, `aarch64-linux-gnu.2.35`, `-std=c11 -Wall -Wextra -Werror -pedantic`, never `-ffast-math`.
 - `bash scripts/install.sh [--build]` - sideload over SSH; keeps `songs/`.
 - `bash scripts/smoke_on_device.sh` - runs the installed `.so` on the Move outside Schwung (`tests/device_smoke.c`): every song 8 s in real time at the costliest settings, audio-thread CPU per block. `TK_KEY=<st>` plays them shifted and changes key halfway (fails if the shifted track ever runs dry).
+- **Release:** bump `version` in `module.json` and `release.json` (the catalog reads `release.json` on `main`; its `download_url` points at the release's `TinyKaraoke.tar.gz`), `bash scripts/build.sh`, tag `vX.Y.Z`, `gh release create` with `build/TinyKaraoke.tar.gz`. `src/help.json` is the on-device help (ASCII, lines under ~124 px: measure with the Schwung repo's `tests/host/test_help_content_width.sh` logic).
 - `bash scripts/sync_tinyvoice.sh` - refresh `src/tv/` from `../TinyVoice` (never edit `src/tv/` by hand).
 - Test songs: `.venv/Scripts/python -I tools/ustar2mp3g.py <ultrastar.txt> testdata/songs` (UltraStar -> MP3+G with syllable wipes; `testdata/` is gitignored). `tools/make_fixtures.py` regenerates the committed synthetic fixtures.
 

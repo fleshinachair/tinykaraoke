@@ -1,0 +1,193 @@
+{
+  "title": "TinyKaraoke",
+  "children": [
+    {
+      "title": "Overview",
+      "lines": [
+        "MP3+G karaoke with a",
+        "live vocal chain.",
+        "",
+        "Lyrics play on screen",
+        "and in the browser.",
+        "Sing into the Move's",
+        "mic or line input.",
+        "",
+        "Jog: pick a song.",
+        "Knobs: your voice."
+      ]
+    },
+    {
+      "title": "Songs",
+      "lines": [
+        "MP3+G: a .zip with an",
+        ".mp3 and a .cdg, or an",
+        ".mp3 and a .cdg with",
+        "the same name.",
+        "",
+        "Easiest: Import songs",
+        "on the browser page.",
+        "Or copy them to the",
+        "module's songs/ folder",
+        "or UserLibrary/",
+        "Karaoke/",
+        "",
+        "Shift+Menu rescans."
+      ]
+    },
+    {
+      "title": "Controls",
+      "children": [
+        {
+          "title": "Jog and buttons",
+          "lines": [
+            "Jog: browse songs",
+            "Jog click: play the",
+            " song, or pause",
+            "Play: play / pause",
+            "Shift+Play: stop",
+            "Back: close the list",
+            "Shift+Back: speaker",
+            " mode on / off",
+            "Menu: lyrics / info",
+            "Shift+Menu: rescan",
+            "Shift+Vol+Jog click:",
+            " exit"
+          ]
+        },
+        {
+          "title": "Knobs",
+          "lines": [
+            "1 Track Key -6..+6",
+            "2 Vocal Preset",
+            "3 Polish / Comp",
+            "4 Pitch Tune",
+            "5 Harmony / Formant",
+            "6 Echo / Delay",
+            "7 Reverb",
+            "8 Mic / Track Mix",
+            "",
+            "Touch: shows value",
+            "Shift+touch: reset"
+          ]
+        },
+        {
+          "title": "Pads",
+          "lines": [
+            "While a song plays:",
+            "Bottom: 8 presets",
+            "2nd: tuner needle",
+            " (green = in tune)",
+            "3rd: lyrics count-in",
+            " and line progress",
+            "Top: mic level",
+            "",
+            "Shift+any pad opens",
+            "the song list as 32",
+            "pads. Tap to pick,",
+            "tap again to play."
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Speaker Mode",
+      "lines": [
+        "For singing through",
+        "loudspeakers.",
+        "Shift+Back turns it",
+        "on or off.",
+        "",
+        "It gates the mic",
+        "between phrases,",
+        "notches out howls,",
+        "and shifts the voice",
+        "up 3 Hz.",
+        "",
+        "If feedback is heard",
+        "with it off, you get",
+        "a Feedback? message."
+      ]
+    },
+    {
+      "title": "Auto Features",
+      "children": [
+        {
+          "title": "Auto key",
+          "lines": [
+            "Each song is listened",
+            "to once for its key",
+            "and chords. Tuning",
+            "and harmonies follow",
+            "them. Shown beside",
+            "the song's number."
+          ]
+        },
+        {
+          "title": "Auto blend",
+          "lines": [
+            "Keeps your voice just",
+            "above the music, and",
+            "dips the music's",
+            "2.5 kHz band while",
+            "you sing so the words",
+            "stay clear."
+          ]
+        },
+        {
+          "title": "Echo in time",
+          "lines": [
+            "The echo repeats land",
+            "on the song's beat.",
+            "Touch knob 6 to see",
+            "the song's tempo."
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Score and Queue",
+      "lines": [
+        "At the end of a song",
+        "you get a score out",
+        "of 100: in tune and",
+        "words. Any button",
+        "closes it.",
+        "",
+        "Queue songs from the",
+        "browser page. Next",
+        "starts 10 s after one",
+        "ends. Play starts it",
+        "at once."
+      ]
+    },
+    {
+      "title": "Browser Remote",
+      "lines": [
+        "http://move.local:7700",
+        "Remote UI, Tool tab.",
+        "",
+        "Transport, songs,",
+        "import, queue, voice",
+        "controls, key and",
+        "scale, and meters."
+      ]
+    },
+    {
+      "title": "Troubleshooting",
+      "lines": [
+        "Voice doubled?",
+        "Another slot uses the",
+        "mic. Click the jog to",
+        "mute it while singing.",
+        "",
+        "Whistling? Shift+Back",
+        "for speaker mode, and",
+        "hold the mic away",
+        "from the speakers.",
+        "",
+        "No songs? Shift+Menu",
+        "to rescan."
+      ]
+    }
+  ]
+}
