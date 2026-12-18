@@ -14,9 +14,9 @@ All of these keep the device doing what it does now (decode on the worker, lyric
 
 | Format | What it adds | Notes |
 |---|---|---|
-| **UltraStar** (`.txt` + audio) | Syllable-timed lyrics **and the melody**, so the score can tell a right note from a wrong note, and a guide line can be shown | Plays since 0.1.1 (the lyrics are made from the chart); the notes aren't used for scoring yet. Lots of freely licensed songs |
 | **Other audio next to a `.cdg`** (`.ogg`, `.flac`, `.wav`) | MP3+G collections that aren't MP3 | The decoders are in (0.1.1, used for UltraStar); the library scan doesn't pair them with a `.cdg` yet |
 | **LRC** (`.lrc` next to any audio) | Timed lyrics for ordinary songs, line by line (or word by word in "enhanced" LRC) | Needs a text lyric screen on the OLED (the font is there) and in the browser |
+| **UltraStar** (`.txt` + audio) | Syllable-timed lyrics **and the melody**, so the score can tell a right note from a wrong note, and a guide line can be shown | Plays since 0.1.1 (the lyrics are made from the chart); the notes aren't used for scoring yet. Lots of freely licensed songs |
 | **MIDI karaoke** (`.kar` / `.mid`) | The huge MIDI karaoke archives | Plays since 0.2.0 (TinySoundFont plus a soundfont you supply); lyrics and timing come with the file. Sounds only as good as the soundfont. See the ideas below for scoring on its melody |
 | **Karafun `.kfn`, video (`.mp4`) karaoke** | | Not planned: proprietary or encrypted (`.kfn`), or needs video |
 
