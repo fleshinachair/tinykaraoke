@@ -8,7 +8,7 @@
  *   Play ............. play / pause          Shift + Play ... stop (back to the start)
  *   Back ............. close the song list   Menu ........... lyrics / song info
  *   Shift + Menu ..... rescan the song folders  Shift + Back ... speaker mode on / off
- *   Encoders 1-8 ..... Key, Preset, Polish, Tune, Harmony, Echo, Reverb, Mix
+ *   Encoders 1-8 ..... Key, Polish, Tune, Harmony, Formant, Echo, Reverb, Mix (presets: the bottom pads)
  *   touch an encoder . show its value        Shift + touch .. reset it
  *   Shift+Vol+Jog .... exit (the host's own escape)
  *
@@ -40,23 +40,26 @@ import { setButtonLED, setLED } from '/data/UserData/schwung/shared/input_filter
 const W = 128, H = 64;
 const PRESETS = ["Clean Studio", "Classic Pub K", "Arena Ballad", "Pop Polish",
                  "90s Hard Tune", "Octave Duet", "Vocoder", "Monster/Chipmunk"];
-const HARMONY = ["Off", "-1 Oct", "+3rd", "+5th", "Formant -", "Formant +"];
+const HARMONY = ["Off", "-1 Oct", "+3rd", "+5th"];
 
-/* the 8 encoders, left to right; `ticks` = encoder detents per step for stepped values */
+/* the 8 encoders, left to right; `ticks` = encoder detents per step for stepped values; a "pct" runs 0..100
+ * unless it says min / max. The preset is picked on the bottom row of pads (and in the web page). */
 const ENC = [
     { key: "key",     label: "Track Key",       kind: "int",  min: -6, max: 6, ticks: 3,
       fmt: v => (v > 0 ? "+" : "") + v + " st" },
-    { key: "preset",  label: "Vocal Preset",    kind: "enum", options: PRESETS, ticks: 4 },
     { key: "polish",  label: "Polish / Comp",   kind: "pct" },
     { key: "tune",    label: "Pitch Tune",      kind: "pct" },
-    { key: "harmony", label: "Harmony/Formant", kind: "enum", options: HARMONY, ticks: 4 },
+    { key: "harmony", label: "Harmony",         kind: "enum", options: HARMONY, ticks: 4 },
+    { key: "formant", label: "Formant",         kind: "pct", min: -100, max: 100,
+      fmt: v => v === 0 ? "Natural" : (vals.preset === "Monster/Chipmunk" ? (v < 0 ? "Monster " : "Chipmunk ") : "")
+                                    + (v > 0 ? "+" : "") + v + "%" },
     { key: "echo",    label: "Echo / Delay",    kind: "pct" },
     { key: "reverb",  label: "Reverb",          kind: "pct" },
     { key: "mix",     label: "Mic / Track Mix", kind: "pct",
       fmt: v => "Mic " + Math.min(100, v * 2) + " Trk " + Math.min(100, (100 - v) * 2) }
 ];
 
-let vals = { key: 0, preset: "Clean Studio", polish: 50, tune: 20, harmony: "Off", echo: 10, reverb: 25, mix: 50 };
+let vals = { key: 0, preset: "Clean Studio", polish: 50, tune: 20, harmony: "Off", formant: 0, echo: 10, reverb: 25, mix: 50 };
 let st = { rev: -1, playing: 0, pos: 0, dur: 0, buffering: 0, loading: 0, song: -1, count: 0, ended: 0, msg: "" };
 let shift = false;
 let tickN = 0;
@@ -176,6 +179,7 @@ function pollState() {
     try {
         const o = JSON.parse(s);
         for (const e of ENC) if (o[e.key] !== undefined) vals[e.key] = e.kind === "enum" ? o[e.key] : parseInt(o[e.key], 10);
+        if (o.preset !== undefined) vals.preset = o.preset;
         if (o.speaker !== undefined) speakerOn = o.speaker === "1";
         if (o.blend !== undefined) blendOn = o.blend === "1";
         if (o.echosync !== undefined) echoSync = o.echosync === "1";
@@ -439,7 +443,7 @@ function turnEncoder(i, d) {
     showOverlay(i);
     if (e.kind === "pct") {
         const step = Math.abs(d) > 1 ? d * 2 : d;
-        vals[e.key] = Math.max(0, Math.min(100, vals[e.key] + step));
+        vals[e.key] = Math.max(e.min ?? 0, Math.min(e.max ?? 100, vals[e.key] + step));
         setp(e.key, vals[e.key]);
         return;
     }
@@ -455,7 +459,6 @@ function turnEncoder(i, d) {
         idx = Math.max(0, Math.min(e.options.length - 1, (idx < 0 ? 0 : idx) + steps));
         vals[e.key] = e.options[idx];
         setp(e.key, idx);
-        if (e.key === "preset") lastEdit = tickN - 40;   /* a preset moves other knobs: read them back soon */
     }
 }
 
@@ -688,12 +691,12 @@ function drawOverlay() {
     const txt = e.fmt ? e.fmt(v) : e.kind === "pct" ? v + "%" : String(v);
     print(10, 31, clip(txt, W - 20), 1);
     let frac;
-    if (e.kind === "pct") frac = v / 100;
+    if (e.kind === "pct") frac = (v - (e.min ?? 0)) / ((e.max ?? 100) - (e.min ?? 0));
     else if (e.kind === "int") frac = (v - e.min) / (e.max - e.min);
     else frac = Math.max(0, e.options.indexOf(v)) / (e.options.length - 1);
     draw_rect(10, 45, W - 20, 7, 1);
     fill_rect(11, 46, Math.round((W - 22) * frac), 5, 1);
-    if (e.kind === "int") fill_rect(10 + Math.round((W - 20) / 2), 44, 1, 9, 1);   /* centre mark */
+    if (e.kind === "int" || (e.min ?? 0) < 0) fill_rect(10 + Math.round((W - 20) / 2), 44, 1, 9, 1);   /* centre mark */
 }
 
 function scoreWord(n) { return n >= 90 ? "Superstar!" : n >= 75 ? "Great singing!" : n >= 60 ? "Nice one!" : "Keep at it!"; }

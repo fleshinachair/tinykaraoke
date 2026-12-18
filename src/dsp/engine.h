@@ -68,6 +68,7 @@ typedef struct {
     const char *name;
     float polish, tune;
     int   harmony;
+    float formant;                    /* the Formant knob's value, -1..1 */
     float echo, reverb;
     float shift_st, formant_st, follow_st, tight;
     float echo_ms_l, echo_ms_r, echo_fb;

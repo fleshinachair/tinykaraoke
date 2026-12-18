@@ -2,7 +2,7 @@
     "id": "tinykaraoke",
     "name": "TinyKaraoke",
     "abbrev": "KAR",
-    "version": "0.2.1",
+    "version": "0.2.2",
     "description": "Karaoke player with a live vocal chain: plays MP3+G (.zip, or .mp3 + .cdg pairs), UltraStar songs (.txt chart + .mp3/.ogg/.wav/.flac) and MIDI karaoke (.kar, through a soundfont), sings through polish, pitch tune, harmony, echo and reverb from TinyVoice, and mixes your voice with the backing track. Jog to pick a song, 8 knobs for the voice.",
     "author": "Mat Taylor",
     "component_type": "overtake",

@@ -58,14 +58,15 @@
           "title": "Knobs",
           "lines": [
             "1 Track Key -6..+6",
-            "2 Vocal Preset",
-            "3 Polish / Comp",
-            "4 Pitch Tune",
-            "5 Harmony / Formant",
+            "2 Polish / Comp",
+            "3 Pitch Tune",
+            "4 Harmony",
+            "5 Formant",
             "6 Echo / Delay",
             "7 Reverb",
             "8 Mic / Track Mix",
             "",
+            "Presets: bottom pads",
             "Touch: shows value",
             "Shift+touch: reset"
           ]

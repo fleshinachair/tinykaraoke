@@ -70,6 +70,10 @@ Fine print: this only makes sense with music you own. Lyrics are copyrighted and
 
 ## Released (newest first)
 
+### 0.2.2: released (2026-12-18)
+
+- [x] **Formant knob** (knob 5): a bigger or smaller voice at the same note, and it stacks with Harmony (which is now Off / -1 Oct / +3rd / +5th). On Monster/Chipmunk it sweeps from Monster to Chipmunk. The preset knob is gone: presets are on the bottom row of pads and in the browser remote. The remote has the Formant knob too.
+
 ### 0.2.1: released (2026-12-18)
 
 - [x] The remote's import button says "Import songs / soundfont", since it also takes a `.sf2`.

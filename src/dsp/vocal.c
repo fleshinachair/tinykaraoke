@@ -15,7 +15,7 @@
 #define VOC_VEL_BASS   64
 #define VOC_TILT       1.0f      /* daft's band tilt (+-9 dB across its bands): a saw carrier falls ~3 dB an octave, so
                                   * untilted the vocoder is 7-12 dB under a voice at 2-8 kHz and the music masks it */
-#define VOC_FORMANT_ST 4.0f      /* Formant - / + on the vocoder: a bigger / smaller robot */
+#define VOC_FORMANT_ST 4.0f      /* the Formant knob's reach on the vocoder: a bigger / smaller robot */
 #define VOC_GLIDE_MS   150.0f    /* the carrier's glide at Pitch Tune 0 (none at 100%) */
 #define VOC_LEVEL_S    0.3f      /* level match: the dry voice and the vocoder measured over this */
 #define VOC_GAIN_MIN   0.03f
@@ -94,6 +94,7 @@ void vocal_set(vocal_t *v, const vocal_params *np)
     p.reverb = kar_clampf(p.reverb, 0.0f, 1.0f);
     p.mic_gain_db = kar_clampf(p.mic_gain_db, -12.0f, 24.0f);
     if (p.harmony < 0 || p.harmony >= KAR_HARM_COUNT) p.harmony = KAR_HARM_OFF;
+    p.formant = kar_clampf(p.formant, -1.0f, 1.0f);
     if (p.chord < -1 || p.chord > 23) p.chord = -1;
     if (p.echo_ms_l < 20.0f) p.echo_ms_l = 20.0f;
     if (p.echo_ms_r < 20.0f) p.echo_ms_r = 20.0f;
@@ -188,15 +189,8 @@ void vocal_process(vocal_t *v, const float *in, float *out_l, float *out_r, int 
     const float sr = v->sr;
     cher_t *c = &v->cher;
 
-    /* lead character: preset shift + formant, plus the Formant options */
-    float shift = p->shift_st, formant = p->formant_st;
-    if (p->harmony == KAR_HARM_FORMANT_DOWN) { formant -= 5.0f; shift -= p->follow_st; }
-    if (p->harmony == KAR_HARM_FORMANT_UP)   { formant += 5.0f; shift += p->follow_st; }
-    if (p->follow_st > 0.0f && p->harmony != KAR_HARM_FORMANT_DOWN && p->harmony != KAR_HARM_FORMANT_UP) {
-        /* Monster / Chipmunk presets default to Monster */
-        shift -= p->follow_st;
-        formant -= 5.0f;
-    }
+    /* lead character: preset shift + formant, plus the Formant knob (which moves the pitch too on Monster / Chipmunk) */
+    const float shift = p->shift_st + p->follow_st * p->formant, formant = p->formant_st + VOCAL_FORMANT_ST * p->formant;
     const int voc = p->vocoder;
     int harm_on = !voc && (p->harmony == KAR_HARM_OCT_DOWN || p->harmony == KAR_HARM_THIRD || p->harmony == KAR_HARM_FIFTH);
     v->psola_goal = !voc && (p->tune > 0.0f || shift != 0.0f || formant != 0.0f || harm_on) ? 1.0f : 0.0f;
@@ -212,9 +206,7 @@ void vocal_process(vocal_t *v, const float *in, float *out_l, float *out_r, int 
         v->voc_pk_gain = 1.0f;
     }
     if (v->voc_live) {
-        float vf = p->formant_st;
-        if (p->harmony == KAR_HARM_FORMANT_DOWN) vf -= VOC_FORMANT_ST;
-        if (p->harmony == KAR_HARM_FORMANT_UP)   vf += VOC_FORMANT_ST;
+        const float vf = p->formant_st + VOC_FORMANT_ST * p->formant;
         const float t = 1.0f - p->tune;
         daft_set_params(&v->voc, 0, 8.0f, VOC_GLIDE_MS * t * t, 0.5f, VOC_TILT, 0.6f, vf, -60.0f);
         daft_set_auto(&v->voc, 1);

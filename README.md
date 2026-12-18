@@ -1,8 +1,8 @@
 # TinyKaraoke
 
-**A karaoke machine in your Ableton Move.** Load MP3+G, UltraStar or MIDI karaoke songs, sing into the Move's mic or line input, and shape your voice with eight knobs: polish, pitch tune, harmony, echo and reverb, built on the vocal engine from TinyVoice.
+**A karaoke machine in your Ableton Move.** Load MP3+G, UltraStar or MIDI karaoke songs, sing into the Move's mic or line input, and shape your voice with the knobs (polish, pitch tune, harmony, formant, echo and reverb) and eight presets on the pads, built on the vocal engine from TinyVoice.
 
-TinyKaraoke is an overtake module for [Schwung](https://github.com/charlesvestal/schwung). **v0.2.1 is an early development build**: songs (MP3+G, and newer and rougher UltraStar and MIDI karaoke), playback, the vocal chain, key shift, a browser remote with a song queue, and lyrics on the Move's screen work. What's planned is in the [roadmap](ROADMAP.md).
+TinyKaraoke is an overtake module for [Schwung](https://github.com/charlesvestal/schwung). **v0.2.2 is an early development build**: songs (MP3+G, and newer and rougher UltraStar and MIDI karaoke), playback, the vocal chain, key shift, a browser remote with a song queue, and lyrics on the Move's screen work. What's planned is in the [roadmap](ROADMAP.md).
 
 <p align="center"><img src="docs/img/remote.png" alt="The browser remote: lyrics, transport, live meters, vocal presets and knobs, queue and song book" width="420"></p>
 
@@ -16,7 +16,7 @@ TinyKaraoke is an overtake module for [Schwung](https://github.com/charlesvestal
 |---|---|---|
 | Pick and play a song | Turn the **jog**, click to play; **Play** pauses | [Controls](#controls), [Songs](#songs) |
 | Play UltraStar or MIDI karaoke (`.kar`) songs | Copy them in like any song; MIDI needs a `soundfont.sf2` beside them | [Songs](#songs) |
-| Change my voice | **Knobs 2-7**: preset, polish, pitch tune, harmony, echo, reverb | [Controls](#controls), [Vocoder](#vocoder) |
+| Change my voice | **Bottom row of pads**: the 8 presets. **Knobs 2-7**: polish, pitch tune, harmony, formant, echo, reverb | [Controls](#controls), [Vocoder](#vocoder) |
 | Balance voice and music | **Knob 8** (Auto blend does most of it) | [Auto blend](#auto-blend) |
 | Move the song up or down | **Knob 1**, six semitones either way | [Track key](#track-key) |
 | Sing through loudspeakers | **Shift + Back** (speaker mode) | [Speaker mode](#speaker-mode) |
@@ -81,13 +81,14 @@ If a Schwung slot is also using the mic (for example Line In with effects), you 
 | Back | Close the song list. **Shift + Back**: speaker mode on / off |
 | Menu | Lyrics (full screen) / song info. **Shift + Menu**: rescan the song folders |
 | Knob 1 **Track Key** | Moves the backing track −6 … +6 semitones, same tempo (see **Track key**) |
-| Knob 2 **Vocal Preset** | Clean Studio, Classic Pub K, Arena Ballad, Pop Polish, 90s Hard Tune, Octave Duet, Vocoder, Monster/Chipmunk |
-| Knob 3 **Polish / Comp** | High-pass, compression, de-esser, presence and air |
-| Knob 4 **Pitch Tune** | Off at 0; full-strength natural correction by ~35%; a hard, instant snap at the top |
-| Knob 5 **Harmony / Formant** | Off, −1 Oct, +3rd, +5th, Formant −, Formant + (on Monster/Chipmunk: Formant + is Chipmunk). +3rd and +5th follow the song's chords (see **Auto key**) |
+| Knob 2 **Polish / Comp** | High-pass, compression, de-esser, presence and air |
+| Knob 3 **Pitch Tune** | Off at 0; full-strength natural correction by ~35%; a hard, instant snap at the top |
+| Knob 4 **Harmony** | Off, −1 Oct, +3rd, +5th. +3rd and +5th follow the song's chords (see **Auto key**) |
+| Knob 5 **Formant** | −100 … +100%: a bigger (left) or smaller (right) voice at the same note, up to ~5 semitones; centre is your own voice. On **Monster/Chipmunk** it moves the pitch too: −100% is Monster (where the preset starts), +100% Chipmunk |
 | Knob 6 **Echo / Delay** | Stereo echo, its repeats on the song's beat (see **Echo in time**) |
 | Knob 7 **Reverb** | Plate |
 | Knob 8 **Mic / Track Mix** | Centre: both at full level (with Auto blend, your voice levelled just above the music; touching the knob shows by how much). Left: track only. Right: mic only |
+| Pads, bottom row | The 8 vocal presets: Clean Studio, Classic Pub K, Arena Ballad, Pop Polish, 90s Hard Tune, Octave Duet, Vocoder, Monster/Chipmunk (see **Pads**) |
 | Touch a knob | Shows its value. **Shift + touch**: reset it |
 | Shift + Volume + Jog click | Exit (Schwung's own escape) |
 
@@ -97,8 +98,9 @@ Pitch Tune and the +3rd / +5th harmonies follow the song's key (see **Auto key**
 
 The **Vocoder** preset turns your voice into a synth that sings your words: TinyVoice's 16-band vocoder, its synth playing the note you sing snapped to the song's key, a harmony note, and the chord's root underneath, so the robot sings in tune with the song (it follows the chords, see **Auto key**).
 
-- Knob 5 **Harmony** picks the synth's second note: **+3rd** (the preset's), **+5th**, **−1 Oct** or **Off** (just your note and the chord's root). **Formant −** / **Formant +** make a bigger or smaller robot.
-- Knob 4 **Pitch Tune** at 100% jumps from note to note; lower, the synth glides between them.
+- Knob 4 **Harmony** picks the synth's second note: **+3rd** (the preset's), **+5th**, **−1 Oct** or **Off** (just your note and the chord's root).
+- Knob 5 **Formant** makes a bigger (left) or smaller (right) robot.
+- Knob 3 **Pitch Tune** at 100% jumps from note to note; lower, the synth glides between them.
 - It's as loud as your own voice would be, so Auto blend and the Mix knob work as usual. Before you've sung a note it plays the key's root and fifth.
 
 ## Track key
@@ -115,7 +117,7 @@ While a song plays, the four rows of pads are, from the bottom:
 
 | Row | Shows |
 |---|---|
-| 1 (bottom) | The 8 vocal presets, in knob 2's order, each in its own bright colour. Tap one to switch; the chosen one is white |
+| 1 (bottom) | The 8 vocal presets (Clean Studio … Monster/Chipmunk, left to right), each in its own bright colour. Tap one to switch; the chosen one is white |
 | 2 | A tuner: a needle that glides left when you're flat and right when you're sharp (half a semitone at the edges). Green when you hold a note within 10 cents of the nearest note of the voice key (or the nearest semitone on Chromatic): both middle pads light. Yellow within 25 cents, red further. It can't tell you whether it's the *right* note: it doesn't read the song's melody (not even from UltraStar or MIDI songs, yet) |
 | 3 | The lyrics. Before the first line, and after any gap of 5 s or more, all 8 light cyan and go out one every half second (the last second in white): sing when the last one goes out. While a line is sung it fills yellow as the words are coloured in |
 | 4 (top) | Mic level, green to red. The top pad stays red for a second if the mic clipped. In speaker mode the meter dims while the gate is shut, and the row flashes violet when a howl is caught |

@@ -191,6 +191,19 @@ assert.deepEqual(sent, [["overtake_dsp:delete_song", "1|B | Two"]]);
     onParams({ "overtake_dsp:key": "0" });
     assert.equal(el("key_v").textContent, "original");
 }
+// the Formant knob: -100..100, natural at 0, Monster / Chipmunk name its ends on that preset
+{
+    const el = id => ctx.document.getElementById(id);
+    onParams({ "overtake_dsp:formant": "-40", "overtake_dsp:preset": "Clean Studio" });
+    assert.equal(el("formant_v").textContent, "-40%");
+    onParams({ "overtake_dsp:formant": "0" });
+    assert.equal(el("formant_v").textContent, "natural");
+    onParams({ "overtake_dsp:formant": "-100", "overtake_dsp:preset": "Monster/Chipmunk" });
+    assert.equal(el("formant_v").textContent, "monster -100%", "the preset arrives after the knob: still named");
+    onParams({ "overtake_dsp:formant": "250" });
+    assert.equal(el("formant_v").textContent, "chipmunk +100%", "kept to -100..100");
+    onParams({ "overtake_dsp:formant": "0", "overtake_dsp:preset": "Clean Studio" });
+}
 // the queue: add from the song book, reorder and remove, the count to the next song
 {
     const el = id => ctx.document.getElementById(id);

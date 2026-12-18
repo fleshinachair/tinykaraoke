@@ -225,19 +225,20 @@
       <div class="ctl"><div class="knob" id="reverb" role="slider" tabindex="0" aria-label="Reverb"><svg viewBox="0 0 64 64"><path class="trk" d="M12.2 51.8A28 28 0 1 1 51.8 51.8"/><path class="val" id="reverb_arc" pathLength="100" d="M12.2 51.8A28 28 0 1 1 51.8 51.8"/><circle class="cap" cx="32" cy="32" r="21"/><line class="ptr" id="reverb_ptr" x1="32" y1="14" x2="32" y2="22"/></svg></div><div class="label">Reverb</div><output id="reverb_v"></output></div>
       <div class="ctl"><div class="knob" id="polish" role="slider" tabindex="0" aria-label="Polish"><svg viewBox="0 0 64 64"><path class="trk" d="M12.2 51.8A28 28 0 1 1 51.8 51.8"/><path class="val" id="polish_arc" pathLength="100" d="M12.2 51.8A28 28 0 1 1 51.8 51.8"/><circle class="cap" cx="32" cy="32" r="21"/><line class="ptr" id="polish_ptr" x1="32" y1="14" x2="32" y2="22"/></svg></div><div class="label">Polish</div><output id="polish_v"></output></div>
       <div class="ctl"><div class="knob" id="tune" role="slider" tabindex="0" aria-label="Pitch tune"><svg viewBox="0 0 64 64"><path class="trk" d="M12.2 51.8A28 28 0 1 1 51.8 51.8"/><path class="val" id="tune_arc" pathLength="100" d="M12.2 51.8A28 28 0 1 1 51.8 51.8"/><circle class="cap" cx="32" cy="32" r="21"/><line class="ptr" id="tune_ptr" x1="32" y1="14" x2="32" y2="22"/></svg></div><div class="label">Pitch tune</div><output id="tune_v"></output></div>
+      <div class="ctl"><div class="knob" id="formant" role="slider" tabindex="0" aria-label="Formant"><svg viewBox="0 0 64 64"><path class="trk" d="M12.2 51.8A28 28 0 1 1 51.8 51.8"/><path class="val" id="formant_arc" pathLength="100" d="M12.2 51.8A28 28 0 1 1 51.8 51.8"/><circle class="cap" cx="32" cy="32" r="21"/><line class="ptr" id="formant_ptr" x1="32" y1="14" x2="32" y2="22"/></svg></div><div class="label">Formant</div><output id="formant_v"></output></div>
       <div class="ctl"><div class="knob cool" id="mic_gain" role="slider" tabindex="0" aria-label="Mic gain"><svg viewBox="0 0 64 64"><path class="trk" d="M12.2 51.8A28 28 0 1 1 51.8 51.8"/><path class="val" id="mic_gain_arc" pathLength="100" d="M12.2 51.8A28 28 0 1 1 51.8 51.8"/><circle class="cap" cx="32" cy="32" r="21"/><line class="ptr" id="mic_gain_ptr" x1="32" y1="14" x2="32" y2="22"/></svg></div><div class="label">Mic gain</div><output id="mic_gain_v"></output></div>
       <div class="ctl"><div class="knob cool" id="mix" role="slider" tabindex="0" aria-label="Mic / track mix"><svg viewBox="0 0 64 64"><path class="trk" d="M12.2 51.8A28 28 0 1 1 51.8 51.8"/><path class="val" id="mix_arc" pathLength="100" d="M12.2 51.8A28 28 0 1 1 51.8 51.8"/><circle class="cap" cx="32" cy="32" r="21"/><line class="ptr" id="mix_ptr" x1="32" y1="14" x2="32" y2="22"/></svg></div><div class="label">Mic / track</div><output id="mix_v"></output></div>
       <div class="ctl"><div class="knob cool" id="key" role="slider" tabindex="0" aria-label="Track key"><svg viewBox="0 0 64 64"><path class="trk" d="M12.2 51.8A28 28 0 1 1 51.8 51.8"/><path class="val" id="key_arc" pathLength="100" d="M12.2 51.8A28 28 0 1 1 51.8 51.8"/><circle class="cap" cx="32" cy="32" r="21"/><line class="ptr" id="key_ptr" x1="32" y1="14" x2="32" y2="22"/></svg></div><div class="label">Track key</div><output id="key_v"></output></div>
-      <div class="ctl"><button id="mute" type="button" aria-pressed="false">Mute mic</button></div>
     </div>
 
     <div class="switches">
       <div><label for="harmony">Harmony</label>
-        <select id="harmony"><option>Off</option><option>-1 Oct</option><option>+3rd</option><option>+5th</option><option>Formant -</option><option>Formant +</option></select></div>
+        <select id="harmony"><option>Off</option><option>-1 Oct</option><option>+3rd</option><option>+5th</option></select></div>
       <div><label for="vkey">Tuning key</label>
         <select id="vkey"><option>C</option><option>C#</option><option>D</option><option>D#</option><option>E</option><option>F</option><option>F#</option><option>G</option><option>G#</option><option>A</option><option>A#</option><option>B</option></select></div>
       <div><label for="vscale">Scale</label>
         <select id="vscale"><option>Chromatic</option><option>Major</option><option>Minor</option><option>Pentatonic</option><option>Dorian</option></select></div>
+      <div><button id="mute" type="button" aria-pressed="false">Mute mic</button></div>
       <div><button id="speaker" type="button" aria-pressed="false" title="For a mic and loudspeakers: stops howling (feedback). Leave off with headphones.">Speaker mode</button></div>
       <div><button id="blend" type="button" aria-pressed="true" title="Keeps your voice at the right level in the song, and makes room for the words.">Auto blend</button></div>
       <div><button id="autokey" type="button" aria-pressed="true" title="Sets the tuning key and scale from the song's own key, and follows its key changes.">Auto key</button></div>
@@ -256,6 +257,7 @@
       <p>Echo in time: TinyKaraoke also finds each song's tempo when it listens for the key, and sets the echo's two repeats to the note lengths (an eighth, a dotted sixteenth, ...) nearest to the preset's own times, so the repeats land on the beat. Before a song's tempo is known, or with this off, the preset's times are used.</p>
       <p>Score: sing a song to the end (or stop it most of the way through) and you get a score out of 100. In tune is how much of what you sang was on a note of the song's key (within a fifth of a semitone counts in full); Words is how much of the time the words were colouring in you were singing. Each song's best is kept on the Move. MP3+G has no melody in it, so it can't tell a right note from a wrong one in the same key.</p>
       <p>Harmony: with Auto key on, the +3rd and +5th voices follow the song's chords, which TinyKaraoke works out when it finds the key: on a note of the chord, the harmony sings the chord's next note up (+3rd) or the one after (+5th). Between chord notes, and in songs not listened to yet, they follow the scale.</p>
+      <p>Formant: makes your voice sound bigger (turn left) or smaller (turn right) without changing the note, up to about 5 semitones either way; centre is your own voice. It works with Harmony and on the Vocoder (a bigger or smaller robot). On Monster/Chipmunk it moves the pitch too: it starts at -100% (Monster), and turning it right goes through your own voice to Chipmunk at +100%.</p>
       <p>The mic test saves your voice, before and after processing, to debug-capture.wav in TinyKaraoke's folder on the Move. Each test replaces the last.</p>
       <button id="mictest" type="button">Record a 6-second mic test</button>
     </details>
@@ -290,7 +292,7 @@
 "use strict";
 var R = window.schwungRemote;
 var P = "overtake_dsp:";
-var KNOBS = { key: [-6, 6], echo: [0, 100], reverb: [0, 100], polish: [0, 100], tune: [0, 100], mic_gain: [-12, 24], mix: [0, 100] };
+var KNOBS = { key: [-6, 6], echo: [0, 100], reverb: [0, 100], polish: [0, 100], tune: [0, 100], mic_gain: [-12, 24], mix: [0, 100], formant: [-100, 100] };
 var SELECTS = ["harmony", "vkey", "vscale"];
 var PRESETS = ["Clean Studio", "Classic Pub K", "Arena Ballad", "Pop Polish", "90s Hard Tune", "Octave Duet", "Vocoder", "Monster/Chipmunk"];
 var $ = function (id) { return document.getElementById(id); };
@@ -328,6 +330,7 @@ function clamp(key, v) { return Math.max(KNOBS[key][0], Math.min(KNOBS[key][1], 
 function valueText(key, v) {
   if (key === "mic_gain") return (v > 0 ? "+" : "") + v + " dB";
   if (key === "key") return v === 0 ? "original" : (v > 0 ? "+" : "") + v + " st";
+  if (key === "formant") return v === 0 ? "natural" : (curPreset === "Monster/Chipmunk" ? (v < 0 ? "monster " : "chipmunk ") : "") + (v > 0 ? "+" : "") + v + "%";
   if (key === "mix") return v === 50 ? "both full" : v < 50 ? "mic " + (v * 2) + "%" : "track " + ((100 - v) * 2) + "%";
   return v + "%";
 }
@@ -405,7 +408,10 @@ function drawTransport() {
   $("lamp").textContent = playing ? "On air" : dur > 0 ? "Paused" : "Ready";
   $("lamp").className = playing ? "lamp on" : "lamp";
 }
+var curPreset = "";
 function drawPreset(name) {
+  curPreset = name;
+  if (knobValue.formant !== undefined) setKnob("formant", knobValue.formant);   /* Monster / Chipmunk name its ends */
   PRESETS.forEach(function (p, i) {
     var b = $("preset_" + i);
     b.className = p === name ? "on" : "";
@@ -875,7 +881,7 @@ SELECTS.forEach(function (key) {
 PRESETS.forEach(function (name, i) {
   $("preset_" + i).addEventListener("click", function () {
     hold("preset");
-    held.echo = held.reverb = held.polish = held.tune = 0;    /* a preset moves these: take the new values */
+    held.echo = held.reverb = held.polish = held.tune = held.formant = held.harmony = 0;    /* a preset moves these: take the new values */
     drawPreset(name);
     send("preset", name);
   });
@@ -927,7 +933,7 @@ $("mictest").addEventListener("click", function () {
   setTimeout(function () { b.disabled = false; b.textContent = "Record a 6-second mic test"; }, 6500);
 });
 
-Object.keys(KNOBS).forEach(function (key) { setKnob(key, key === "mic_gain" ? 0 : key === "mix" ? 50 : 0); });
+Object.keys(KNOBS).forEach(function (key) { setKnob(key, key === "mix" ? 50 : 0); });
 $("cdg_full").hidden = !(document.fullscreenEnabled && $("lyr").requestFullscreen);
 $("cdg_full").addEventListener("click", toggleFullscreen);
 $("cdg").addEventListener("dblclick", toggleFullscreen);

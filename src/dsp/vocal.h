@@ -29,8 +29,7 @@ extern "C" {
 #endif
 
 typedef enum {
-    KAR_HARM_OFF = 0, KAR_HARM_OCT_DOWN, KAR_HARM_THIRD, KAR_HARM_FIFTH,
-    KAR_HARM_FORMANT_DOWN, KAR_HARM_FORMANT_UP, KAR_HARM_COUNT
+    KAR_HARM_OFF = 0, KAR_HARM_OCT_DOWN, KAR_HARM_THIRD, KAR_HARM_FIFTH, KAR_HARM_COUNT
 } kar_harmony;
 
 typedef struct {
@@ -38,6 +37,8 @@ typedef struct {
     float polish;          /* 0..1 */
     float tune;            /* 0..1: 0 off, ~0.35 full-strength natural, 1 instant hard snap */
     int   harmony;         /* kar_harmony */
+    float formant;         /* -1..1, the Formant knob: the voice's formants down / up to VOCAL_FORMANT_ST (VOC_FORMANT_ST on the
+                            * vocoder); with follow_st the pitch goes the same way (Monster -1 .. Chipmunk +1) */
     float echo;            /* 0..1 */
     float reverb;          /* 0..1 */
     int   root, scale;     /* the key tuning and the harmony intervals follow (vt_scale) */
@@ -45,12 +46,14 @@ typedef struct {
     /* preset character (not on an encoder) */
     float shift_st;        /* lead pitch shift, semitones */
     float formant_st;      /* lead formant shift, semitones */
-    float follow_st;       /* >0: the Formant options also shift pitch this far, same direction (Monster / Chipmunk) */
+    float follow_st;       /* >0: the Formant knob also shifts pitch, this far at either end (Monster / Chipmunk) */
     float tight;           /* 0..1 PSOLA hard-tune character */
     float echo_ms_l, echo_ms_r, echo_fb;
     int   vocoder;         /* 1: the vocoder replaces the PSOLA voices (Pitch Tune = how hard its notes snap) */
     int   speaker;         /* speaker mode (speaker.h): higher low cut, less make-up, shorter tails */
 } vocal_params;
+
+#define VOCAL_FORMANT_ST 5.0f  /* the Formant knob's reach on the voice, semitones */
 
 #define VOC_ECHO_N 65536   /* power of two: ~1.48 s at 44.1 kHz */
 

@@ -282,6 +282,22 @@ static void test_vocal(void)
     CHECK(fifth > lead - 10.0 && fifth < lead + 2.0, "+5th voice at %.1f dB against the lead's %.1f dB", fifth, lead);
     p.harmony = KAR_HARM_OFF;
 
+    /* the Formant knob on Monster / Chipmunk (follow 7 st): the pitch goes with it, all the way at either end */
+    p.tune = 0.0f;
+    p.follow_st = 7.0f;
+    {
+        static const float fk[4] = { -1.0f, -0.5f, 0.0f, 1.0f };
+        for (int i = 0; i < 4; i++) {
+            p.formant = fk[i];
+            vocal_run(&p, 220.0f, 0.3f, n, l, r);
+            const float want = 220.0f * powf(2.0f, 7.0f * fk[i] / 12.0f);
+            const float f0 = pitch_of(l + n / 2, 8192, SR, want * 0.75f, want * 1.4f);   /* within the octave: a steady tone also fits 2 and 4 periods */
+            CHECK(fabsf(f0 - want) < want * 0.015f, "Formant %+.0f%% on Monster/Chipmunk: voice at %.1f Hz (want %.1f)", fk[i] * 100.0f, f0, want);
+        }
+    }
+    p.follow_st = 0.0f;
+    p.formant = 0.0f;
+
     /* echo: an impulse comes back after 110 ms (L) and 165 ms (R) */
     p.tune = 0.0f;
     p.echo = 1.0f;
@@ -440,7 +456,7 @@ static void test_vocoder(void)
     }
 
     /* loud, every option: finite and bounded */
-    p.vocoder = 1; p.tune = 0.5f; p.polish = 1; p.echo = 1; p.reverb = 1; p.mic_gain_db = 24; p.harmony = KAR_HARM_FORMANT_UP; p.chord = 12;
+    p.vocoder = 1; p.tune = 0.5f; p.polish = 1; p.echo = 1; p.reverb = 1; p.mic_gain_db = 24; p.harmony = KAR_HARM_OFF; p.formant = 1.0f; p.chord = 12;
     voc_feed(&p, 1, 150.0f, 0.9f, n, n, 0, l, r);
     {
         int bad = 0;
@@ -921,6 +937,18 @@ static void test_engine(void)
     CHECK(rt_set(k, "key", "99") == 0 && rt_get(k, "key", b, sizeof(b)) > 0 && atoi(b) == 6, "key clamps to +6");
     rt_set(k, "key", "-3");
     CHECK(rt_set(k, "harmony", "nope") < 0 && rt_set(k, "bogus", "1") < 0, "rejects bad values");
+    /* the Formant knob: -100..100, its own param; a saved "Formant -/+" Harmony becomes Harmony Off + the knob */
+    CHECK(rt_set(k, "formant", "-35") == 0 && rt_get(k, "formant", b, sizeof(b)) > 0 && !strcmp(b, "-35"), "formant -35 (%s)", b);
+    CHECK(rt_set(k, "formant", "180") == 0 && rt_get(k, "formant", b, sizeof(b)) > 0 && !strcmp(b, "100"), "formant clamps to 100 (%s)", b);
+    CHECK(rt_set(k, "formant", "x") < 0, "formant rejects a non-number");
+    CHECK(rt_set(k, "harmony", "Formant -") == 0 && rt_get(k, "formant", b, sizeof(b)) > 0 && !strcmp(b, "-100"), "old Harmony 'Formant -' sets the knob to -100 (%s)", b);
+    CHECK(rt_get(k, "harmony", b, sizeof(b)) > 0 && !strcmp(b, "Off"), "... and Harmony Off (%s)", b);
+    CHECK(rt_set(k, "preset", "Monster/Chipmunk") == 0 && rt_get(k, "formant", b, sizeof(b)) > 0 && !strcmp(b, "-100"), "Monster/Chipmunk starts at Formant -100 (%s)", b);
+    CHECK(rt_set(k, "formant", "60") == 0 && rt_set(k, "reset", "formant") == 0 && rt_get(k, "formant", b, sizeof(b)) > 0 && !strcmp(b, "-100"),
+          "reset puts Formant back to the preset's (%s)", b);
+    rt_set(k, "preset", "Arena Ballad");
+    rt_set(k, "key", "-3"); rt_set(k, "harmony", "+3rd"); rt_set(k, "tune", "64");
+    CHECK(rt_set(k, "formant", "-35") == 0 && rt_get(k, "formant", b, sizeof(b)) > 0 && !strcmp(b, "-35"), "formant -35 again, for the round trip");
     {
         kar_t *m = kar_create("build", NULL, 0);                    /* writes build/debug-capture.* */
         remove("build/debug-capture.wav");
@@ -986,7 +1014,7 @@ static void test_engine(void)
     CHECK(rt_get(k, "state", state, sizeof(state)) > 0, "state");
     kar_t *k2 = kar_create("tests/fixtures", NULL, 0);
     CHECK(rt_set(k2, "state", state) == 0, "restore state");
-    const char *keys[] = { "key", "preset", "polish", "tune", "harmony", "echo", "reverb", "mix", "vkey", "vscale", "speaker", "blend" };
+    const char *keys[] = { "key", "preset", "polish", "tune", "harmony", "formant", "echo", "reverb", "mix", "vkey", "vscale", "speaker", "blend" };
     for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
         char a1[64], a2[64];
         rt_get(k, keys[i], a1, sizeof(a1));

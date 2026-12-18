@@ -10,7 +10,7 @@ const src = fs.readFileSync(new URL("../src/ui/ui.js", import.meta.url), "utf8")
 
 const sets = [];
 let screen = [];
-let dspState = { key: "0", preset: "Clean Studio", polish: "50", tune: "20", harmony: "Off", echo: "10", reverb: "25", mix: "50" };
+let dspState = { key: "0", preset: "Clean Studio", polish: "50", tune: "20", harmony: "Off", formant: "0", echo: "10", reverb: "25", mix: "50" };
 let status = "1|0|0.000|0.000|0|0|-1|3|0|3 songs";
 const songs = ["A - One", "B - Two", "C - Three"];
 let lyrics = "0|0|";
@@ -88,19 +88,25 @@ cc(85, 127); assert.equal(last("transport"), "toggle", "Play toggles");
 cc(49, 127); cc(85, 127); cc(49, 0);
 assert.equal(last("transport"), "stop", "Shift+Play stops");
 
-// encoders: Polish +3 detents, Key needs 3 detents per semitone, Preset 4 per step
-cc(73, 1); cc(73, 1); cc(73, 1); tick(1);
+// encoders: Key, Polish, Tune, Harmony, Formant, Echo, Reverb, Mix (presets are on the pads, not a knob)
+// Polish +3 detents, Key needs 3 detents per semitone, Formant runs -100..100
+cc(72, 1); cc(72, 1); cc(72, 1); tick(1);
 assert.equal(last("polish"), "53");
 cc(71, 1); cc(71, 1); tick(1);
 assert.equal(last("key"), undefined, "2 detents: no key change yet");
 cc(71, 1); tick(1);
 assert.equal(last("key"), "1");
-for (let i = 0; i < 4; i++) cc(72, 127);           // counter-clockwise from Clean Studio: stays at 0
+for (let i = 0; i < 3; i++) cc(75, 127);
 tick(1);
-assert.equal(last("preset"), "0");
-for (let i = 0; i < 8; i++) cc(72, 1);
+assert.equal(last("formant"), "-3", "Formant goes below zero");
+assert.ok(screen.includes("Formant") && screen.includes("-3%"), "the Formant overlay: " + screen.join(" / "));
+for (let i = 0; i < 300; i++) cc(75, 127);
 tick(1);
-assert.equal(last("preset"), "2", "two preset steps");
+assert.equal(last("formant"), "-100", "Formant clamps at -100");
+for (let i = 0; i < 8; i++) cc(74, 1);
+tick(1);
+assert.equal(last("harmony"), "2", "two Harmony steps: +3rd");
+assert.equal(sets.filter(x => x[0] === "preset").length, 0, "no knob sends a preset");
 for (let i = 0; i < 200; i++) cc(78, 1);
 tick(1);
 assert.equal(last("mix"), "100", "mix clamps at 100");

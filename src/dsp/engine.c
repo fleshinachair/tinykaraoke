@@ -52,21 +52,21 @@
 #define SH_XF          441             /* 10 ms crossfade between the original and a shifted ring */
 
 /* ---------------------------------------------------------------- presets
- *               polish tune  harmony            echo  reverb shift form follow tight echoL echoR fb   vocoder */
+ *               polish tune  harmony            formant echo  reverb shift form follow tight echoL echoR fb   vocoder */
 const kar_preset kar_presets[KAR_PRESETS] = {
-    { "Clean Studio",     0.50f, 0.20f, KAR_HARM_OFF,      0.10f, 0.25f,  0, 0, 0, 0,    110, 165, 0.15f, 0 },
-    { "Classic Pub K",    0.40f, 0.00f, KAR_HARM_OFF,      0.45f, 0.35f,  0, 0, 0, 0,    230, 340, 0.35f, 0 },
-    { "Arena Ballad",     0.60f, 0.30f, KAR_HARM_OFF,      0.25f, 0.70f,  0, 0, 0, 0,    320, 470, 0.35f, 0 },
-    { "Pop Polish",       0.75f, 0.50f, KAR_HARM_OFF,      0.15f, 0.30f,  0, 0, 0, 0,    95,  140, 0.15f, 0 },
-    { "90s Hard Tune",    0.60f, 1.00f, KAR_HARM_OFF,      0.15f, 0.25f,  0, 0, 0, 0.6f, 120, 180, 0.20f, 0 },
-    { "Octave Duet",      0.50f, 0.40f, KAR_HARM_OCT_DOWN, 0.10f, 0.30f,  0, 0, 0, 0,    110, 165, 0.15f, 0 },
+    { "Clean Studio",     0.50f, 0.20f, KAR_HARM_OFF,       0.0f, 0.10f, 0.25f,  0, 0, 0, 0,    110, 165, 0.15f, 0 },
+    { "Classic Pub K",    0.40f, 0.00f, KAR_HARM_OFF,       0.0f, 0.45f, 0.35f,  0, 0, 0, 0,    230, 340, 0.35f, 0 },
+    { "Arena Ballad",     0.60f, 0.30f, KAR_HARM_OFF,       0.0f, 0.25f, 0.70f,  0, 0, 0, 0,    320, 470, 0.35f, 0 },
+    { "Pop Polish",       0.75f, 0.50f, KAR_HARM_OFF,       0.0f, 0.15f, 0.30f,  0, 0, 0, 0,    95,  140, 0.15f, 0 },
+    { "90s Hard Tune",    0.60f, 1.00f, KAR_HARM_OFF,       0.0f, 0.15f, 0.25f,  0, 0, 0, 0.6f, 120, 180, 0.20f, 0 },
+    { "Octave Duet",      0.50f, 0.40f, KAR_HARM_OCT_DOWN,  0.0f, 0.10f, 0.30f,  0, 0, 0, 0,    110, 165, 0.15f, 0 },
     /* Vocoder: TinyVoice's vocoder playing your note in the key, a third above on the chords, and the chord's root */
-    { "Vocoder",          0.60f, 1.00f, KAR_HARM_THIRD,    0.15f, 0.25f,  0, 0, 0, 0,    110, 165, 0.15f, 1 },
-    /* Monster by default; turn Harmony/Formant to "Formant +" for Chipmunk */
-    { "Monster/Chipmunk", 0.50f, 0.30f, KAR_HARM_OFF,      0.10f, 0.25f,  0, 0, 7, 0,    110, 165, 0.15f, 0 },
+    { "Vocoder",          0.60f, 1.00f, KAR_HARM_THIRD,     0.0f, 0.15f, 0.25f,  0, 0, 0, 0,    110, 165, 0.15f, 1 },
+    /* Monster (Formant at -100%) by default; turn Formant up for Chipmunk */
+    { "Monster/Chipmunk", 0.50f, 0.30f, KAR_HARM_OFF,      -1.0f, 0.10f, 0.25f,  0, 0, 7, 0,    110, 165, 0.15f, 0 },
 };
 
-const char *const kar_harmony_names[KAR_HARM_COUNT] = { "Off", "-1 Oct", "+3rd", "+5th", "Formant -", "Formant +" };
+const char *const kar_harmony_names[KAR_HARM_COUNT] = { "Off", "-1 Oct", "+3rd", "+5th" };
 static const char *const k_root_names[12] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
 static const char *const k_scale_names[5] = { "Chromatic", "Major", "Minor", "Pentatonic", "Dorian" };
 
@@ -353,6 +353,7 @@ static void apply_preset(kar_t *k, int i)
     k->vp.polish = p->polish;
     k->vp.tune = p->tune;
     k->vp.harmony = p->harmony;
+    k->vp.formant = p->formant;
     k->vp.echo = p->echo;
     k->vp.reverb = p->reverb;
     k->vp.shift_st = p->shift_st;
@@ -763,8 +764,17 @@ static int set_param_rt(kar_t *k, const char *key, const char *val)
     else if (!strcmp(key, "reverb"))   { if (set_pct(&k->vp.reverb, val)) return -1; }
     else if (!strcmp(key, "mix"))      { if (set_pct(&k->mix, val)) return -1; }
     else if (!strcmp(key, "harmony")) {
-        if ((i = parse_enum(val, kar_harmony_names, KAR_HARM_COUNT)) < 0) return -1;
-        k->vp.harmony = i;
+        /* "Formant -" / "Formant +" were Harmony options before the Formant knob (a saved state may hold them) */
+        if (!kar_strcasecmp(val, "Formant -") || !kar_strcasecmp(val, "Formant +")) {
+            k->vp.harmony = KAR_HARM_OFF;
+            k->vp.formant = val[8] == '-' ? -1.0f : 1.0f;
+        } else {
+            if ((i = parse_enum(val, kar_harmony_names, KAR_HARM_COUNT)) < 0) return -1;
+            k->vp.harmony = i;
+        }
+    } else if (!strcmp(key, "formant")) {
+        if (parse_num(val, &f) != 0) return -1;
+        k->vp.formant = kar_clampf(f / 100.0f, -1.0f, 1.0f);
     } else if (!strcmp(key, "mic_mute")) {
         k->mic_mute = (atoi(val) != 0 || !kar_strcasecmp(val, "on"));
     } else if (!strcmp(key, "blend")) {
@@ -871,6 +881,7 @@ static int set_param_rt(kar_t *k, const char *key, const char *val)
         else if (!strcmp(val, "polish")) k->vp.polish = p->polish;
         else if (!strcmp(val, "tune")) k->vp.tune = p->tune;
         else if (!strcmp(val, "harmony")) k->vp.harmony = p->harmony;
+        else if (!strcmp(val, "formant")) k->vp.formant = p->formant;
         else if (!strcmp(val, "echo")) k->vp.echo = p->echo;
         else if (!strcmp(val, "reverb")) k->vp.reverb = p->reverb;
         else if (!strcmp(val, "preset")) apply_preset(k, k->preset);
@@ -940,7 +951,7 @@ static int set_param_rt(kar_t *k, const char *key, const char *val)
             if (!ve || ve - c >= (long)sizeof(vv)) break;
             memcpy(vv, c, (size_t)(ve - c));
             vv[ve - c] = '\0';
-            static const char *const restorable[] = { "key", "polish", "tune", "harmony", "echo", "reverb", "mix",
+            static const char *const restorable[] = { "key", "polish", "tune", "harmony", "formant", "echo", "reverb", "mix",
                                                       "mic_mute", "mic_gain", "vkey", "vscale", "speaker", "blend", "autokey",
                                                       "echosync" };
             for (size_t j = 0; j < sizeof(restorable) / sizeof(restorable[0]); j++)
@@ -1015,6 +1026,7 @@ static int get_param_rt(kar_t *k, const char *key, char *buf, int len)
     else if (!strcmp(key, "polish")) n = snprintf(buf, (size_t)len, "%d", pct(k->vp.polish));
     else if (!strcmp(key, "tune")) n = snprintf(buf, (size_t)len, "%d", pct(k->vp.tune));
     else if (!strcmp(key, "harmony")) n = snprintf(buf, (size_t)len, "%s", kar_harmony_names[k->vp.harmony]);
+    else if (!strcmp(key, "formant")) n = snprintf(buf, (size_t)len, "%d", pct(k->vp.formant));
     else if (!strcmp(key, "echo")) n = snprintf(buf, (size_t)len, "%d", pct(k->vp.echo));
     else if (!strcmp(key, "reverb")) n = snprintf(buf, (size_t)len, "%d", pct(k->vp.reverb));
     else if (!strcmp(key, "mix")) n = snprintf(buf, (size_t)len, "%d", pct(k->mix));
@@ -1077,13 +1089,13 @@ static int get_param_rt(kar_t *k, const char *key, char *buf, int len)
             ql += snprintf(queue + ql, sizeof(queue) - (size_t)ql, j ? ",%d" : "%d", k->q_idx[j]);
         n = snprintf(buf, (size_t)len,
                      "{\"rev\":\"%u\",\"key\":\"%d\",\"preset\":\"%s\",\"polish\":\"%d\",\"tune\":\"%d\","
-                     "\"harmony\":\"%s\",\"echo\":\"%d\",\"reverb\":\"%d\",\"mix\":\"%d\",\"mic_mute\":\"%d\","
+                     "\"harmony\":\"%s\",\"formant\":\"%d\",\"echo\":\"%d\",\"reverb\":\"%d\",\"mix\":\"%d\",\"mic_mute\":\"%d\","
                      "\"mic_gain\":\"%.0f\",\"speaker\":\"%d\",\"blend\":\"%d\",\"blendDb\":\"%d\",\"blendCut\":\"%d\",\"autokey\":\"%d\",\"songKey\":\"%s\",\"echosync\":\"%d\",\"songBpm\":\"%s\",\"notches\":\"%d\",\"howl\":\"%u\",\"vkey\":\"%s\",\"vscale\":\"%s\",\"playing\":\"%d\",\"pos\":\"%.2f\","
                      "\"dur\":\"%.2f\",\"song\":\"%d\",\"songs\":\"%d\",\"loading\":\"%d\",\"clash\":\"%d\",\"clashMuted\":\"%d\",\"muteReq\":\"%u\","
                      "\"cdg\":\"%u\",\"scoreId\":\"%d\",\"score\":\"%d\",\"scoreTune\":\"%d\",\"scoreWords\":\"%d\",\"scoreBest\":\"%d\",\"scoreNew\":\"%d\","
                      "\"name\":\"%s\",\"msg\":\"%s\",\"queue\":\"%s\",\"queueIn\":\"%d\"",
                      k->rev, k->key_shift, kar_presets[k->preset].name, pct(k->vp.polish), pct(k->vp.tune),
-                     kar_harmony_names[k->vp.harmony], pct(k->vp.echo), pct(k->vp.reverb), pct(k->mix), k->mic_mute,
+                     kar_harmony_names[k->vp.harmony], pct(k->vp.formant), pct(k->vp.echo), pct(k->vp.reverb), pct(k->mix), k->mic_mute,
                      k->vp.mic_gain_db, k->vp.speaker, k->blend_on, k->blend_seen_db, k->blend_seen_cut, k->autokey, skey, k->echosync, sbpm, spk_notches(&k->spk), k->spk.warns, k_root_names[k->vp.root], k_scale_names[k->vp.scale], k->playing, pos_s,
                      dur_s, s ? s->lib_index : -1, k->lib ? k->lib->count : 0, k->status_loading, k->mic_clash,
                      k->mic_clash_muted, k->mute_req, k->web_cdg_seen, k->score_id, k->score, k->score_tune, k->score_words,
@@ -1750,9 +1762,9 @@ static int save_mic_test(kar_t *k)
     f = fopen(path, "wb");
     if (f) {
         const vocal_params *p = &k->rec_vp;
-        fprintf(f, "preset=%s polish=%.2f tune=%.2f harmony=%s echo=%.2f reverb=%.2f mix=%.2f mic_mute=%d\n"
+        fprintf(f, "preset=%s polish=%.2f tune=%.2f harmony=%s formant=%.2f echo=%.2f reverb=%.2f mix=%.2f mic_mute=%d\n"
                    "mic_gain=%.1f shift=%.1f formant=%.1f follow=%.1f root=%d scale=%d speaker=%d blend=%d\n",
-                kar_presets[k->rec_preset].name, p->polish, p->tune, kar_harmony_names[p->harmony], p->echo,
+                kar_presets[k->rec_preset].name, p->polish, p->tune, kar_harmony_names[p->harmony], p->formant, p->echo,
                 p->reverb, k->rec_mix, k->rec_mute, p->mic_gain_db, p->shift_st, p->formant_st, p->follow_st,
                 p->root, p->scale, p->speaker, k->rec_blend);
         fclose(f);
