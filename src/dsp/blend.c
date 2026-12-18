@@ -51,13 +51,26 @@ float blend_process(blend_t *b, int on, float voice_ms, int voiced, float *tl, f
     if (b->singing) remember(&b->voice_lt, &b->voice_seen, vdb, a);
 
     /* the voice gain: toward the music, held between phrases, home with no music */
-    float target = b->gain_db;
-    if (!on || !b->music_seen) target = 0.0f;
-    else if (b->singing && b->voice_seen)
-        target = kar_clampf(b->music_lt + BLEND_OFFSET_DB - b->voice_lt, -BLEND_RANGE_DB, b->boost_max);
+    float target = b->gain_db, cut = b->music_db;
+    if (!on || !b->music_seen) { target = 0.0f; cut = 0.0f; }
+    else if (b->singing && b->voice_seen) {
+        const int spk = b->cut_max > 0.0f;
+        const float need = b->music_lt + (spk ? BLEND_SPEAKER_OFFSET_DB : BLEND_OFFSET_DB) - b->voice_lt;
+        target = kar_clampf(need, -BLEND_RANGE_DB, b->boost_max);
+        /* a voice that can't be raised more (speaker mode: more voice = more feedback) gets the rest
+         * from the music instead, which isn't in the mic's loop. In speaker mode the track also
+         * bleeds into the mic, so the voice measures louder than it is: the music is never left alone */
+        if (spk) cut = -kar_clampf(need - b->boost_max > BLEND_SPEAKER_FLOOR_DB ? need - b->boost_max : BLEND_SPEAKER_FLOOR_DB,
+                                   0.0f, b->cut_max);
+        else cut = 0.0f;
+    }
     if (target > b->boost_max) target = b->boost_max;                 /* speaker mode came on while boosted */
+    if (b->cut_max <= 0.0f) cut = 0.0f;
     const float step = BLEND_SLEW_DB_S * dt;
     b->gain_db += kar_clampf(target - b->gain_db, -step, step);
+    const float m0 = kar_db_to_lin(b->music_db);
+    b->music_db += kar_clampf(cut - b->music_db, -step, step);
+    const float m1 = kar_db_to_lin(b->music_db);
 
     /* room for the words: the band cut, eased across the block */
     const float full = 1.0f - kar_db_to_lin(BLEND_DUCK_DB);
@@ -69,8 +82,9 @@ float blend_process(blend_t *b, int on, float voice_ms, int voiced, float *tl, f
     for (int i = 0; i < n; i++) {
         const float k = k0 + dk * (float)(i + 1);
         const float bl = kar_bq_run(&b->bp[0], tl[i]), br = kar_bq_run(&b->bp[1], tr[i]);   /* always run: no step when it starts */
-        tl[i] -= k * bl;
-        tr[i] -= k * br;
+        const float mg = m0 + (m1 - m0) * (float)(i + 1) / (float)n;
+        tl[i] = (tl[i] - k * bl) * mg;
+        tr[i] = (tr[i] - k * br) * mg;
     }
     return kar_db_to_lin(b->gain_db);
 }

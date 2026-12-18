@@ -40,7 +40,9 @@ TinyKaraoke is an overtake module for [Schwung](https://github.com/charlesvestal
 TinyKaraoke plays standard **MP3+G** files:
 
 - a `.zip` holding one `.mp3` and one `.cdg`, or
-- an `.mp3` and a `.cdg` with the same name, side by side.
+- an `.mp3` and a `.cdg` with the same name, side by side,
+
+and **UltraStar** songs (new, and rough still, see below): a `.txt` chart and the audio it names (`.mp3`, `.ogg`, `.wav` or `.flac`) in one folder, or both inside a `.zip`. The free [UltraStar-Deluxe songs](https://github.com/UltraStar-Deluxe/songs) (Creative Commons) and [Performous](https://performous.org/songs) packs come that way. The lyrics are drawn from the chart's syllables, so the screen, the count-in and the pads work as for MP3+G. For now put UltraStar songs on the Move with Schwung Manager's **Assets** page or over SSH (the browser remote's **Import** only takes MP3+G), and the scores still judge key and words, not the chart's notes. Not supported yet: `RELATIVE` charts and duets (the first singer's part plays).
 
 Import them from the browser remote (below), upload them in Schwung Manager (`http://move.local:7700`, **Modules → TinyKaraoke → Assets**), or copy them into `/data/UserData/schwung/modules/overtake/tinykaraoke/songs/` or `/data/UserData/UserLibrary/Karaoke/`. Sub-folders are fine. Press **Shift + Menu** on the Move to rescan. Updating TinyKaraoke keeps your songs; uninstalling it deletes the `songs/` folder inside it.
 

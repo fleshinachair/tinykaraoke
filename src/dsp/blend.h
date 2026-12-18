@@ -22,6 +22,9 @@
 #define BLEND_OFFSET_DB   2.0f        /* the voice this far above the music */
 #define BLEND_RANGE_DB    9.0f
 #define BLEND_SPEAKER_DB  3.0f        /* the most boost in speaker mode */
+#define BLEND_SPEAKER_CUT_DB 12.0f    /* what a speaker-mode voice still short of the music is made up with: the music goes down */
+#define BLEND_SPEAKER_OFFSET_DB 6.0f  /* the voice this far above the music in speaker mode: the room and the track in the mic hide it */
+#define BLEND_SPEAKER_FLOOR_DB 3.0f   /* the music is at least this far down while singing in speaker mode (the mic's own level can't be trusted) */
 #define BLEND_SLEW_DB_S   4.0f
 #define BLEND_DUCK_DB    -4.0f
 #define BLEND_DUCK_HZ     2500.0f
@@ -39,6 +42,8 @@ typedef struct {
     float gain_db;                    /* the voice gain now */
     float duck_k;                     /* the band cut now: 0 none, 1 - 10^(BLEND_DUCK_DB/20) full */
     float boost_max;                  /* dB; the engine lowers it in speaker mode (more voice = more feedback) */
+    float cut_max;                    /* dB; speaker mode only: how far the music may be lowered for the voice instead */
+    float music_db;                   /* the music's cut now (<= 0) */
 } blend_t;
 
 void  blend_init(blend_t *b, float sr);

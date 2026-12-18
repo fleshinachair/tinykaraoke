@@ -3,7 +3,7 @@
 #define _GNU_SOURCE            /* sched_setaffinity, CPU_SET */
 #endif
 #include "engine.h"
-#include "kar_mp3.h"
+#include "decoder.h"
 #include "resample.h"
 #include "dsp.h"               /* vt_scale */
 #include "cdg.h"
@@ -101,7 +101,7 @@ struct kar {
     uint32_t warn_seen;              /* feedback warnings already announced (rev) */
     blend_t blend;                   /* auto blend: the voice's level and room in the music */
     int   blend_on;
-    int   blend_seen_db;             /* the voice gain last put in "state" (whole dB) */
+    int   blend_seen_db, blend_seen_cut;   /* the voice gain and the music's cut last put in "state" (whole dB) */
     float mic_lvl;                   /* pads: mic peak after the input gain, falling 300 ms */
     int   mic_clip;                  /* pads: samples left to show a clip */
     float cents_avg;                 /* pads: sung cents from the nearest in-key note, averaged ~150 ms */
@@ -210,7 +210,7 @@ struct kar {
     double h_last;                   /* worker clock of the last health line */
     uint32_t h_pos;
     int   dec_active;
-    drmp3 mp3;
+    kar_dec mp3;
     uint8_t *mp3_buf;
     resampler_t rs;
     int16_t dec_in[DECODE_CHUNK * 2];
@@ -225,7 +225,7 @@ struct kar {
     char  kj_path[KAR_PATH_MAX];
     struct score_ent *best;          /* scores.txt */
     int   best_n, best_cap, best_loaded;
-    drmp3 kj_mp3;
+    kar_dec kj_mp3;
     uint8_t *kj_buf;                 /* the file's MP3 while kj_mp3 is open */
     int16_t kj_in[DECODE_CHUNK * 2];
     ksh_t *ksh;                      /* the key shifter, and the ring it writes (-1 none) */
@@ -626,6 +626,7 @@ void kar_render(kar_t *k, const int16_t *mic_in, int16_t *out, int frames)
         }
         /* auto blend: ducks the music's word band in place, and gives the voice's level */
         k->blend.boost_max = k->vp.speaker ? BLEND_SPEAKER_DB : BLEND_RANGE_DB;
+        k->blend.cut_max = k->vp.speaker ? BLEND_SPEAKER_CUT_DB : 0.0f;
         const float vauto = blend_process(&k->blend, k->blend_on, k->mic_mute ? 0.0f : k->vocal.meter_in_rms,
                                           k->vocal.meter_voiced, k->ol, k->orr, n);
         if (s && k->playing && !k->buffering) {          /* the score: on a note, in tune; singing the words */
@@ -697,6 +698,8 @@ void kar_render(kar_t *k, const int16_t *mic_in, int16_t *out, int frames)
     {   /* and the auto blend's voice gain, in whole dB */
         const int gdb = (int)lrintf(k->blend.gain_db);
         if (gdb != k->blend_seen_db) { k->blend_seen_db = gdb; k->rev++; }
+        const int cdb = (int)lrintf(k->blend.music_db);
+        if (cdb != k->blend_seen_cut) { k->blend_seen_cut = cdb; k->rev++; }
     }
     /* health: blocks that waited for the decoder, the slowest render, the hardest limiting */
     if (k->playing && k->buffering) atomic_fetch_add_explicit(&k->h_underrun, 1, memory_order_relaxed);
@@ -880,7 +883,7 @@ static int set_param_rt(kar_t *k, const char *key, const char *val)
         const kar_entry *e = &k->lib->e[idx];
         if (strcmp(e->name, end + 1) != 0 || atomic_load_explicit(&k->del_pending, memory_order_acquire)) return -1;
         memcpy(k->del_path, e->path, sizeof(k->del_path));
-        if (e->kind == KAR_KIND_LOOSE) memcpy(k->del_cdg, e->cdg_path, sizeof(k->del_cdg));
+        if (e->kind != KAR_KIND_ZIP) memcpy(k->del_cdg, e->cdg_path, sizeof(k->del_cdg));
         else k->del_cdg[0] = '\0';
         atomic_store_explicit(&k->del_pending, 1, memory_order_release);
     } else if (!strcmp(key, "mic_clash")) {
@@ -995,12 +998,14 @@ static int get_param_rt(kar_t *k, const char *key, char *buf, int len)
     } else if (!strcmp(key, "pads")) {
         /* mic dB | clipped in the last second | gate (-1 speaker mode off, 0 closed, 1 open) | howls caught |
          * voiced | cents from the nearest in-key note | count-in pads | line sung (0..1000, -1 none) |
-         * auto blend: voice gain dB, music word band dB (0 when off) | feedback warnings (speaker mode off) */
+         * auto blend: voice gain dB, music word band dB (0 when off) | feedback warnings (speaker mode off) |
+         * the music's cut in speaker mode, dB */
         const vocal_t *v = &k->vocal;
-        n = snprintf(buf, (size_t)len, "%.1f|%d|%d|%u|%d|%.0f|%d|%d|%.1f|%.1f|%u", kar_lin_to_db(k->mic_lvl), k->mic_clip > 0,
+        n = snprintf(buf, (size_t)len, "%.1f|%d|%d|%u|%d|%.0f|%d|%d|%.1f|%.1f|%u|%.1f", kar_lin_to_db(k->mic_lvl), k->mic_clip > 0,
                      k->spk.on ? k->spk.gate_g > 0.5f : -1, k->spk.catches, v->meter_voiced, k->cents_avg,
                      atomic_load_explicit(&k->pad_cue, memory_order_relaxed),
-                     atomic_load_explicit(&k->pad_prog, memory_order_relaxed), k->blend.gain_db, blend_duck_db(&k->blend), k->spk.warns);
+                     atomic_load_explicit(&k->pad_prog, memory_order_relaxed), k->blend.gain_db, blend_duck_db(&k->blend), k->spk.warns,
+                     k->blend.music_db);
     } else if (!strcmp(key, "queue"))
         n = snprintf(buf, (size_t)len, "%d|%d|%s", k->q_n, queue_secs(k),
                      k->q_n && k->lib && k->q_idx[0] < k->lib->count ? k->lib->e[k->q_idx[0]].name : "");
@@ -1072,13 +1077,13 @@ static int get_param_rt(kar_t *k, const char *key, char *buf, int len)
         n = snprintf(buf, (size_t)len,
                      "{\"rev\":\"%u\",\"key\":\"%d\",\"preset\":\"%s\",\"polish\":\"%d\",\"tune\":\"%d\","
                      "\"harmony\":\"%s\",\"echo\":\"%d\",\"reverb\":\"%d\",\"mix\":\"%d\",\"mic_mute\":\"%d\","
-                     "\"mic_gain\":\"%.0f\",\"speaker\":\"%d\",\"blend\":\"%d\",\"blendDb\":\"%d\",\"autokey\":\"%d\",\"songKey\":\"%s\",\"echosync\":\"%d\",\"songBpm\":\"%s\",\"notches\":\"%d\",\"howl\":\"%u\",\"vkey\":\"%s\",\"vscale\":\"%s\",\"playing\":\"%d\",\"pos\":\"%.2f\","
+                     "\"mic_gain\":\"%.0f\",\"speaker\":\"%d\",\"blend\":\"%d\",\"blendDb\":\"%d\",\"blendCut\":\"%d\",\"autokey\":\"%d\",\"songKey\":\"%s\",\"echosync\":\"%d\",\"songBpm\":\"%s\",\"notches\":\"%d\",\"howl\":\"%u\",\"vkey\":\"%s\",\"vscale\":\"%s\",\"playing\":\"%d\",\"pos\":\"%.2f\","
                      "\"dur\":\"%.2f\",\"song\":\"%d\",\"songs\":\"%d\",\"loading\":\"%d\",\"clash\":\"%d\",\"clashMuted\":\"%d\",\"muteReq\":\"%u\","
                      "\"cdg\":\"%u\",\"scoreId\":\"%d\",\"score\":\"%d\",\"scoreTune\":\"%d\",\"scoreWords\":\"%d\",\"scoreBest\":\"%d\",\"scoreNew\":\"%d\","
                      "\"name\":\"%s\",\"msg\":\"%s\",\"queue\":\"%s\",\"queueIn\":\"%d\"",
                      k->rev, k->key_shift, kar_presets[k->preset].name, pct(k->vp.polish), pct(k->vp.tune),
                      kar_harmony_names[k->vp.harmony], pct(k->vp.echo), pct(k->vp.reverb), pct(k->mix), k->mic_mute,
-                     k->vp.mic_gain_db, k->vp.speaker, k->blend_on, k->blend_seen_db, k->autokey, skey, k->echosync, sbpm, spk_notches(&k->spk), k->spk.warns, k_root_names[k->vp.root], k_scale_names[k->vp.scale], k->playing, pos_s,
+                     k->vp.mic_gain_db, k->vp.speaker, k->blend_on, k->blend_seen_db, k->blend_seen_cut, k->autokey, skey, k->echosync, sbpm, spk_notches(&k->spk), k->spk.warns, k_root_names[k->vp.root], k_scale_names[k->vp.scale], k->playing, pos_s,
                      dur_s, s ? s->lib_index : -1, k->lib ? k->lib->count : 0, k->status_loading, k->mic_clash,
                      k->mic_clash_muted, k->mute_req, k->web_cdg_seen, k->score_id, k->score, k->score_tune, k->score_words,
                      k->score_best, k->score_new, name, msg, queue, queue_secs(k));
@@ -1161,7 +1166,7 @@ static int free_retired(kar_t *k)
 static void dec_stop(kar_t *k)
 {
     if (!k->dec_active) return;
-    drmp3_uninit(&k->mp3);
+    kar_dec_close(&k->mp3);
     free(k->mp3_buf);
     k->mp3_buf = NULL;
     k->dec_active = 0;
@@ -1404,7 +1409,7 @@ static void kj_stop(kar_t *k)
 {
     kf_free(k->kj);
     k->kj = NULL;
-    if (k->kj_buf) { drmp3_uninit(&k->kj_mp3); free(k->kj_buf); k->kj_buf = NULL; }
+    if (k->kj_buf) { kar_dec_close(&k->kj_mp3); free(k->kj_buf); k->kj_buf = NULL; }
 }
 
 /* start listening to library entry i from its file; a file that can't be read gets no key */
@@ -1419,11 +1424,11 @@ static void key_start_file(kar_t *k, int i)
     char err[80];
     int ok = kar_song_files(e, &mp3, &mp3_len, &cdg, &cdg_len, err, sizeof(err)) == 0;
     free(cdg);
-    if (ok && !drmp3_init_memory(&k->kj_mp3, mp3, mp3_len, NULL)) ok = 0;
+    if (ok && !kar_dec_open(&k->kj_mp3, mp3, mp3_len)) ok = 0;
     else if (ok) {
         k->kj_buf = mp3;
         mp3 = NULL;
-        if (k->kj_mp3.channels < 1 || k->kj_mp3.channels > 2 || !(k->kj = kf_new((int)k->kj_mp3.sampleRate))) ok = 0;
+        if (!(k->kj = kf_new(k->kj_mp3.rate))) ok = 0;
     }
     free(mp3);
     if (!ok) {
@@ -1468,9 +1473,9 @@ static int key_step(kar_t *k)
         fin = k->kj_pos >= total;
     } else {
         for (int budget = DECODE_STEP; budget > 0;) {
-            const drmp3_uint64 got = drmp3_read_pcm_frames_s16(&k->kj_mp3, DECODE_CHUNK, k->kj_in);
+            const uint64_t got = kar_dec_read(&k->kj_mp3, DECODE_CHUNK, k->kj_in);
             if (!got) { fin = 1; break; }
-            kf_push(k->kj, k->kj_in, (int)got, (int)k->kj_mp3.channels);
+            kf_push(k->kj, k->kj_in, (int)got, k->kj_mp3.channels);
             budget -= (int)got;
         }
     }
@@ -1528,26 +1533,19 @@ static void do_load(kar_t *k, int idx, int autoplay)
         set_status(k, 0, "%s", err);
         return;
     }
-    if (!drmp3_init_memory(&k->mp3, mp3, mp3_len, NULL)) {
+    if (!kar_dec_open(&k->mp3, mp3, mp3_len)) {
         free(mp3);
         free(cdg);
         set_status(k, 0, "Can't decode %s", e->name);
         return;
     }
-    if (k->mp3.channels < 1 || k->mp3.channels > 2 || k->mp3.sampleRate < 8000 || k->mp3.sampleRate > 96000) {
-        drmp3_uninit(&k->mp3);
-        free(mp3);
-        free(cdg);
-        set_status(k, 0, "Unsupported MP3 %s", e->name);
-        return;
-    }
-    drmp3_uint64 src_frames = drmp3_get_pcm_frame_count(&k->mp3);
-    double est = (double)src_frames * KAR_SR / (double)k->mp3.sampleRate;
+    const uint64_t src_frames = k->mp3.frames;
+    double est = (double)src_frames * KAR_SR / (double)k->mp3.rate;
     if (est < 1.0 || est > 3.0 * 3600.0 * KAR_SR) {
-        drmp3_uninit(&k->mp3);
+        kar_dec_close(&k->mp3);
         free(mp3);
         free(cdg);
-        set_status(k, 0, "Bad MP3 length %s", e->name);
+        set_status(k, 0, "Bad audio length %s", e->name);
         return;
     }
     kar_song *s = calloc(1, sizeof(*s));
@@ -1555,7 +1553,7 @@ static void do_load(kar_t *k, int idx, int autoplay)
     if (s) s->pcm = malloc((size_t)cap * 2 * sizeof(int16_t));
     if (!s || !s->pcm) {
         if (s) free(s);
-        drmp3_uninit(&k->mp3);
+        kar_dec_close(&k->mp3);
         free(mp3);
         free(cdg);
         set_status(k, 0, "Out of memory for %s", e->name);
@@ -1579,8 +1577,8 @@ static void do_load(kar_t *k, int idx, int autoplay)
     s->best = best_of(k, e->path, e->bytes);
     s->gen = ++k->gen_next ? k->gen_next : ++k->gen_next;
     s->autoplay = autoplay;
-    s->src_rate = (int)k->mp3.sampleRate;
-    s->src_channels = (int)k->mp3.channels;
+    s->src_rate = k->mp3.rate;
+    s->src_channels = k->mp3.channels;
     snprintf(s->name, sizeof(s->name), "%s", e->name);
     atomic_store_explicit(&s->frames_total, (uint32_t)est, memory_order_relaxed);
     rs_init(&k->rs, s->src_rate, KAR_SR);
@@ -1608,7 +1606,7 @@ static void dec_step(kar_t *k)
     uint32_t ready = atomic_load_explicit(&s->frames_ready, memory_order_relaxed);
     int budget = DECODE_STEP;
     while (budget > 0) {
-        drmp3_uint64 got = drmp3_read_pcm_frames_s16(&k->mp3, DECODE_CHUNK, k->dec_in);
+        const uint64_t got = kar_dec_read(&k->mp3, DECODE_CHUNK, k->dec_in);
         int n = (int)got;
         if (n <= 0) {
             int w = rs_finish(&k->rs, k->dec_out, k->dec_out_cap);

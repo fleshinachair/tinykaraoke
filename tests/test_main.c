@@ -19,6 +19,9 @@
 #include "cdg.h"
 #define LYR_TEST_MAX 20000
 #include "library.h"
+#include "decoder.h"
+#include "ustar.h"
+#include "ustar_cdg.h"
 #include "limiter.h"
 #include "resample.h"
 #include "vocal.h"
@@ -1258,8 +1261,21 @@ static void test_blend(void)
     b.boost_max = BLEND_SPEAKER_DB;                                    /* speaker mode: boost capped */
     blend_run(&b, 1, 5.0f, music, 300.0f, 2.512e-3f, 1, &ph);
     CHECK(fabsf(b.gain_db - BLEND_SPEAKER_DB) < 0.1f, "speaker mode: a quiet voice gets only +%.0f dB (%.1f)", BLEND_SPEAKER_DB, b.gain_db);
+    b.cut_max = BLEND_SPEAKER_CUT_DB;                                  /* ... and the music takes the rest */
+    blend_run(&b, 1, 5.0f, music, 300.0f, 2.512e-3f, 1, &ph);
+    CHECK(fabsf(b.gain_db - BLEND_SPEAKER_DB) < 0.1f && fabsf(b.music_db + 9.0f) < 1.0f,
+          "speaker mode: voice +%.0f and the music %.1f dB (want ~-9: the voice 6 dB over the music)", b.gain_db, b.music_db);
+    blend_run(&b, 1, 5.0f, music, 300.0f, 1e-8f, 0, &ph);            /* a pause: holds */
+    CHECK(fabsf(b.music_db + 9.0f) < 1.0f, "between phrases the music cut holds (%.1f)", b.music_db);
+    blend_run(&b, 1, 12.0f, music, 300.0f, 0.0398f, 1, &ph);         /* a loud voice (-14 dB): no boost, the music still gives way */
+    CHECK(fabsf(b.music_db + BLEND_SPEAKER_FLOOR_DB) < 0.5f, "speaker mode: the music is always %.0f dB down while singing (%.1f)",
+          BLEND_SPEAKER_FLOOR_DB, b.music_db);
+    blend_run(&b, 1, 12.0f, music, 300.0f, 1.0e-6f, 1, &ph);         /* a whisper: the cut is limited */
+    CHECK(b.music_db >= -BLEND_SPEAKER_CUT_DB - 0.01f, "the music cut is limited to %.0f dB (%.1f)", BLEND_SPEAKER_CUT_DB, b.music_db);
+    b.cut_max = 0.0f;
     b.boost_max = BLEND_RANGE_DB;
-    blend_run(&b, 1, 6.0f, 0.0f, 300.0f, 2.512e-3f, 1, &ph);         /* the song ends: back to 0 */
+    blend_run(&b, 1, 12.0f, 0.0f, 300.0f, 2.512e-3f, 1, &ph);        /* the song ends: back to 0 */
+    CHECK(fabsf(b.music_db) < 0.01f, "off speaker mode the music isn't cut (%.2f)", b.music_db);
     CHECK(fabsf(b.gain_db) < 0.5f, "no music: home to 0 dB (%.1f)", b.gain_db);
 
     /* room for the words: the 2.5 kHz band dips 4 dB while singing, the bass doesn't */
@@ -1679,11 +1695,13 @@ static void test_pads(void)
     rt_get(k, "pads", pb, sizeof(pb));
     sscanf(pb, "%f|%d|%d", &db, &clip, &gate);
     CHECK(db > -17.0f && db < -12.0f && clip == 0 && gate == -1, "mic -14.7 dBFS: %s", pb);
-    {   /* 11 fields; the last, the feedback warnings, is 0 for a square wave (it has harmonics) */
+    {   /* 12 fields; the feedback warnings (11th) are 0 for a square wave (it has harmonics), the music's cut (12th) 0 */
         int bars = 0;
         for (const char *c = pb; *c; c++) bars += *c == '|';
         const char *lastf = strrchr(pb, '|');
-        CHECK(bars == 10 && lastf && atoi(lastf + 1) == 0, "pads: 11 fields, no warnings (%s)", pb);
+        const char *warnf = lastf;
+        for (const char *c = lastf - 1; c > pb; c--) if (*c == '|') { warnf = c; break; }
+        CHECK(bars == 11 && lastf && atoi(warnf + 1) == 0 && atof(lastf + 1) == 0.0, "pads: 12 fields, no warnings (%s)", pb);
     }
     mic[10] = 32767;
     rt_render(k, mic, out, 128);
@@ -1998,14 +2016,118 @@ static void test_queue(void)
     kar_destroy(k);
 }
 
-static void test_real_songs(void)
+/* ================================================================ UltraStar + audio formats */
+static void test_ustar(void)
 {
-    kar_t *k = kar_create("testdata", NULL, 0);
+    printf("ultrastar, audio formats\n");
+    /* the parser */
+    {
+        const char *txt = "\xEF\xBB\xBF#TITLE:Caf\xC3\xA9\r\n#ARTIST:A\r\n#MP3:x.mp3\r\n#BPM:120,5\r\n#GAP:1000\r\n"
+                          ": 0 4 0 Hel\r\n* 4 4 2 lo\r\nF 8 2 0 la\r\n- 12\r\n: 12 4 -3 bye\r\nE\r\n";
+        char err[80];
+        ustar_song *u = ustar_parse((const uint8_t *)txt, strlen(txt), err, sizeof(err));
+        CHECK(u != NULL, "parses (BOM, CRLF, comma BPM): %s", err);
+        if (u) {
+            CHECK(u->n_notes == 4 && u->n_lines == 2, "4 notes in 2 lines (%d, %d)", u->n_notes, u->n_lines);
+            CHECK(u->notes[0].t0 == 1000, "the first note at GAP: %u ms", u->notes[0].t0);
+            CHECK(u->notes[1].kind == USN_GOLDEN && u->notes[2].kind == USN_FREE && u->notes[3].pitch == -3, "golden, freestyle, negative pitch");
+            CHECK(fabs(u->bpm - 120.5) < 1e-6, "comma decimal BPM: %f", u->bpm);
+            CHECK(ustar_note_at(u, 1100) == 0 && ustar_note_at(u, 500) == -1, "the note being sung");
+            size_t n;
+            uint8_t *cdg = ustar_make_cdg(u, &n);
+            CHECK(cdg && n > 3 * 300 * 24 && n % 24 == 0, "CD+G made: %zu bytes", n);
+            free(cdg);
+            ustar_free(u);
+        }
+        const char *rel = "#TITLE:T\n#ARTIST:A\n#MP3:x.mp3\n#BPM:120\n#RELATIVE:YES\n: 0 4 0 a\nE\n";
+        CHECK(ustar_parse((const uint8_t *)rel, strlen(rel), err, sizeof(err)) == NULL && strstr(err, "RELATIVE"), "RELATIVE is refused: %s", err);
+        char out[32];
+        ustar_fold_ascii("Caf\xC3\xA9 \xE2\x80\x99n", out, sizeof(out));
+        CHECK(strcmp(out, "Cafe 'n") == 0, "accents and curly quotes fold: '%s'", out);
+    }
+    /* the decoders */
+    {
+        static const char *const f[] = { "tests/fixtures/ustar/Ogg Song/audio.ogg", "tests/fixtures/ustar/Wav Song/audio.wav",
+                                         "tests/fixtures/ustar/Flac Song/audio.flac" };
+        static const int kind[] = { KAR_DEC_OGG, KAR_DEC_WAV, KAR_DEC_FLAC }, ch[] = { 2, 1, 1 }, rate[] = { 44100, 11025, 22050 };
+        for (int i = 0; i < 3; i++) {
+            uint8_t *b;
+            size_t len;
+            CHECK(kar_read_file(f[i], &b, &len, 1u << 24) == 0, "reads %s", f[i]);
+            kar_dec d;
+            CHECK(kar_dec_open(&d, b, len), "opens %s", f[i]);
+            CHECK(d.kind == kind[i] && d.channels == ch[i] && d.rate == rate[i], "%s: kind %d, %d ch, %d Hz", f[i], d.kind, d.channels, d.rate);
+            static int16_t pcm[4096 * 2];
+            uint64_t tot = 0, got;
+            long peak = 0;
+            while ((got = kar_dec_read(&d, 4096, pcm)) > 0) {
+                tot += got;
+                for (uint64_t j = 0; j < got * (uint64_t)d.channels; j++) peak = labs(pcm[j]) > peak ? labs(pcm[j]) : peak;
+            }
+            CHECK(tot == (uint64_t)rate[i] * 3 && d.frames == tot, "%s: %llu frames (want %d), says %llu", f[i], (unsigned long long)tot, rate[i] * 3, (unsigned long long)d.frames);
+            CHECK(peak > 5000, "%s: it has sound (peak %ld)", f[i], peak);
+            kar_dec_close(&d);
+            free(b);
+        }
+        kar_dec d;
+        const uint8_t junk[64] = { 'O', 'g', 'g', 'S', 1, 2, 3 };
+        CHECK(!kar_dec_open(&d, junk, sizeof(junk)), "a broken Ogg is refused, not crashed on");
+    }
+    /* the library */
+    const char *dirs[] = { "tests/fixtures/ustar" };
+    kar_library *lib = kar_library_scan(dirs, 1);
+    CHECK(lib && lib->count == 5, "5 UltraStar songs (%d): the chart without #BPM and README.txt aren't", lib ? lib->count : -1);
+    if (!lib || lib->count != 5) { kar_library_free(lib); return; }
+    const char *want[] = { "Fixture - Flac Song", "Fixture - Named Mp3", "Fixture - Ogg Song", "Fixture - Wav Song", "Zipped Song" };
+    for (int i = 0; i < 5; i++) {
+        CHECK(strcmp(lib->e[i].name, want[i]) == 0, "song %d is '%s' (want '%s')", i, lib->e[i].name, want[i]);
+        uint8_t *a, *g;
+        size_t al, gl;
+        char err[80] = "";
+        CHECK(kar_song_files(&lib->e[i], &a, &al, &g, &gl, err, sizeof(err)) == 0 && al > 1000 && gl > 3 * 300 * 24, "'%s' loads: %s", want[i], err);
+        free(a);
+        free(g);
+    }
+    CHECK(lib->e[4].kind == KAR_KIND_ZIP && lib->e[0].kind == KAR_KIND_USTAR && lib->e[1].kind == KAR_KIND_USTAR, "kinds: loose chart, zip");
+    CHECK(lib->skipped_mp3 == 0, "no .mp3 counted as missing its .cdg (%d)", lib->skipped_mp3);
+    kar_library_free(lib);
+    /* the engine plays each, with its lyrics */
+    kar_t *k = kar_create("build/ustar", "tests/fixtures/ustar", 0);
+    drain(k);
+    for (int i = 0; i < 5; i++) {
+        char key[16], name[128];
+        snprintf(key, sizeof(key), "%d", i);
+        rt_set(k, "cue", key);
+        drain(k);
+        snprintf(key, sizeof(key), "song:%d", i);
+        rt_get(k, key, name, sizeof(name));
+        const float dur = status_f(k, 3);
+        CHECK(fabsf(dur - 3.0f) < 0.1f, "%s decodes to %.2f s (want 3)", name, dur);
+        static int16_t out[512];
+        rt_set(k, "seek", "1.5");
+        rt_set(k, "transport", "play");
+        long peak = 0;
+        for (int j = 0; j < 40; j++) {
+            rt_render(k, NULL, out, 128);
+            kar_worker_step(k);
+            for (int q = 0; q < 256; q++) peak = labs(out[q]) > peak ? labs(out[q]) : peak;
+        }
+        CHECK(peak > 1000, "%s plays (peak %ld)", name, peak);
+        static char lyr[LYR_TEST_MAX];
+        CHECK(rt_get(k, "lyrics", lyr, sizeof(lyr)) > 0 && strstr(lyr, "|1|"), "%s: the lyrics are drawn (%.20s)", name, lyr);
+        rt_set(k, "transport", "stop");
+    }
+    kar_destroy(k);
+}
+
+static void test_real_songs(const char *data_dir, const char *songs_dir, const char *what, int ustar)
+{
+    kar_t *k = kar_create(data_dir, songs_dir, 0);
     drain(k);
     char b[256];
     int n = rt_get(k, "song_count", b, sizeof(b)) > 0 ? atoi(b) : 0;
-    if (n == 0) { printf("testdata/songs: none (skipped; see tools/ustar2mp3g.py)\n"); kar_destroy(k); return; }
-    printf("testdata/songs: %d\n", n);
+    if (n == 0) { printf("%s: none (skipped)\n", what); kar_destroy(k); return; }
+    printf("%s: %d\n", what, n);
     for (int i = 0; i < n; i++) {
         char key[16];
         snprintf(key, sizeof(key), "%d", i);
@@ -2025,7 +2147,7 @@ static void test_real_songs(void)
         CHECK(dur > 30.0f, "%s decoded to %.1f s", name, dur);
         {   /* the count-in to the first line (10-15 s in): all 8 pads, then 1; nothing over the title card */
             int seen8 = 0, seen1 = 0, at0 = -1;
-            for (int h = 0; h < 40; h++) {
+            for (int h = 0; h < (ustar ? 60 : 40); h++) {
                 char sk[16], pb[96];
                 snprintf(sk, sizeof(sk), "%.1f", h ? 4.0 + h * 0.3 : 0.0);
                 rt_set(k, "seek", sk);
@@ -2039,9 +2161,11 @@ static void test_real_songs(void)
                 seen8 |= cue == 8;
                 seen1 |= cue == 1;
             }
-            CHECK(at0 == 0 && seen8 && seen1, "%s: count-in (at 0 s %d, saw 8 %d, saw 1 %d)", name, at0, seen8, seen1);
+            /* a disc sings its first line 10-15 s in; an UltraStar song may start within seconds (no room to
+             * count in): then only a count-in that starts has to finish */
+            CHECK(at0 == 0 && (ustar ? seen8 == seen1 : seen8 && seen1), "%s: count-in (at 0 s %d, saw 8 %d, saw 1 %d)", name, at0, seen8, seen1);
             char pb[96];
-            rt_set(k, "seek", "3");                        /* the title card coloured in at ~1.3 s: not a sung line */
+            rt_set(k, "seek", ustar ? "0.5" : "3");        /* the title card coloured in at ~1.3 s: not a sung line */
             rt_render(k, NULL, out, 128);
             drain(k);
             rt_get(k, "pads", pb, sizeof(pb));
@@ -2116,7 +2240,9 @@ int main(void)
     test_keys_engine();
     test_score();
     test_queue();
-    test_real_songs();
+    test_ustar();
+    test_real_songs("testdata", NULL, "testdata/songs", 0);       /* tools/ustar2mp3g.py makes these */
+    test_real_songs("build/real_ustar", "testdata/ustar", "testdata/ustar", 1);   /* UltraStar folders from the free packs */
     printf("%d checks, %d failed\n", g_checks, g_fails);
     return g_fails ? 1 : 0;
 }

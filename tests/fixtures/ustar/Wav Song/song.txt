@@ -1,0 +1,11 @@
+#TITLE:Wav Song
+#ARTIST:Fixture
+#AUDIO:audio.wav
+#BPM:120
+#GAP:200
+: 0 4 0 Tiny
+: 4 4 2 Song
+- 12
+: 12 4 4 Test
+: 16 6 5 chart
+E

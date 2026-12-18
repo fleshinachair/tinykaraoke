@@ -9,6 +9,13 @@ TinyKaraoke plays MP3+G today. This is where it could go next. Order is a plan, 
 - [x] Version bumped, tagged, `TinyKaraoke.tar.gz` attached to the [release](https://github.com/fleshinachair/tinykaraoke/releases/tag/v0.1.0), on-device help added.
 - [x] Audio-thread cost measured on a Move: about 0.5 ms of CPU per 2.9 ms block, worst 1.1 ms.
 
+## 0.1.1: released (2026-12-18)
+
+- [x] **UltraStar songs play** (`.txt` + `.mp3`/`.ogg`/`.wav`/`.flac`, loose or in a `.zip`): the lyrics are drawn from the chart. Tried on real songs from the free packs. Still to do: score by the chart's notes, a guide line, the browser Import for them, `RELATIVE` charts, duets.
+- [x] Ogg Vorbis, WAV and FLAC decoders (for UltraStar audio).
+- [x] Speaker mode: the voice sits 6 dB over the track (the track gives way, never the voice's feedback margin); the Mix label and the web button show the track's cut.
+- [x] Preset pads are full-bright colours; the chosen one is white.
+
 ## Next
 
 - [ ] **Schwung catalog:** [pull request open](https://github.com/charlesvestal/schwung/pull/763); once it is merged, update the README install steps to use the catalog.
@@ -21,11 +28,23 @@ All of these keep the device doing what it does now (decode on the worker, lyric
 
 | Format | What it adds | Notes |
 |---|---|---|
-| **UltraStar** (`.txt` + audio) | Syllable-timed lyrics **and the melody**, so the score can tell a right note from a wrong note, and a guide line can be shown | The best fit: the parser already exists in `tools/ustar2mp3g.py`. Lots of freely licensed songs |
-| **Other audio next to a `.cdg`** (`.ogg`, `.flac`, `.wav`) | MP3+G collections that aren't MP3 | Small decoders (`dr_flac`, `dr_wav`, `stb_vorbis`), same pipeline |
+| **UltraStar** (`.txt` + audio) | Syllable-timed lyrics **and the melody**, so the score can tell a right note from a wrong note, and a guide line can be shown | Plays since 0.1.1 (the lyrics are made from the chart); the notes aren't used for scoring yet. Lots of freely licensed songs |
+| **Other audio next to a `.cdg`** (`.ogg`, `.flac`, `.wav`) | MP3+G collections that aren't MP3 | The decoders are in (0.1.1, used for UltraStar); the library scan doesn't pair them with a `.cdg` yet |
 | **LRC** (`.lrc` next to any audio) | Timed lyrics for ordinary songs, line by line (or word by word in "enhanced" LRC) | Needs a text lyric screen on the OLED (the font is there) and in the browser |
 | **MIDI karaoke** (`.kar` / `.mid`) | The huge MIDI karaoke archives | Needs a software synth on the worker (a small MIT sampler such as TinySoundFont plus a soundfont). Lyrics and timing come with the file. Sounds only as good as the soundfont |
 | **Karafun `.kfn`, video (`.mp4`) karaoke** | | Not planned: proprietary or encrypted (`.kfn`), or needs video |
+
+## 0.2+: SingStar-style singing game (needs UltraStar songs, which carry the melody)
+
+Once songs carry a target note per syllable, the module can do what the classic singing games do. All of this is on the Move's screen, the pads and the browser remote; none of it needs the internet.
+
+- **Pitch bars:** the song's notes scroll past with your voice drawn against them, so you can see where to go.
+- **Per-note scoring:** your pitch against the target note, with bonus for golden notes, and freestyle and rap sections not judged on pitch. The score card says "right note", not just "in the key".
+- **Difficulty:** easy, medium and hard tolerance for how close counts.
+- **Stars and rank** at the end of a song, as well as the number (and the best score kept per song, as now).
+- **Guide vocals** on or off, for songs that come with a separate vocals track.
+- **Party modes:** pass the mic between singers, duets (the `P1`/`P2` parts in UltraStar files), and a medley of song snippets. Two singers at once needs two mic inputs (the built-in mic plus line in): *research*.
+- Not planned: playing SingStar's own song packages. Their audio and notes are in Sony's protected format, so use UltraStar songs (a community format built around the same idea) instead.
 
 ## 0.3: bring your own MP3s (feasible, as a PC-side tool)
 

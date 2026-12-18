@@ -766,9 +766,9 @@ function onParams(params) {
   if (speakerOn) $("howl").hidden = true;
   if (s.blend !== undefined) {
     blendOn = s.blend === "1";
-    var bd = Number(s.blendDb || 0);
+    var bd = Number(s.blendDb || 0), bc = Number(s.blendCut || 0);
     $("blend").className = blendOn ? "on" : "";
-    $("blend").textContent = blendOn ? "Auto blend" + (bd ? " · voice " + (bd > 0 ? "+" : "") + bd + " dB" : " on") : "Auto blend";
+    $("blend").textContent = blendOn ? "Auto blend" + (bd || bc ? " · voice " + (bd > 0 ? "+" : "") + bd + " dB" + (bc ? ", track " + bc + " dB" : "") : " on") : "Auto blend";
     $("blend").setAttribute("aria-pressed", String(blendOn));
   }
   if (s.autokey !== undefined) {

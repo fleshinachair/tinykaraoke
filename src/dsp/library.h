@@ -3,9 +3,10 @@
  * Song library and song files. WORKER THREAD ONLY: everything here does file
  * I/O and allocates.
  *
- * A song is either an MP3+G .zip (an .mp3 and a .cdg inside) or a loose
- * .mp3 with a .cdg of the same name beside it (extension case ignored).
- * Folders are scanned up to KAR_SCAN_DEPTH levels deep.
+ * A song is an MP3+G .zip (an .mp3 and a .cdg inside), a loose .mp3 with a .cdg of the
+ * same name beside it (extension case ignored), or an UltraStar .txt with the audio it names
+ * (MP3, Ogg, WAV or FLAC) beside it, loose or in a .zip. UltraStar songs get their CD+G made
+ * for them (ustar_cdg.c). Folders are scanned up to KAR_SCAN_DEPTH levels deep.
  */
 #ifndef TINYKARAOKE_LIBRARY_H
 #define TINYKARAOKE_LIBRARY_H
@@ -21,21 +22,21 @@
 #define KAR_MAX_FILE   (64u << 20)   /* largest song file we read (64 MB) */
 #define KAR_LIST_MAX   49152         /* bytes of song names offered to the Remote UI (64 KB param buffer) */
 
-enum { KAR_KIND_ZIP = 0, KAR_KIND_LOOSE = 1 };
+enum { KAR_KIND_ZIP = 0, KAR_KIND_LOOSE = 1, KAR_KIND_USTAR = 2 };
 
 typedef struct {
     char    name[KAR_NAME_MAX];      /* file name without extension: usually "Artist - Title" */
-    char    path[KAR_PATH_MAX];      /* .zip, or the .mp3 of a loose pair */
-    char    cdg_path[KAR_PATH_MAX];  /* loose pairs only */
+    char    path[KAR_PATH_MAX];      /* .zip, the .mp3 of a loose pair, or an UltraStar .txt */
+    char    cdg_path[KAR_PATH_MAX];  /* loose pairs: the .cdg; UltraStar: its audio file */
     uint8_t kind;
-    uint32_t bytes;                  /* the .zip's (or the .mp3's) size: a changed file is a new song */
+    uint32_t bytes;                  /* the .zip's (or the .mp3's; UltraStar: .txt + audio) size: a changed file is a new song */
 } kar_entry;
 
 #define KAR_KEY_UNKNOWN (-2)         /* kar_library.keys: not found yet; -1 no clear key; 0..23 (keyfind.h) */
 
 typedef struct {
     int        count;
-    int        skipped_mp3;          /* loose .mp3 files without a .cdg */
+    int        skipped_mp3;          /* loose .mp3 files with neither a .cdg nor an UltraStar chart */
     kar_entry *e;
     char      *list;                 /* names as JSON-string content joined by an escaped newline, built at scan time */
     int        list_len;
@@ -46,7 +47,8 @@ typedef struct {
 kar_library *kar_library_scan(const char *const *dirs, int ndirs);
 void         kar_library_free(kar_library *lib);
 
-/* Read a song's two files into heap buffers (free with free()). Returns 0, or -1 with err set. */
+/* Read a song's audio (whatever format: kar_dec sniffs it) and its CD+G into heap buffers (free
+ * with free()). Returns 0, or -1 with err set. */
 int kar_song_files(const kar_entry *e, uint8_t **mp3, size_t *mp3_len,
                    uint8_t **cdg, size_t *cdg_len, char *err, int errlen);
 

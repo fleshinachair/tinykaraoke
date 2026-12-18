@@ -2,8 +2,8 @@
     "id": "tinykaraoke",
     "name": "TinyKaraoke",
     "abbrev": "KAR",
-    "version": "0.1.0",
-    "description": "MP3+G karaoke player with a live vocal chain: plays .zip (MP3+G) songs or .mp3 + .cdg pairs, sings through polish, pitch tune, harmony, echo and reverb from TinyVoice, and mixes your voice with the backing track. Jog to pick a song, 8 knobs for the voice.",
+    "version": "0.1.1",
+    "description": "Karaoke player with a live vocal chain: plays MP3+G (.zip, or .mp3 + .cdg pairs) and UltraStar songs (.txt chart + .mp3/.ogg/.wav/.flac), sings through polish, pitch tune, harmony, echo and reverb from TinyVoice, and mixes your voice with the backing track. Jog to pick a song, 8 knobs for the voice.",
     "author": "Mat Taylor",
     "component_type": "overtake",
     "ui": "ui.js",
@@ -13,8 +13,8 @@
     "assets": {
         "path": "songs",
         "label": "Karaoke songs",
-        "extensions": [".zip", ".mp3", ".cdg"],
+        "extensions": [".zip", ".mp3", ".cdg", ".txt", ".ogg", ".wav", ".flac"],
         "optional": true,
-        "description": "MP3+G karaoke: a .zip holding an .mp3 and a .cdg, or an .mp3 and a .cdg with the same name. Songs in /data/UserData/UserLibrary/Karaoke/ are found too. Press Shift + Menu on the Move to rescan."
+        "description": "MP3+G karaoke: a .zip holding an .mp3 and a .cdg, or an .mp3 and a .cdg with the same name. UltraStar: the chart (.txt) and the audio it names (.mp3, .ogg, .wav or .flac) in one folder, or both in a .zip. Songs in /data/UserData/UserLibrary/Karaoke/ are found too. Press Shift + Menu on the Move to rescan."
     }
 }

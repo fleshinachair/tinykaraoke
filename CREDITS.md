@@ -7,6 +7,13 @@ TinyKaraoke is (c) 2026 Mathew Taylor, GPL-3.0-only (see LICENSE).
   vendored unmodified in `src/tv/`.
 - **dr_mp3** v0.7.4 by David Reid, public domain or MIT-0, based on minimp3 by lieff (CC0):
   MP3 decoding. https://github.com/mackron/dr_libs
+- **dr_wav** and **dr_flac** (mackron/dr_libs, development snapshot of 2026-11-26, commit dfbebc36e7), public domain or MIT-0:
+  WAV and FLAC decoding. https://github.com/mackron/dr_libs
+- **stb_vorbis** 1.25 by Sean Barrett (nothings/stb, commit 21866938dc), public domain or MIT: Ogg Vorbis
+  decoding. One local change: a page with an absurd granule position is treated as "position unknown" instead
+  of failing the file (found on a real song), marked "TinyKaraoke patch" in `src/third_party/stb_vorbis.c`.
+- **Aileron** (by "dot colon"; the font Pillow bundles as its default), CC0: the lyric font for UltraStar songs. Only glyph bitmaps
+  made from it by `tools/make_font.py` are kept, in `src/dsp/ustar_font.h`.
 - **miniz** 3.0.2 by Rich Geldreich and contributors, MIT (`src/third_party/LICENSE.miniz`):
   reading .zip files. https://github.com/richgel999/miniz
 - **Schwung plugin API** (`src/host/plugin_api_v1.h`) (c) 2025-2026 Charles Vestal, MIT:

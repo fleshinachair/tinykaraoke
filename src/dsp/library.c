@@ -1,6 +1,8 @@
 /* Copyright (c) 2026 Mathew Taylor — Licensed under GPL-3.0-only */
 #include "library.h"
 #include "miniz.h"
+#include "ustar.h"
+#include "ustar_cdg.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -77,6 +79,55 @@ static int join(char *out, size_t cap, const char *dir, const char *name)
     return n > 0 && (size_t)n < cap;
 }
 
+/* An UltraStar chart names[ti]: add it if its audio is in the folder. Returns the audio's index, or -1. */
+static int scan_ustar(scan_t *s, const char *dir, char **names, int nn, int ti)
+{
+    char tpath[KAR_PATH_MAX];
+    if (!join(tpath, sizeof(tpath), dir, names[ti])) return -1;
+    struct stat st;
+    if (stat(tpath, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 || (size_t)st.st_size > USTAR_MAX_FILE) return -1;
+    uint8_t *buf;
+    size_t len;
+    if (kar_read_file(tpath, &buf, &len, USTAR_MAX_FILE) != 0) return -1;
+    ustar_hdr h;
+    const int ok = ustar_header(buf, len, &h);
+    free(buf);
+    if (!ok) return -1;
+    const char *want = strrchr(h.audio, '/');                  /* the audio sits beside the chart: drop any folder */
+    want = want ? want + 1 : h.audio;
+    const char *bs = strrchr(want, '\\');
+    want = bs ? bs + 1 : want;
+    int au = -1;
+    for (int j = 0; j < nn && au < 0; j++)
+        if (kar_strcasecmp(names[j], want) == 0) au = j;
+    if (au < 0) {                                              /* named .mp3 but shipped as .ogg, and the like */
+        char stem[KAR_NAME_MAX * 2];
+        stem_of(want, stem, sizeof(stem));
+        static const char *const ext[] = { ".ogg", ".mp3", ".flac", ".wav" };
+        for (int x = 0; x < 4 && au < 0; x++)
+            for (int j = 0; j < nn && au < 0; j++) {
+                char other[KAR_NAME_MAX * 2];
+                if (kar_has_ext(names[j], ext[x])) {
+                    stem_of(names[j], other, sizeof(other));
+                    if (kar_strcasecmp(stem, other) == 0) au = j;
+                }
+            }
+    }
+    if (au < 0) return -1;
+    char apath[KAR_PATH_MAX];
+    struct stat sa;
+    if (!join(apath, sizeof(apath), dir, names[au]) || stat(apath, &sa) != 0 || !S_ISREG(sa.st_mode)) return -1;
+    kar_entry *e = push_entry(s);
+    if (!e) return au;
+    e->kind = KAR_KIND_USTAR;
+    e->bytes = (uint32_t)st.st_size + (uint32_t)sa.st_size;
+    if (h.artist[0] && h.title[0]) snprintf(e->name, sizeof(e->name), "%s - %s", h.artist, h.title);
+    else stem_of(names[ti], e->name, sizeof(e->name));
+    snprintf(e->path, sizeof(e->path), "%s", tpath);
+    snprintf(e->cdg_path, sizeof(e->cdg_path), "%s", apath);
+    return au;
+}
+
 static void scan_dir(scan_t *s, const char *dir, int depth)
 {
     DIR *d = opendir(dir);
@@ -101,7 +152,14 @@ static void scan_dir(scan_t *s, const char *dir, int depth)
     }
     closedir(d);
 
+    /* UltraStar charts first: the audio they name is theirs, not a loose .mp3 missing its .cdg */
+    char *claimed = calloc((size_t)(nn ? nn : 1), 1);
     char path[KAR_PATH_MAX];
+    for (int i = 0; i < nn && claimed; i++) {
+        if (!kar_has_ext(names[i], ".txt")) continue;
+        const int au = scan_ustar(s, dir, names, nn, i);
+        if (au >= 0) claimed[au] = 1;
+    }
     for (int i = 0; i < nn; i++) {
         const char *nm = names[i];
         if (!join(path, sizeof(path), dir, nm)) continue;
@@ -127,7 +185,7 @@ static void scan_dir(scan_t *s, const char *dir, int depth)
                 stem_of(names[j], other, sizeof(other));
                 if (kar_strcasecmp(stem, other) == 0) found = j;
             }
-            if (found < 0) { s->skipped++; continue; }
+            if (found < 0) { if (!claimed || !claimed[i]) s->skipped++; continue; }
             kar_entry *e = push_entry(s);
             if (!e) break;
             e->kind = KAR_KIND_LOOSE;
@@ -139,6 +197,7 @@ static void scan_dir(scan_t *s, const char *dir, int depth)
     }
     for (int i = 0; i < nn; i++) free(names[i]);
     free(names);
+    free(claimed);
 }
 
 static int cmp_entry(const void *a, const void *b)
@@ -226,6 +285,66 @@ static int zip_extract(mz_zip_archive *z, int idx, uint8_t **out, size_t *len)
     return 0;
 }
 
+/* The CD+G for an UltraStar chart (and what's wrong with it, if it can't be used). */
+static int ustar_cdg_of(const uint8_t *txt, size_t txt_len, uint8_t **cdg, size_t *cdg_len, char *err, int errlen)
+{
+    char why[80] = "";
+    ustar_song *u = ustar_parse(txt, txt_len, why, sizeof(why));
+    if (!u) { set_err(err, errlen, why[0] ? why : "can't read the chart"); return -1; }
+    *cdg = ustar_make_cdg(u, cdg_len);
+    ustar_free(u);
+    if (!*cdg) { set_err(err, errlen, "can't make lyrics from the chart"); return -1; }
+    return 0;
+}
+
+static const char *base_of(const char *path)
+{
+    const char *a = strrchr(path, '/'), *b = strrchr(path, '\\');
+    const char *m = a > b ? a : b;
+    return m ? m + 1 : path;
+}
+
+/* An UltraStar chart inside the .zip: 1 and the audio and CD+G, 0 if the zip holds no chart, -1 with err. */
+static int zip_ustar(mz_zip_archive *z, uint8_t **audio, size_t *audio_len, uint8_t **cdg, size_t *cdg_len,
+                     char *err, int errlen)
+{
+    const int n = (int)mz_zip_reader_get_num_files(z);
+    for (int i = 0; i < n; i++) {
+        char nm[512];
+        if (mz_zip_reader_is_file_a_directory(z, (mz_uint)i)) continue;
+        mz_zip_reader_get_filename(z, (mz_uint)i, nm, sizeof(nm));
+        const char *base = base_of(nm);
+        if (base[0] == '.' || strncmp(nm, "__MACOSX/", 9) == 0 || !kar_has_ext(base, ".txt")) continue;
+        mz_zip_archive_file_stat fs;
+        if (!mz_zip_reader_file_stat(z, (mz_uint)i, &fs) || fs.m_uncomp_size > USTAR_MAX_FILE) continue;
+        uint8_t *txt;
+        size_t txt_len;
+        if (zip_extract(z, i, &txt, &txt_len) != 0) continue;
+        ustar_hdr h;
+        const int ok = ustar_header(txt, txt_len, &h);
+        if (!ok) { free(txt); continue; }
+        int ai = -1;
+        for (int j = 0; j < n && ai < 0; j++) {
+            if (mz_zip_reader_is_file_a_directory(z, (mz_uint)j)) continue;
+            char an[512];
+            mz_zip_reader_get_filename(z, (mz_uint)j, an, sizeof(an));
+            if (kar_strcasecmp(base_of(an), base_of(h.audio)) == 0) ai = j;
+        }
+        if (ai < 0) { free(txt); set_err(err, errlen, "the chart's audio isn't in the .zip"); return -1; }
+        const int rc = ustar_cdg_of(txt, txt_len, cdg, cdg_len, err, errlen);
+        free(txt);
+        if (rc != 0) return -1;
+        if (zip_extract(z, ai, audio, audio_len) != 0) {
+            free(*cdg);
+            *cdg = NULL;
+            set_err(err, errlen, "can't unpack the .zip");
+            return -1;
+        }
+        return 1;
+    }
+    return 0;
+}
+
 static int song_zip(const kar_entry *e, uint8_t **mp3, size_t *mp3_len,
                     uint8_t **cdg, size_t *cdg_len, char *err, int errlen)
 {
@@ -235,6 +354,15 @@ static int song_zip(const kar_entry *e, uint8_t **mp3, size_t *mp3_len,
     mz_zip_archive z;
     memset(&z, 0, sizeof(z));
     if (!mz_zip_reader_init_mem(&z, zbuf, zlen, 0)) { free(zbuf); set_err(err, errlen, "not a valid .zip"); return -1; }
+    {
+        *mp3 = *cdg = NULL;
+        const int us = zip_ustar(&z, mp3, mp3_len, cdg, cdg_len, err, errlen);
+        if (us != 0) {
+            mz_zip_reader_end(&z);
+            free(zbuf);
+            return us > 0 ? 0 : -1;
+        }
+    }
     int n = (int)mz_zip_reader_get_num_files(&z);
     int i_mp3 = -1, i_cdg = -1;
     char stem_mp3[512] = "", stem_cdg[512];
@@ -279,6 +407,21 @@ int kar_song_files(const kar_entry *e, uint8_t **mp3, size_t *mp3_len,
     *mp3 = *cdg = NULL;
     *mp3_len = *cdg_len = 0;
     if (e->kind == KAR_KIND_ZIP) return song_zip(e, mp3, mp3_len, cdg, cdg_len, err, errlen);
+    if (e->kind == KAR_KIND_USTAR) {
+        uint8_t *txt;
+        size_t txt_len;
+        if (kar_read_file(e->path, &txt, &txt_len, USTAR_MAX_FILE) != 0) { set_err(err, errlen, "can't read the chart"); return -1; }
+        const int rc = ustar_cdg_of(txt, txt_len, cdg, cdg_len, err, errlen);
+        free(txt);
+        if (rc != 0) return -1;
+        if (kar_read_file(e->cdg_path, mp3, mp3_len, KAR_MAX_FILE) != 0) {
+            free(*cdg);
+            *cdg = NULL;
+            set_err(err, errlen, "can't read the audio");
+            return -1;
+        }
+        return 0;
+    }
     if (kar_read_file(e->path, mp3, mp3_len, KAR_MAX_FILE) != 0) { set_err(err, errlen, "can't read the .mp3"); return -1; }
     if (kar_read_file(e->cdg_path, cdg, cdg_len, KAR_MAX_FILE) != 0) {
         free(*mp3);

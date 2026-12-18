@@ -80,7 +80,7 @@ let lyrRows = [];
 let showLyrics = true;
 
 let speakerOn = false;
-let blendOn = true, blendDb = 0;        /* auto blend, and the voice gain it gives (from "pads") */
+let blendOn = true, blendDb = 0, blendCut = 0;        /* auto blend, and the voice gain it gives (from "pads") */
 let echoSync = true, songBpm = "";       /* echo in time, and the song's tempo ("" unknown) */
 let toast = "", toastUntil = 0;
 /* the queue (filled by the web page): how many wait, seconds to the next (-1 not counting), its name */
@@ -96,7 +96,7 @@ const vdark = n => 64 + 2 * n;   /* (dark is 63 + 2n) */
 const dark = n => 63 + 2 * n;
 const WHITE = 120, DARK_GREY = 119, RED = 1, ORANGE = 3, YELLOW = 7, GREEN = 11,
       TEAL = 14, CYAN = 15, AZURE = 16, VIOLET = 19, E_VIOLET = 20, PINK = 23;
-const PRESET_HUE = [0, ORANGE, VIOLET, PINK, GREEN, AZURE, TEAL, RED];   /* 0: white */
+const PRESET_HUE = [YELLOW, ORANGE, VIOLET, PINK, GREEN, AZURE, TEAL, RED];
 const METER_DB = [-48, -42, -36, -30, -24, -18, -12, -6];
 const padWant = new Array(32).fill(0), padSent = new Array(32).fill(-1);
 let padScan = 0;
@@ -222,6 +222,7 @@ function pollPads() {
     }
     pad.voiced = f[4] === "1" && pad.db > -50; pad.cents = +f[5]; pad.cue = +f[6];
     if (f.length > 8) blendDb = +f[8];
+    if (f.length > 11) blendCut = +f[11];
     /* line progress only goes forward, or back to the start of a new line: a small step
      * back is the page turning at the end of a line, and would flick a pad off and on */
     const pr = +f[7];
@@ -239,12 +240,9 @@ function pollPads() {
 function setPad(row, col, c) { padWant[row * 8 + col] = c; }
 
 function padsPlaying() {
-    /* row 0: the presets, the chosen one bright */
+    /* row 0: the presets, each in its own full-bright colour, the chosen one white */
     const cur = PRESETS.indexOf(vals.preset);
-    for (let i = 0; i < 8; i++) {
-        const h = PRESET_HUE[i];
-        setPad(0, i, i === cur ? (h ? h : WHITE) : (h ? vdark(h) : DARK_GREY));
-    }
+    for (let i = 0; i < 8; i++) setPad(0, i, i === cur ? WHITE : PRESET_HUE[i]);
     /* row 1: the tuner. A needle across the row (-50 cents at the left edge, +50 at the
      * right), drawn on the two pads it falls between, the nearer brighter, so it glides.
      * Its colour is how close: green within 10 cents (both middle pads), yellow 25, red.
@@ -681,7 +679,10 @@ function drawOverlay() {
     fill_rect(4, 13, W - 8, 46, 0);
     draw_rect(4, 13, W - 8, 46, 1);
     let label = e.label;
-    if (e.key === "mix" && blendOn) label = "Mix  auto " + (blendDb >= 0 ? "+" : "") + Math.round(blendDb) + " dB";
+    if (e.key === "mix" && blendOn) {
+      label = "Mix  auto " + (blendDb >= 0 ? "+" : "") + Math.round(blendDb) + " dB";
+      if (blendCut <= -0.5) label += "  trk " + Math.round(blendCut);
+    }
     if (e.key === "echo" && echoSync && songBpm) label = "Echo  in time " + songBpm;
     print(10, 17, clip(label, W - 20), 1);
     const txt = e.fmt ? e.fmt(v) : e.kind === "pct" ? v + "%" : String(v);

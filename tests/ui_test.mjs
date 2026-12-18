@@ -196,7 +196,8 @@ assert.equal(slots[3]["slot:muted"], "0", "next start restores a slot left muted
     dspState = { ...dspState, preset: "Clean Studio" };
     tick(130);
     assert.equal(row(0)[0], 120, "the chosen preset (Clean Studio) is bright white: " + row(0));
-    assert.equal(row(0)[1], 70, "the others very dark: " + row(0));
+    assert.equal(row(0)[1], 3, "the others full bright, each its own colour: " + row(0));
+    assert.ok(row(0).slice(1).every(c => c > 0 && c < 30), "bright hues, not the dark shades: " + row(0));
     assert.deepEqual(row(1), [0, 0, 0, 86, 86, 0, 0, 0], "tuner at rest: the faint mark");
 
     padsReading = "-20.0|0|-1|0|1|2|0|-1";                 // singing, 2 cents off: in tune
@@ -269,7 +270,7 @@ assert.equal(slots[3]["slot:muted"], "0", "next start restores a slot left muted
     assert.equal(last("preset"), "4", "a preset pad picks it");
     assert.ok(screen.includes("90s Hard Tune"), "and shows it: " + screen.join(" / "));
     tick(10);
-    assert.equal(row(0)[4], 11, "now lit: " + row(0));
+    assert.equal(row(0)[4], 120, "now the chosen one, white: " + row(0));
 
     cc(49, 127); note(70, 100); cc(49, 0); tick(6);
     assert.ok(screen.includes("2/3") && big.some(([t]) => t === "Two"), "Shift + pad opens the songs at the one playing: " + screen.join(" / "));
