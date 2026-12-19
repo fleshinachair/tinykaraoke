@@ -3,7 +3,8 @@
 #
 #   scripts/build.sh     -> build/tinykaraoke/ + build/TinyKaraoke.tar.gz
 #
-# Env overrides: ZIG, TARGET, OPT
+# Needs zig, and Go for the phone queue's service (sidecar/).
+# Env overrides: ZIG, GO, TARGET, OPT
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -16,6 +17,9 @@ OUT="$ROOT/build/$MODULE_ID"
 OBJ="$ROOT/build/obj"
 
 command -v "$ZIG" >/dev/null || { echo "zig not found (https://ziglang.org/download/)" >&2; exit 1; }
+GO="${GO:-go}"
+command -v "$GO" >/dev/null || { [ -x "/c/Program Files/Go/bin/go.exe" ] && GO="/c/Program Files/Go/bin/go.exe"; }
+command -v "$GO" >/dev/null || { echo "go not found (https://go.dev/dl/)" >&2; exit 1; }
 [ -f "$ROOT/LICENSE" ] || { echo "error: LICENSE is missing (the archive carries the GPL-3.0 text)" >&2; exit 1; }
 
 rm -rf "$OUT"
@@ -31,10 +35,16 @@ mkdir -p "$OUT" "$OBJ"
 "$ZIG" cc -target "$TARGET" $OPT -shared -fPIC -fvisibility=hidden \
     -std=c11 -Wall -Wextra -Werror -pedantic \
     -I"$ROOT/src/host" -I"$ROOT/src/dsp" -I"$ROOT/src/tv" -I"$ROOT/src/third_party" \
-    "$ROOT"/src/dsp/{plugin,engine,vocal,limiter,resample,library,decoder,midikar,midisynth,ustar,ustar_cdg,cdg,speaker,blend,keyfind,shift}.c "$ROOT"/src/tv/{cher,psola,verb,daft}.c \
+    "$ROOT"/src/dsp/{plugin,engine,vocal,limiter,resample,library,decoder,midikar,midisynth,ustar,ustar_cdg,cdg,speaker,blend,keyfind,shift,link}.c "$ROOT"/src/tv/{cher,psola,verb,daft}.c \
     "$OBJ/third_party.o" "$OBJ/third_party_tsf.o" \
     -o "$OUT/$MODULE_ID.so" -lm -lpthread
 chmod 755 "$OUT/$MODULE_ID.so"
+
+# The phone queue: one static file, the pages inside it. module.json names it as the module's service.
+(cd "$ROOT/sidecar" && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 "$GO" build -trimpath -ldflags "-s -w" -o "$OUT/tinykaraoke-queue" .)
+chmod 755 "$OUT/tinykaraoke-queue"
+[ "$(head -c 20 "$OUT/tinykaraoke-queue" | od -An -tx1 -j18 -N2 | tr -d ' ')" = b700 ] || { echo "error: tinykaraoke-queue is not an arm64 program" >&2; exit 1; }
+grep -q '"exec": "tinykaraoke-queue"' "$ROOT/module.json" || { echo "error: module.json doesn't name the service" >&2; exit 1; }
 
 cp "$ROOT/module.json" "$OUT/module.json"
 cp "$ROOT/src/ui/ui.js" "$OUT/ui.js"
@@ -42,6 +52,7 @@ cp "$ROOT/src/ui/web_ui.html" "$OUT/web_ui.html"
 cp "$ROOT/src/help.json" "$OUT/help.json"
 cp "$ROOT/LICENSE" "$OUT/LICENSE"
 cp "$ROOT/CREDITS.md" "$OUT/CREDITS.txt"
+cat "$ROOT/sidecar/LICENSE-GO.txt" >> "$OUT/CREDITS.txt"
 mkdir -p "$OUT/songs"
 cp "$ROOT/songs-README.txt" "$OUT/songs/README.txt"
 

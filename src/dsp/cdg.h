@@ -53,6 +53,7 @@ typedef struct {
     int      wipe_x;                  /* screen x of the newest recoloured pixel */
     int      wipe_row_lo, wipe_row_hi;/* tile rows (0..17) of the line being sung */
     uint32_t wipe_pkt;                /* packet of the newest recolour; 0 = none yet */
+    uint32_t sing_pkt;                /* the same, of words only: not the dashes or bar some discs count down a break with */
 } cdg_t;
 
 typedef struct {

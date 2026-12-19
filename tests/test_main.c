@@ -532,7 +532,7 @@ static void test_speaker(void)
             spk_init(&s, SR);
             const float amp = powf(10.0f, amp_db[a] / 20.0f);
             for (int i = 0; i < n; i++) l[i] = r[i] = amp * sinf(2 * KAR_PI * 440.0f * i / SR);
-            for (int i = 0; i < n; i += 128) spk_watch(&s, l + i, r + i, 128);
+            for (int i = 0; i < n; i += 128) spk_watch(&s, l + i, r + i, n - i < 128 ? n - i : 128);
             CHECK(s.warns == 0, "watch: a steady tone at %.0f dBFS is no warning (%u)", amp_db[a], s.warns);
         }
         spk_init(&s, SR);                                      /* a loud voice (harmonics, vibrato) */
@@ -546,7 +546,7 @@ static void test_speaker(void)
                 l[i] = r[i] = 0.3f * v;
             }
         }
-        for (int i = 0; i < n; i += 128) spk_watch(&s, l + i, r + i, 128);
+        for (int i = 0; i < n; i += 128) spk_watch(&s, l + i, r + i, n - i < 128 ? n - i : 128);
         CHECK(s.warns == 0, "watch: a loud voice is no warning (%u)", s.warns);
 
         spk_init(&s, SR);                                      /* a tone that grows 30 dB in 1.5 s: feedback */
@@ -554,12 +554,12 @@ static void test_speaker(void)
             const float g = powf(10.0f, (-45.0f + 30.0f * fminf(1.0f, (float)i / (1.5f * SR))) / 20.0f);
             l[i] = r[i] = g * sinf(2 * KAR_PI * 1700.0f * i / SR);
         }
-        for (int i = 0; i < n; i += 128) spk_watch(&s, l + i, r + i, 128);
+        for (int i = 0; i < n; i += 128) spk_watch(&s, l + i, r + i, n - i < 128 ? n - i : 128);
         CHECK(s.warns == 1, "watch: a growing tone warns, once (%u)", s.warns);
 
         spk_init(&s, SR);                                      /* already screaming: hot and steady */
         for (int i = 0; i < n; i++) l[i] = r[i] = 0.4f * sinf(2 * KAR_PI * 1700.0f * i / SR);
-        for (int i = 0; i < n; i += 128) spk_watch(&s, l + i, r + i, 128);
+        for (int i = 0; i < n; i += 128) spk_watch(&s, l + i, r + i, n - i < 128 ? n - i : 128);
         CHECK(s.warns == 1, "watch: a hot steady tone warns (%u)", s.warns);
         const float keep = l[1000];
         spk_watch(&s, l, r, 128);
@@ -1196,6 +1196,43 @@ static void pk_tile(uint8_t *p, int xor_with, int c, int row, int col)
     pk(p, xor_with ? 38 : 6, d, 16);
 }
 
+/* the same with a letter's gaps: 4 pixels of ink, 2 clear */
+static void pk_letter(uint8_t *p, int xor_with, int c, int row, int col)
+{
+    pk_tile(p, xor_with, c, row, col);
+    for (int i = 0; i < 12; i++) p[8 + i] = 60;
+}
+
+/* a countdown dash: 4 rows of ink in the middle of the tile */
+static void pk_dash(uint8_t *p, int xor_with, int c, int row, int col)
+{
+    pk_tile(p, xor_with, c, row, col);
+    for (int i = 0; i < 12; i++) p[8 + i] = i >= 4 && i < 8 ? 62 : 0;
+}
+
+/* only words coloured in are sung: not the dashes or the bar some discs count a break down with */
+static void test_cdg_words(void)
+{
+    printf("cd+g, words or a countdown\n");
+    static cdg_t c;
+    uint8_t p[CDG_PACKET];
+    const int pre[2] = { 0, 0 };
+    static const struct { void (*draw)(uint8_t *, int, int, int, int); int n, sung; const char *what; } t[] = {
+        { pk_letter, 20, 1, "a line of words" }, { pk_letter, 2, 1, "one short word" },
+        { pk_dash, 18, 0, "a row of dashes" }, { pk_tile, 30, 0, "a solid bar" },
+    };
+    for (size_t i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+        cdg_reset(&c);
+        pk_palette(p); cdg_packet(&c, p);
+        pk(p, 1, pre, 2); cdg_packet(&c, p);
+        for (int col = 0; col < t[i].n; col++) { t[i].draw(p, 0, 1, 2, 10 + col); cdg_packet(&c, p); }
+        for (int col = 0; col < 20; col++) { pk_letter(p, 0, 1, 4, 10 + col); cdg_packet(&c, p); }     /* the next verse, under it */
+        int sung = 0;
+        for (int col = 0; col < t[i].n; col++) { t[i].draw(p, 1 ^ 2, 0, 2, 10 + col); cdg_packet(&c, p); sung += c.sing_pkt == c.pkt; }
+        CHECK(c.wipe_pkt == c.pkt && sung == (t[i].sung ? t[i].n : 0), "%s: %d of %d recolours are words", t[i].what, sung, t[i].n);
+    }
+}
+
 static void test_cdg(void)
 {
     printf("cd+g\n");
@@ -1778,8 +1815,8 @@ static void test_lyrics_engine(void)
     for (int i = 0; i < 300; i++) {                       /* 1 s */
         if (i == 0) pk_palette(p);
         else if (i == 1) pk(p, 1, pre, 2);
-        else if (i >= 10 && i < 40) pk_tile(p, 0, 1, 8, i - 6);
-        else if (i >= 150 && i < 170) pk_tile(p, 1 ^ 2, 0, 8, i - 146);
+        else if (i >= 10 && i < 40) pk_letter(p, 0, 1, 8, i - 6);
+        else if (i >= 150 && i < 170) pk_letter(p, 1 ^ 2, 0, 8, i - 146);
         else memset(p, 0, sizeof(p));
         if (f) fwrite(p, 1, sizeof(p), f);
     }
@@ -1827,6 +1864,60 @@ static void test_lyrics_engine(void)
         if (f) sscanf(f, "%d|%d", &cue, &prog);
         CHECK(cue == 0 && prog == -1, "pads at the start: cue %d, line %d (%s)", cue, prog, pb);
     }
+    kar_destroy(k);
+}
+
+/* a disc with a title card, dashes counting down to its one verse (12 to 18 s), and the card again at
+ * the end: the pads count in to the verse, and somebody who sings just the verse sang all the words */
+static void test_score_breaks(void)
+{
+    printf("score, breaks in a disc\n");
+    mkdir_p("build/breaks"); mkdir_p("build/breaks/songs");
+    remove("build/breaks/scores.txt");
+    enum { SECS = 23, N = SECS * CDG_RATE };
+    FILE *f = fopen("build/breaks/songs/Break Test.mp3", "wb");                /* silence: 8 kHz mono WAV (the decoder looks inside) */
+    const uint32_t bytes = SECS * 8000 * 2;
+    const uint32_t h[11] = { 0x46464952, 36 + bytes, 0x45564157, 0x20746d66, 16, 1 | 1 << 16, 8000, 16000, 2 | 16 << 16, 0x61746164, bytes };
+    static const uint8_t quiet[16000];
+    if (f) { fwrite(h, 4, 11, f); for (int i = 0; i < SECS; i++) fwrite(quiet, 1, sizeof(quiet), f); fclose(f); }
+    static uint8_t d[N][CDG_PACKET];
+    memset(d, 0, sizeof(d));
+    const int pre[2] = { 0, 0 };
+    pk_palette(d[0]);
+    pk(d[1], 1, pre, 2);
+    for (int i = 0; i < 30; i++) {
+        for (int e = 0; e < 2; e++) {                                           /* the card, at the start and at the end */
+            pk_letter(d[10 + i + e * 20 * CDG_RATE], 0, 1, 5, 10 + i);
+            pk_letter(d[400 + 5 * i + e * 20 * CDG_RATE], 1 ^ 2, 0, 5, 10 + i);
+        }
+        pk_letter(d[1010 + i], 0, 1, 8, 10 + i);                               /* the verse, drawn early */
+        pk_letter(d[12 * CDG_RATE + 60 * i], 1 ^ 2, 0, 8, 10 + i);             /* and sung, 6 s */
+    }
+    pk(d[1000], 1, pre, 2);
+    pk(d[19 * CDG_RATE], 1, pre, 2);
+    for (int i = 0; i < 6; i++) { pk_dash(d[1050 + i], 0, 1, 2, 20 + i); pk_dash(d[(5 + i) * CDG_RATE], 1 ^ 2, 0, 2, 20 + i); }
+    f = fopen("build/breaks/songs/Break Test.cdg", "wb");
+    if (f) { fwrite(d, 1, sizeof(d), f); fclose(f); }
+
+    kar_t *k = kar_create("build/breaks", NULL, 0);
+    drain(k);
+    rt_set(k, "play_song", "0");
+    drain(k);
+    static int16_t out[256];
+    rt_render(k, NULL, out, 128);
+    drain(k);
+    double ph = 0.0;
+    char pb[96];
+    int cue = -9, prog = -9, r[6];
+    sing(k, 0.0, 8L * 44100 + 22050, &ph);                                      /* 8.5 s: a dash just went, the verse is 3.5 s off */
+    rt_get(k, "pads", pb, sizeof(pb));
+    sscanf(pb, "%*f|%*d|%*d|%*u|%*d|%*f|%d|%d", &cue, &prog);
+    CHECK(cue == 7 && prog == -1, "dashes: the pads count in to the verse: %d (want 7), no line being sung: %d", cue, prog);
+    sing(k, 0.0, 3L * 44100 + 22050, &ph);
+    sing(k, 220.0, 6L * 44100, &ph);
+    sing(k, 0.0, 20L * 44100, &ph);                                             /* the card again, and the end */
+    CHECK(score_of(k, r) == 0 && r[0] == 1 && r[3] >= 97, "sang just the verse: %d%% of the words (score %d, in tune %d)", r[3], r[1], r[2]);
+    printf("  sang just the verse: %d%% of the words\n", r[3]);
     kar_destroy(k);
 }
 
@@ -2370,32 +2461,266 @@ static void test_real_songs(const char *data_dir, const char *songs_dir, const c
     kar_destroy(k);
 }
 
-int main(void)
+/* ---------------------------------------------------------------- the phone queue's link */
+static char g_link_out[1 << 18];
+static double g_link_ms;
+/* what the link says now, all of it */
+static const char *link_says(kar_t *k)
+{
+    size_t n;
+    const char *p = lk_collect(kar_debug_link(k), g_link_ms, &n);
+    if (n >= sizeof(g_link_out)) n = sizeof(g_link_out) - 1;
+    if (n) memcpy(g_link_out, p, n);
+    g_link_out[n] = '\0';
+    lk_sent(kar_debug_link(k), n);
+    return g_link_out;
+}
+/* a line to the link, run by the audio thread (and the worker): what comes back */
+static const char *link_do(kar_t *k, const char *line)
+{
+    lk_feed(kar_debug_link(k), line);
+    blocks(k, NULL, 2);
+    drain(k);
+    blocks(k, NULL, 4);
+    return link_says(k);
+}
+static int has(const char *s, const char *what) { return strstr(s, what) != NULL; }
+/* the id of the library's song named name, from a "library" line */
+static void link_song(const char *lib, const char *name, char id[17])
+{
+    char pat[160];
+    snprintf(pat, sizeof(pat), "\",\"%s\"]", name);
+    const char *p = strstr(lib, pat);
+    id[0] = '\0';
+    if (p && p - lib >= 16) { memcpy(id, p - 16, 16); id[16] = '\0'; }
+}
+
+static void test_link(void)
+{
+    printf("phone queue link\n");
+    mkdir_p("build/link"); mkdir_p("build/link/songs");
+    const char *src = "tests/fixtures/songs/Loose Test - Pair";
+    const char *const files[3] = { "aa", "bb", "cc" };
+    for (int i = 0; i < 3; i++) {
+        char from[256], to[256];
+        snprintf(from, sizeof(from), "%s.mp3", src); snprintf(to, sizeof(to), "build/link/songs/%s.mp3", files[i]); copy_file(from, to);
+        snprintf(from, sizeof(from), "%s.CDG", src); snprintf(to, sizeof(to), "build/link/songs/%s.cdg", files[i]); copy_file(from, to);
+    }
+    copy_file("tests/fixtures/midi/Twinkle Test.kar", "build/link/songs/Twinkle Test.kar");
+    kar_t *k = kar_create("build/link", "tests/fixtures/ustar/Ogg Song", 0);
+    CHECK(k && kar_debug_link(k), "create, with a link");
+    if (!k) return;
+    const int allocs = g_rt_allocs;
+    drain(k);
+    blocks(k, NULL, 2);
+    char ia[17], ib[17], ic[17], line[512], v[4096];
+    const char *o = link_says(k);
+    CHECK(strncmp(o, "{\"ev\":\"hello\",\"v\":1,\"session\":\"", 30) == 0 && has(o, "\"presets\":[\"Clean Studio\"") && has(o, "\"harmonies\":[\"Off\""), "hello first: %.120s", o);
+    CHECK(has(o, "{\"ev\":\"library\",\"songs\":[[\"") && has(o, "\"aa\"]"), "then the library");
+    link_song(o, "aa", ia); link_song(o, "bb", ib); link_song(o, "cc", ic);
+    CHECK(strlen(ia) == 16 && strlen(ib) == 16 && strcmp(ia, ib) != 0, "songs have ids: %s %s", ia, ib);
+    CHECK(has(o, "{\"ev\":\"state\"") && has(o, "\"queue\":[]") && has(o, "\"params\":{\"preset\":\"Clean Studio\",\"harmony\":\"Off\",\"key\":0"), "and the state");
+    blocks(k, NULL, 10);
+    CHECK(link_says(k)[0] == '\0', "nothing new, nothing said: %.80s", g_link_out);
+
+    /* the TV page's meter: only while asked for, at most ten a second, and nothing when nothing moves */
+    {
+        const lk_livev v = { 1, -23, 1, 87, 91, -1 }, off = { 0, 55, 0, -1, -1, -1 };
+        lk_link *l = kar_debug_link(k);
+        lk_live(l, &v);
+        CHECK(!lk_live_on(l) && link_says(k)[0] == '\0', "no meter unasked: %s", g_link_out);
+        lk_feed(l, "{\"cmd\":\"live\",\"on\":1}");
+        CHECK(lk_live_on(l) && strcmp(link_says(k), "{\"ev\":\"live\",\"on\":1,\"cents\":-23,\"keyed\":1,\"score\":87,\"tune\":91,\"words\":-1}\n") == 0, "the meter: %s", g_link_out);
+        g_link_ms += 100.0;
+        CHECK(link_says(k)[0] == '\0', "the same again: %s", g_link_out);
+        lk_live(l, &v);
+        lk_live(l, &off);
+        g_link_ms -= 50.0;
+        CHECK(link_says(k)[0] == '\0', "too soon: %s", g_link_out);
+        g_link_ms += 50.0;
+        CHECK(has(link_says(k), "\"on\":0,\"cents\":0,\"keyed\":0,\"score\":-1,"), "quiet: %s", g_link_out);
+        blocks(k, NULL, 2);
+        g_link_ms += 100.0;
+        link_says(k);
+        lk_feed(l, "{\"cmd\":\"live\",\"on\":0}");
+        lk_live(l, &v);
+        g_link_ms += 100.0;
+        CHECK(!lk_live_on(l) && link_says(k)[0] == '\0', "and off: %s", g_link_out);
+    }
+
+    /* casting from the Move's screen: what it asks goes out once, what it is told is there to read */
+    {
+        CHECK(rt_get(k, "cast", v, sizeof(v)) > 0 && strcmp(v, "0|") == 0, "not casting: %s", v);
+        rt_set(k, "cast", "find");
+        CHECK(strcmp(link_says(k), "{\"ev\":\"cast\",\"do\":\"find\",\"n\":0}\n") == 0, "find: %s", g_link_out);
+        CHECK(link_says(k)[0] == '\0', "once: %s", g_link_out);
+        link_do(k, "{\"cmd\":\"cast\",\"n\":1,\"val\":\"\"}");
+        link_do(k, "{\"cmd\":\"tv\",\"n\":0,\"val\":\"Living | Room\"}");
+        link_do(k, "{\"cmd\":\"tv\",\"n\":1,\"val\":\"Bedroom\"}");
+        link_do(k, "{\"cmd\":\"tv\",\"n\":8,\"val\":\"one too many\"}");
+        link_do(k, "{\"cmd\":\"cast\",\"n\":2,\"val\":\"\"}");
+        CHECK(rt_get(k, "cast", v, sizeof(v)) > 0 && strcmp(v, "2|\nLiving / Room\nBedroom") == 0, "the list: %s", v);
+        rt_set(k, "cast", "start:9");
+        rt_set(k, "cast", "start:12");
+        CHECK(link_says(k)[0] == '\0', "no such TV: %s", g_link_out);
+        rt_set(k, "cast", "start:1");
+        CHECK(has(link_says(k), "\"do\":\"start\",\"n\":1}"), "start: %s", g_link_out);
+        link_do(k, "{\"cmd\":\"cast\",\"n\":4,\"val\":\"Bedroom\"}");
+        CHECK(rt_get(k, "cast", v, sizeof(v)) > 0 && strncmp(v, "4|Bedroom\n", 10) == 0, "on: %s", v);
+        rt_set(k, "cast", "stop");
+        CHECK(has(link_says(k), "\"do\":\"stop\""), "stop: %s", g_link_out);
+        link_do(k, "{\"cmd\":\"join\",\"url\":\"\"}");
+        CHECK(rt_get(k, "cast", v, sizeof(v)) > 0 && v[0] == '0', "the service went away: %s", v);
+    }
+
+    /* adding, with who sings; names are cleaned and cut to fit */
+    snprintf(line, sizeof(line), "{\"seq\":1,\"cmd\":\"queue_add\",\"song\":\"%s\",\"who\":\"  Sam \\\"The\\nVoice\\\" | \\u00e9\\u00e9 \"}", ib);
+    o = link_do(k, line);
+    CHECK(has(o, "\"who\":\"Sam 'The Voice' / \xc3\xa9\xc3\xa9\"") && has(o, "{\"ev\":\"ack\",\"seq\":1,\"ok\":true,\"id\":1}") &&
+          strstr(o, "\"ev\":\"ack\"") > strstr(o, "\"ev\":\"state\""), "added: %s", o);
+    snprintf(line, sizeof(line), "{\"seq\":2, \"cmd\" : \"queue_add\", \"song\":\"%s\", \"who\":\"123456789012345678901234567890\\u00e9\\u00e9\"}", ic);
+    o = link_do(k, line);
+    CHECK(has(o, "\"who\":\"123456789012345678901234567890\"") && has(o, "\"id\":2}"), "a long name is cut on a whole letter: %s", o);
+    snprintf(line, sizeof(line), "{\"seq\":3,\"cmd\":\"queue_add\",\"song\":\"%s\"}", ia);
+    link_do(k, line);
+    CHECK(rt_get(k, "singers", v, sizeof(v)) > 0 && strcmp(v, "\nSam 'The Voice' / \xc3\xa9\xc3\xa9\n123456789012345678901234567890\n") == 0, "singers: %s", v);
+
+    /* refused, with an answer */
+    static const char *const bad[] = {
+        "{\"seq\":9,\"cmd\":\"queue_add\",\"song\":\"0123456789abcdef\",\"who\":\"x\"}", "{\"seq\":9,\"cmd\":\"queue_remove\",\"id\":77}",
+        "{\"seq\":9,\"cmd\":\"queue_move\",\"id\":77,\"to\":0}", "{\"seq\":9,\"cmd\":\"param\",\"key\":\"delete_song\",\"val\":\"0|aa\"}",
+        "{\"seq\":9,\"cmd\":\"param\",\"key\":\"state\",\"val\":\"{}\"}", "{\"seq\":9,\"cmd\":\"param\",\"key\":\"echo\",\"val\":\"loud\"}",
+        "{\"seq\":9,\"cmd\":\"param\",\"key\":\"echo\"}", "{\"seq\":9,\"cmd\":\"unload\"}", "{\"seq\":9}" };
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++)
+        CHECK(has(link_do(k, bad[i]), "{\"ev\":\"ack\",\"seq\":9,\"ok\":false"), "refused: %s -> %s", bad[i], g_link_out);
+    static const char *const junk[] = { "", "x", "{", "{\"cmd\"", "{\"cmd\":", "{\"cmd\":\"play", "{\"cmd\":{\"a\":1}}", "[]", "{\"seq\":9,\"cmd\":\"pl\\uZZZZ\"}", "{\"a\":\"\\" };
+    for (size_t i = 0; i < sizeof(junk) / sizeof(junk[0]); i++) CHECK(!has(link_do(k, junk[i]), "\"ok\":true"), "junk: %s", junk[i]);
+
+    /* order: entries are named by id, wherever they are now */
+    CHECK(has(link_do(k, "{\"seq\":4,\"cmd\":\"queue_move\",\"id\":3,\"to\":0}"), "\"queue\":[{\"id\":3,") && has(g_link_out, "\"ok\":true"), "moved to the front: %s", g_link_out);
+    link_do(k, "{\"cmd\":\"queue_move\",\"id\":3,\"to\":99}");
+    CHECK(strstr(g_link_out, "{\"id\":3,") > strstr(g_link_out, "{\"id\":2,") && !has(g_link_out, "ack"), "and to the end (no seq, no answer): %s", g_link_out);
+    CHECK(has(link_do(k, "{\"seq\":5,\"cmd\":\"queue_remove\",\"id\":2}"), "\"ok\":true") && !has(g_link_out, "{\"id\":2,"), "removed");
+    CHECK(rt_get(k, "state", g_link_out, sizeof(g_link_out)) > 0 && has(g_link_out, "\"queue\":\"1,0\"") &&
+          has(g_link_out, "\"singers\":\"\\nSam 'The Voice' / \xc3\xa9\xc3\xa9\\n\""), "the remote sees them too");
+
+    /* play starts the first, and who sings goes with it */
+    o = link_do(k, "{\"seq\":6,\"cmd\":\"play\"}");
+    CHECK(has(o, "\"playing\":1") && has(o, "\"name\":\"bb\",\"who\":\"Sam 'The Voice'") && has(o, "\"lines\":null") && has(o, "{\"ev\":\"pos\",\"gen\":1,"), "Sam is on: %s", o);
+
+    /* the playhead: once a second, and at once on a pause or a seek */
+    int n = 0;
+    link_do(k, "{\"cmd\":\"restart\"}");
+    for (int i = 0; i < 345; i++) { blocks(k, NULL, 1); g_link_ms += 128 * 1000.0 / 44100.0; n += has(link_says(k), "\"ev\":\"pos\""); }   /* 1 s */
+    CHECK(n == 1 || n == 2, "%d positions in a second", n);
+    CHECK(has(link_do(k, "{\"cmd\":\"pause\"}"), "\"playing\":0}"), "a pause: %s", g_link_out);
+    g_link_ms += 5000;
+    blocks(k, NULL, 4);
+    CHECK(link_says(k)[0] == '\0', "quiet while paused: %s", g_link_out);
+    CHECK(has(link_do(k, "{\"seq\":7,\"cmd\":\"seek\",\"ms\":200}"), "\"pos_ms\":200,"), "a seek: %s", g_link_out);
+
+    /* settings, from here and from the Move */
+    CHECK(has(link_do(k, "{\"seq\":8,\"cmd\":\"param\",\"key\":\"echo\",\"val\":\"64\"}"), "\"echo\":64"), "echo set: %s", g_link_out);
+    link_do(k, "{\"cmd\":\"param\",\"key\":\"preset\",\"val\":\"Arena Ballad\"}");
+    CHECK(has(g_link_out, "\"preset\":\"Arena Ballad\""), "preset: %s", g_link_out);
+    rt_set(k, "reverb", "11");
+    blocks(k, NULL, 1);
+    CHECK(has(link_says(k), "\"reverb\":11"), "a knob on the Move: %s", g_link_out);
+
+    /* the join address for the Move's screen; it goes when the sidecar does */
+    link_do(k, "{\"cmd\":\"join\",\"url\":\"http://192.168.100.100:8088\",\"pin\":\"123456\"}");
+    CHECK(rt_get(k, "join", v, sizeof(v)) > 0 && strcmp(v, "http://192.168.100.100:8088|123456") == 0, "join: %s", v);
+    link_do(k, "{\"cmd\":\"join\"}");
+    CHECK(rt_get(k, "join", v, sizeof(v)) > 0 && strcmp(v, "|") == 0, "gone: %s", v);
+
+    /* the end: said once, then the next singer after the gap */
+    link_do(k, "{\"cmd\":\"restart\"}");
+    to_end(k);
+    CHECK(has(link_says(k), "{\"ev\":\"track_ended\",\"gen\":1,") && has(g_link_out, "\"next_in\":10"), "track_ended: %s", g_link_out);
+    blocks(k, NULL, 400);
+    CHECK(has(link_says(k), "\"next_in\":9") && !has(g_link_out, "track_ended"), "only once, and the count goes on: %s", g_link_out);
+    o = link_do(k, "{\"seq\":10,\"cmd\":\"skip\"}");
+    CHECK(has(o, "\"name\":\"aa\",\"who\":\"\"") && has(o, "\"queue\":[]"), "skip: the next now: %s", o);
+    CHECK(has(link_do(k, "{\"seq\":11,\"cmd\":\"skip\"}"), "\"playing\":0"), "skip with nobody waiting stops: %s", g_link_out);
+
+    /* a song with its words as text */
+    size_t at = 0;
+    lk_connected(kar_debug_link(k));
+    o = link_says(k);
+    CHECK(strncmp(o, "{\"ev\":\"hello\"", 13) == 0 && has(o, "\"ev\":\"library\"") && has(o, "\"ev\":\"words\"") && has(o, "\"ev\":\"state\"") && has(o, "\"ev\":\"pos\""), "connecting again says it all again");
+    const char *p = strstr(o, "\"songs\":[");
+    char iu[17] = "";
+    for (; p && (p = strstr(p, "[\"")); p += 2) {          /* the UltraStar song: the one that isn't ours */
+        at = strcspn(p + 2, "\"");
+        if (at == 16 && strncmp(p + 18, "\",\"aa\"", 6) && strncmp(p + 18, "\",\"bb\"", 6) && strncmp(p + 18, "\",\"cc\"", 6) && strncmp(p + 18, "\",\"Twinkle", 10)) {
+            memcpy(iu, p + 2, 16); iu[16] = '\0';
+            break;
+        }
+    }
+    snprintf(line, sizeof(line), "{\"cmd\":\"load\",\"song\":\"%s\",\"who\":\"Ann\"}", iu);
+    o = link_do(k, line);
+    CHECK(has(o, "\"ev\":\"words\",\"gen\":3,\"lines\":[[") && has(o, "\"who\":\"Ann\""), "an UltraStar song's words: %.200s", o);
+
+    /* the list changes between the link's look and the audio thread's: refused, not another song */
+    snprintf(line, sizeof(line), "{\"seq\":12,\"cmd\":\"queue_add\",\"song\":\"%s\",\"who\":\"x\"}", ib);
+    remove("build/link/songs/aa.mp3"); remove("build/link/songs/aa.cdg");
+    lk_feed(kar_debug_link(k), "{\"cmd\":\"rescan\"}");
+    blocks(k, NULL, 1);
+    drain(k);                                              /* the new list is out; the audio thread hasn't run yet */
+    o = link_do(k, line);
+    CHECK(has(o, "\"ev\":\"library\"") && !has(o, "\"aa\"]"), "a rescan sends the new list");
+    CHECK(has(o, "\"seq\":12,\"ok\":true") && rt_get(k, "queue", v, sizeof(v)) > 0 && has(v, "|bb"), "and the id still finds the song: %s", v);
+
+    /* full */
+    int added = 1;
+    for (int i = 0; i < KAR_QUEUE_MAX + 3; i++) added += has(link_do(k, line), "\"ok\":true");
+    CHECK(added == KAR_QUEUE_MAX, "holds %d, took %d", KAR_QUEUE_MAX, added);
+    CHECK(has(link_do(k, "{\"cmd\":\"queue_clear\"}"), "\"queue\":[]"), "cleared");
+    CHECK(g_rt_allocs == allocs, "no allocation on the audio thread (%d)", g_rt_allocs - allocs);
+    kar_destroy(k);
+}
+
+int main(int argc, char **argv)
 {
     setvbuf(stdout, NULL, _IONBF, 0);     /* a crash still shows how far it got */
-    test_resampler();
-    test_limiter();
-    test_vocal();
-    test_vocoder();
-    test_speaker();
-    test_blend();
-    test_library();
-    test_engine();
-    test_threaded();
-    test_shift_engine();
-    test_cdg();
-    test_lyrics_engine();
-    test_lyrics_settle();
-    test_pads();
-    test_shift();
-    test_keyfind();
-    test_keys_engine();
-    test_score();
-    test_queue();
-    test_ustar();
-    test_midi();
-    test_real_songs("testdata", NULL, "testdata/songs", 0);       /* tools/ustar2mp3g.py makes these */
-    test_real_songs("build/real_ustar", "testdata/ustar", "testdata/ustar", 1);   /* UltraStar folders from the free packs */
+    /* one group, so scripts/test.sh can run them side by side (each group writes to folders of its own); none: all */
+    const char *g = argc > 1 ? argv[1] : "";
+#define GROUP(name) if (!g[0] || !strcmp(g, name))
+    GROUP("dsp") {
+        test_resampler();
+        test_limiter();
+        test_vocal();
+        test_vocoder();
+        test_speaker();
+        test_blend();
+        test_shift();
+        test_keyfind();
+    }
+    GROUP("engine") {
+        test_library();
+        test_engine();
+        test_threaded();
+        test_shift_engine();
+        test_cdg();
+        test_cdg_words();
+        test_lyrics_engine();
+        test_score_breaks();
+        test_lyrics_settle();
+    }
+    GROUP("play") {
+        test_pads();
+        test_keys_engine();
+        test_score();
+        test_queue();
+        test_ustar();
+        test_midi();
+    }
+    GROUP("link") {
+        test_link();
+    }
+    GROUP("songs") test_real_songs("testdata", NULL, "testdata/songs", 0);       /* tools/ustar2mp3g.py makes these */
+    GROUP("ustar") test_real_songs("build/real_ustar", "testdata/ustar", "testdata/ustar", 1);   /* UltraStar folders from the free packs */
+#undef GROUP
     printf("%d checks, %d failed\n", g_checks, g_fails);
     return g_fails ? 1 : 0;
 }

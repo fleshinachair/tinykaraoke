@@ -77,6 +77,7 @@ int main(int argc, char **argv)
     if (count == 0) { api->get_param(inst, "status", buf, sizeof(buf)); printf("FAIL no songs (status %s)\n", buf); return 1; }
 
     int fails = 0;
+    if (getenv("TK_SONGS") && atoi(getenv("TK_SONGS")) > 0 && atoi(getenv("TK_SONGS")) < count) count = atoi(getenv("TK_SONGS"));
     const char *tk_key = getenv("TK_KEY");
     if (tk_key && !*tk_key) tk_key = NULL;
     if (tk_key) { api->set_param(inst, "key", tk_key); printf("key shift %s\n", tk_key); }
@@ -144,7 +145,8 @@ int main(int argc, char **argv)
         }
         float pos = 0, dur = 0;
         sscanf(buf, "%*u|%*d|%f|%f", &pos, &dur);
-        if (pos < 7.0f || dur < 30.0f) { printf("  FAIL pos %.2f dur %.2f\n", pos, dur); fails++; }
+        double late = first_sound > 400 ? first_sound / 1000.0 - 0.4 : 0;   /* the first MIDI song reads the soundfont */
+        if (first_sound < 0 || late > 2 || pos < 7.0 - late || dur < 30.0f) { printf("  FAIL pos %.2f dur %.2f\n", pos, dur); fails++; }
         if (cpu_worst > 1500) { printf("  FAIL a block used %.0f us of CPU (the whole device has ~2370)\n", cpu_worst); fails++; }
     }
     t0 = now_us();

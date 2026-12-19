@@ -27,6 +27,7 @@
 
 #include "keyfind.h"
 #include "library.h"
+#include "link.h"
 #include "limiter.h"
 #include "vocal.h"
 
@@ -56,6 +57,7 @@ typedef struct kar_song {
     char name[KAR_NAME_MAX];
     char path[KAR_PATH_MAX];           /* which library entry this is */
     uint32_t bytes;                    /* its file size (the key cache's check) */
+    uint64_t id;                       /* kar_entry.id */
     uint32_t gen;                      /* load number: tells two songs at one address apart */
     key_map keymap;                    /* the song's keys: valid once key_ready (release-stored by the worker) */
     chord_seg *chords;                 /* and its chords (n_chords, may be 0): also valid once key_ready */
@@ -108,6 +110,11 @@ int  kar_worker_step(kar_t *k);
  * Meters: after set "watch" the worker keeps <module>/meters.txt (KAR_METER_BYTES, rewritten in
  * place) for KAR_WATCH_S: seq | mic dB | clipped | gate (-1 off, 0 shut, 1 open) | voiced | cents |
  * sung MIDI note | music dB | out dB */
+
+/* The phone queue (link.h): its commands are run in kar_render, so they cost the audio thread what a
+ * set_param does. get "join": "url|pin" to show on the Move ("|" while the sidecar isn't there);
+ * "singers": who is singing now, then each queued song's, one a line. */
+lk_link *kar_debug_link(kar_t *k);      /* tests: feed it and read it without a socket */
 
 /* tests: replaced songs / libraries still waiting for the audio thread to move on */
 int  kar_debug_retired(const kar_t *k);

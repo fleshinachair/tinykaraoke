@@ -1,0 +1,294 @@
+// Copyright (c) 2026 Mathew Taylor — Licensed under GPL-3.0-only
+// The guests' page (/) and the host's (/host): the same one, with more on it once signed in.
+"use strict";
+(function () {
+var $ = function (id) { return document.getElementById(id); };
+var SHOW = 200;                                       // songs drawn at once: search for the rest
+var hostPage = location.pathname === "/host";
+var st = null, songs = [], songsRev = -1, es = null, picked = null, toastTimer = null;
+var view = new LyricView($("lyricbox"));
+
+function el(tag, cls, text) {
+  var e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+function button(text, label, on, cls) {
+  var b = el("button", cls, text);
+  b.type = "button";
+  if (label) b.setAttribute("aria-label", label);
+  b.addEventListener("click", on);
+  return b;
+}
+function toast(text) {
+  $("toast").textContent = text;
+  $("toast").hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(function () { $("toast").hidden = true; }, 3500);
+}
+function mmss(ms) { var s = Math.max(0, Math.floor(ms / 1000)); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); }
+
+function call(method, path, body) {
+  var o = { method: method };
+  if (method === "POST") { o.headers = { "Content-Type": "application/json" }; o.body = JSON.stringify(body || {}); }
+  return fetch(path, o).then(function (r) {
+    return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || "It didn't work"); return j; });
+  });
+}
+// act tells the Move something, and says so if it can't
+function act(method, path, body, done) {
+  return call(method, path, body).then(function (j) { if (done) toast(done); return j; },
+    function (e) { toast(e instanceof TypeError ? "Can't reach the Move" : e.message); });
+}
+function control(action) { return act("POST", "/api/control", { action: action }); }
+
+// ---------------------------------------------------------------- songs
+function loadSongs() {
+  fetch("/api/songs").then(function (r) { return r.json(); }).then(function (l) {
+    songs = l.map(function (x) { return { id: x[0], name: x[1], low: fold(x[1]) }; });
+    drawSongs();
+  }).catch(function () { songsRev = -1; });
+}
+// "Beyonce" finds "Beyoncé"
+function fold(s) { return s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase(); }
+function matches(q) {
+  var words = fold(q).split(/\s+/).filter(Boolean);
+  return songs.filter(function (s) { return words.every(function (w) { return s.low.indexOf(w) >= 0; }); });
+}
+function drawSongs() {
+  var ul = $("songs"), hits = matches($("search").value);
+  ul.textContent = "";
+  hits.slice(0, SHOW).forEach(function (s) {
+    var li = el("li");
+    li.appendChild(button(s.name, "", function () { pick(s); }));
+    ul.appendChild(li);
+  });
+  $("s_count").textContent = !songs.length ? (st && st.connected ? "No songs on the Move yet." : "")
+    : !hits.length ? "No song matches. Try fewer letters."
+    : hits.length > SHOW ? hits.length + " songs. Showing " + SHOW + ": search for the rest." : hits.length + (hits.length === 1 ? " song" : " songs");
+}
+function pick(s) {
+  picked = s;
+  $("a_song").textContent = s.name;
+  try { $("a_who").value = hostPage ? "" : localStorage.getItem("singer") || ""; } catch (e) { /* private browsing */ }
+  $("add").showModal();
+  if (!$("a_who").value) $("a_who").focus();
+}
+$("add").addEventListener("submit", function (e) {
+  e.preventDefault();
+  var who = $("a_who").value.trim();
+  if (!who) { $("a_who").focus(); return; }
+  if (!hostPage) try { localStorage.setItem("singer", who); } catch (x) { /* private browsing */ }
+  $("add").close();
+  act("POST", "/api/queue", { song: picked.id, singer: who }, "Added: " + picked.name);
+});
+$("a_cancel").addEventListener("click", function () { $("add").close(); });
+$("search").addEventListener("input", drawSongs);
+
+// ---------------------------------------------------------------- the queue
+function drawQueue() {
+  var ol = $("queue"), q = st.queue;
+  ol.textContent = "";
+  q.forEach(function (x, i) {
+    var li = el("li", x.mine ? "mine" : ""), d = el("div", "what");
+    d.append(el("b", "", x.who || "Anyone"), el("span", "", x.name));
+    li.appendChild(d);
+    if (st.host) {
+      var up = button("\u2191", "Move " + x.name + " up", function () { act("POST", "/api/queue/" + x.id + "/move", { to: i - 1 }); });
+      var down = button("\u2193", "Move " + x.name + " down", function () { act("POST", "/api/queue/" + x.id + "/move", { to: i + 1 }); });
+      up.disabled = i === 0;
+      down.disabled = i === q.length - 1;
+      li.append(up, down);
+    }
+    if (st.host || x.mine) li.appendChild(button("\u2715", "Take " + x.name + " off the queue", function () { act("DELETE", "/api/queue/" + x.id); }));
+    ol.appendChild(li);
+  });
+  $("q_n").textContent = q.length ? String(q.length) : "";
+  $("q_empty").hidden = q.length > 0;
+  $("q_clear").hidden = !(st.host && q.length);
+}
+$("q_clear").addEventListener("click", function () { if (confirm("Take every song off the queue?")) control("clear"); });
+
+// ---------------------------------------------------------------- now playing
+function drawNow() {
+  var n = st.now, on = st.connected && n.name, sc = st.score;
+  var scored = sc && sc.id && sc.score >= 0 ? "Scored " + sc.score + (sc["new"] ? ", a new best" : "") : "Finished";
+  $("n_label").textContent = !on ? "Nothing playing" : n.loading ? "Loading" : n.ended ? scored : n.playing ? "Now playing" : "Paused";
+  $("n_title").textContent = on ? n.name : st.queue.length ? (st.host ? "Press Play to start" : "Waiting for the host to press Play") : "Pick the first song";
+  $("n_who").textContent = on ? n.who : "";
+  $("n_bar").hidden = !on;
+  $("q_wait").textContent = st.connected && n.next_in >= 0 && st.queue.length ? "Next song in " + n.next_in + " s" : "";
+  $("h_play").textContent = n.playing ? "Pause" : "Play";
+  drawTime();
+}
+function drawTime() {
+  if (!st) return;
+  var d = st.now.dur_ms, p = Math.min(d, view.head.now(performance.now()));
+  if (!st.connected || !st.now.name || !d) { $("n_time").textContent = ""; return; }
+  $("n_time").textContent = mmss(p) + " / " + mmss(d);
+  $("n_bar").firstElementChild.style.width = (100 * p / d).toFixed(1) + "%";
+}
+setInterval(drawTime, 250);
+
+// ---------------------------------------------------------------- controls
+var HOLD = 900, EVERY = 80;                           // ms: how long a moved control ignores the Move's echo; between sends
+function signed(v, unit) { return (v > 0 ? "+" : "") + v + unit; }
+var CONTROLS = [
+  { key: "preset", kind: "pads", label: "Voice" },
+  { key: "mix", label: "Balance", min: 0, max: 100, text: function (v) { return "Mic " + Math.min(100, v * 2) + " / Track " + Math.min(100, (100 - v) * 2); } },
+  { key: "key", label: "Song key", min: -6, max: 6, text: function (v) { return v ? signed(v, Math.abs(v) === 1 ? " semitone" : " semitones") : "Original"; } },
+  { key: "echo", label: "Echo", min: 0, max: 100 },
+  { key: "reverb", label: "Reverb", min: 0, max: 100 },
+  { key: "polish", label: "Polish", min: 0, max: 100 },
+  { key: "tune", label: "Pitch tune", min: 0, max: 100 },
+  { key: "formant", label: "Formant", min: -100, max: 100, text: function (v) { return v ? signed(v, "%") : "Natural"; } },
+  { key: "harmony", kind: "pads", label: "Harmony" },
+  { key: "blend", kind: "switch", label: "Auto blend" },
+  { key: "autokey", kind: "switch", label: "Auto key" },
+  { key: "echosync", kind: "switch", label: "Echo in time" },
+  { key: "mic_gain", label: "Mic gain", min: -12, max: 24, host: true, text: function (v) { return signed(v, " dB"); } },
+  { key: "mic_mute", kind: "switch", label: "Mute mic", host: true },
+  { key: "speaker", kind: "switch", label: "Speaker mode", host: true }
+];
+var held = {}, wait = {}, sendTimer = null, lastSend = 0, built = "";
+function sendNow() {
+  var w = wait;
+  wait = {};
+  sendTimer = null;
+  lastSend = Date.now();
+  for (var k in w) act("POST", "/api/param", { key: k, val: w[k] });
+}
+// a dragged slider sends its latest value every EVERY ms, and always the last
+function param(key, val) {
+  wait[key] = String(val);
+  held[key] = Date.now() + HOLD;
+  if (!sendTimer) sendTimer = setTimeout(sendNow, Math.max(0, EVERY - (Date.now() - lastSend)));
+}
+function buildControls() {
+  var want = (st.host ? "h" : "g") + st.presets + st.harmonies;
+  if (want === built) return;
+  built = want;
+  var box = $("controls");
+  box.textContent = "";
+  CONTROLS.forEach(function (c) {
+    if (c.host && !st.host) return;
+    var d = el("div", "c_" + (c.kind || "slider"));
+    if (c.kind === "pads") {
+      d.appendChild(el("h3", "", c.label));
+      var g = el("div", "pads " + c.key);
+      c.btn = ((c.key === "preset" ? st.presets : st.harmonies) || []).map(function (name) {
+        var b = button(name, "", function () { param(c.key, name); c.set(name); });
+        g.appendChild(b);
+        return b;
+      });
+      c.set = function (v) { c.btn.forEach(function (b) { var on = b.textContent === v; b.className = on ? "on" : ""; b.setAttribute("aria-pressed", String(on)); }); };
+      d.appendChild(g);
+    } else if (c.kind === "switch") {
+      var l = el("label", "switch"), i = el("input");
+      i.type = "checkbox";
+      i.addEventListener("change", function () { param(c.key, i.checked ? 1 : 0); });
+      l.append(i, " " + c.label);
+      d.appendChild(l);
+      c.set = function (v) { i.checked = Number(v) === 1; };
+    } else {
+      var lab = el("label", "", c.label), out = el("output"), r = el("input");
+      lab.htmlFor = r.id = "c_" + c.key;
+      r.type = "range"; r.min = c.min; r.max = c.max; r.step = 1;
+      var say = function (v) { out.textContent = c.text ? c.text(v) : v + "%"; };
+      r.addEventListener("input", function () { say(Number(r.value)); param(c.key, r.value); });
+      c.set = function (v) { r.value = v; say(Number(v)); };
+      d.append(lab, out, r);
+    }
+    box.appendChild(d);
+  });
+}
+function drawControls() {
+  buildControls();
+  $("controls").disabled = !(st.connected && (st.host || !st.lock));
+  $("c_locked").hidden = st.host || !st.lock;
+  if (!st.params) return;
+  CONTROLS.forEach(function (c) {
+    if (!c.set || (c.host && !st.host) || Date.now() < (held[c.key] || 0)) return;
+    if (st.params[c.key] !== undefined) c.set(st.params[c.key]);
+  });
+}
+
+// ---------------------------------------------------------------- host
+$("h_play").addEventListener("click", function () { control(st && st.now.playing ? "pause" : "play"); });
+$("h_skip").addEventListener("click", function () { control("skip"); });
+$("h_restart").addEventListener("click", function () { control("restart"); });
+$("h_stop").addEventListener("click", function () { control("stop"); });
+$("h_rescan").addEventListener("click", function () { act("POST", "/api/rescan", {}, "Looking for new songs"); });
+$("h_lock").addEventListener("change", function () { act("POST", "/api/lock", { on: $("h_lock").checked }); });
+// the lyrics on a TV: find the Chromecasts, pick one; the same button stops it again
+function findTVs() {
+  $("v_say").textContent = "Looking for TVs\u2026";
+  $("v_tvs").textContent = "";
+  $("v_again").disabled = true;
+  call("GET", "/api/cast/devices").then(function (j) {
+    $("v_say").textContent = j.devices.length ? "Pick a TV:" : "No Chromecast or Google TV found. Check that it's switched on, and on the same Wi-Fi as the Move.";
+    j.devices.forEach(function (d) {
+      var li = el("li"), b = button(d.name, "", function () { $("cast").close(); startCast(d); });
+      if (d.model && d.model !== d.name) b.appendChild(el("span", "", d.model));
+      li.appendChild(b);
+      $("v_tvs").appendChild(li);
+    });
+  }, function (e) { $("v_say").textContent = e instanceof TypeError ? "Can't reach the Move" : e.message; })
+    .then(function () { $("v_again").disabled = false; });
+}
+function startCast(d) { act("POST", "/api/cast/start", { device: d.id }, "The lyrics are on " + d.name); }
+function drawCast() {
+  var c = st.cast;
+  $("h_cast").textContent = !c ? "Cast lyrics to TV" : c.on ? "Stop casting to " + c.name : "Starting on " + c.name + "\u2026 (cancel)";
+  $("h_cast").className = c && c.on ? "on" : "";
+}
+$("h_cast").addEventListener("click", function () {
+  if (st.cast) { act("POST", "/api/cast/stop"); return; }
+  $("cast").showModal();
+  findTVs();
+});
+$("v_again").addEventListener("click", findTVs);
+$("v_close").addEventListener("click", function () { $("cast").close(); });
+$("h_out").addEventListener("click", function () { act("POST", "/api/logout").then(open); });
+$("signin").addEventListener("submit", function (e) {
+  e.preventDefault();
+  act("POST", "/api/login", { pin: $("pin").value.trim() }).then(function (ok) { $("pin").value = ""; if (ok) open(); });
+});
+
+// ---------------------------------------------------------------- tabs and the live state
+function show(name) {
+  document.querySelectorAll("nav button").forEach(function (b) { b.setAttribute("aria-selected", String(b.dataset.tab === name)); });
+  ["songs", "queue", "lyrics", "controls"].forEach(function (t) { $("t_" + t).hidden = t !== name; });
+  view.visible = name === "lyrics";
+  view.line = -2;                                     // it was measured while hidden: place it again
+}
+document.querySelectorAll("nav button").forEach(function (b) { b.addEventListener("click", function () { show(b.dataset.tab); }); });
+
+function offline(text) { $("offline").textContent = text; $("offline").hidden = !text; }
+function onState(s) {
+  var was = st;
+  if (!hostPage) s.host = false;                      // the guests' page is the same for everyone, the host's phone too
+  st = s;
+  offline(s.connected ? "" : "TinyKaraoke isn't open on the Move. Open it to add songs.");
+  $("hostbar").hidden = !(hostPage && s.host);
+  $("signin").hidden = !(hostPage && !s.host);
+  $("h_lock").checked = s.lock;
+  if (s.songs_rev !== songsRev) { songsRev = s.songs_rev; loadSongs(); }
+  if (!was || was.host !== s.host || JSON.stringify(was.queue) !== JSON.stringify(s.queue)) drawQueue();
+  drawNow();
+  drawControls();
+  drawCast();
+  view.state(s);
+}
+function open() {
+  if (es) es.close();
+  es = connect({
+    state: onState,
+    pos: function (p) { view.head.set(p, performance.now()); drawTime(); },
+    down: function () { offline("Lost the Move. Trying again\u2026"); songsRev = -1; }
+  });
+}
+show("songs");
+open();
+})();

@@ -6,7 +6,7 @@
  *
  *   Jog turn ......... browse songs          Jog click ...... load the song (plays) / play-pause
  *   Play ............. play / pause          Shift + Play ... stop (back to the start)
- *   Back ............. close the song list   Menu ........... lyrics / song info
+ *   Back ............. close the song list   Menu ........... lyrics / song info / join (the phone queue's QR code)
  *   Shift + Menu ..... rescan the song folders  Shift + Back ... speaker mode on / off
  *   Encoders 1-8 ..... Key, Polish, Tune, Harmony, Formant, Echo, Reverb, Mix (presets: the bottom pads)
  *   touch an encoder . show its value        Shift + touch .. reset it
@@ -26,6 +26,12 @@
  *
  * Songs queued from the web page follow on, 10 s after one ends: "Next in 7s" counts at the foot of
  * the screen. Play starts the next at once; Stop (Shift + Play) holds the queue.
+ *
+ * On a TV: a jog click on the join screen looks for Chromecasts; turn and click to put the lyrics on one, click
+ * again to stop, Back to leave.
+ *
+ * Join: while the phone queue's service runs (sidecar/), Menu also reaches a QR code guests scan to add
+ * songs from their phones. Holding Shift there shows the host page's code, and its PIN.
  *
  * Mic clash: a Schwung slot whose synth takes the line input (Line In -> FX)
  * sends a second, processed copy of the voice to the output. We warn, and a jog
@@ -64,7 +70,7 @@ let st = { rev: -1, playing: 0, pos: 0, dur: 0, buffering: 0, loading: 0, song: 
 let shift = false;
 let tickN = 0;
 let dirty = true;
-let overlay = -1, overlayUntil = 0;          /* encoder index shown, and until which tick */
+let overlay = -1, overlayUntil = 0;          /* encoder index shown (8: the preset), and until which tick */
 const touched = new Set();
 const tickAcc = new Array(8).fill(0);
 let lastEdit = 0;                            /* tick of the last local edit: state reads don't fight a turning knob */
@@ -88,6 +94,11 @@ let echoSync = true, songBpm = "";       /* echo in time, and the song's tempo (
 let toast = "", toastUntil = 0;
 /* the queue (filled by the web page): how many wait, seconds to the next (-1 not counting), its name */
 let queue = { n: 0, secs: -1, name: "" };
+/* the phone queue: its address and the host's PIN ("" while its service isn't running), who sings now and next */
+let joinUrl = "", joinPin = "", showJoin = false;
+let nowWho = "", nextWho = "";
+/* the lyrics on a TV: a jog click on the join screen. state: 0 off, 1 looking, 2 the list, 3 starting, 4 on, 5 failed */
+let showTV = false, tv = { state: 0, text: "", names: [] }, tvCur = 0, tvHold = 0;
 /* the score: the DSP gives one at a song's end (an id that counts up) */
 let scoreSeen = null, scoreCard = null, scoreAt = 0;
 const SCORE_TICKS = 1200;                    /* ~20 s on screen */
@@ -170,6 +181,58 @@ function pollQueue() {
     const next = { n: +f[0], secs: +f[1], name: f.slice(2).join("|") };
     if (next.n !== queue.n || next.secs !== queue.secs || next.name !== queue.name) dirty = true;
     queue = next;
+    const w = (getp("singers") || "").split("\n").map(plain);
+    if (w[0] !== nowWho || (w[1] || "") !== nextWho) dirty = true;
+    nowWho = w[0];
+    nextWho = w[1] || "";
+}
+
+/* a name in letters the screen's font has */
+function plain(s) {
+    try { s = s.normalize("NFD"); } catch (e) { /* no Unicode tables in this build */ }
+    return s.replace(/[^\x20-\x7e]/g, "").trim();
+}
+
+function pollJoin() {
+    const f = (getp("join") || "|").split("|");
+    if (f[0] !== joinUrl || f[1] !== joinPin) dirty = true;
+    joinUrl = f[0];
+    joinPin = f[1] || "";
+    if (!joinUrl) showJoin = showTV = false;
+}
+
+function pollCast() {
+    if (tickN < tvHold) return;                        /* just asked: the old answer may still be there */
+    const l = (getp("cast") || "0|").split("\n"), bar = l[0].indexOf("|");
+    const next = { state: +l[0].slice(0, bar) || 0, text: plain(l[0].slice(bar + 1)), names: l.slice(1).map(plain) };
+    if (JSON.stringify(next) !== JSON.stringify(tv)) dirty = true;
+    if (next.state === 2 && tv.state !== 2) tvCur = 0;
+    tv = next;
+}
+
+function castDo(what, state) {
+    host_module_set_param("cast", what);
+    tv = { state, text: state === 3 ? tv.names[tvCur] : "", names: tv.names };
+    tvHold = tickN + 20;
+    dirty = true;
+}
+
+/* a jog click on the join screen, or on the TV screen it opens */
+function tvClick() {
+    if (!showTV) { showTV = true; dirty = true; if (tv.state === 3 || tv.state === 4) return; castDo("find", 1); }
+    else if (tv.state === 3 || tv.state === 4) castDo("stop", 0);
+    else if (tv.state === 2 && tvCur < tv.names.length) castDo("start:" + tvCur, 3);
+    else if (tv.state !== 1) castDo("find", 1);
+}
+
+/* Menu: lyrics, the song's info, and the join screen while there is one. With no song there are no lyrics to see. */
+function nextScreen() {
+    showTV = false;
+    if (showJoin) { showJoin = false; showLyrics = true; }
+    else if (joinUrl && (!showLyrics || st.song < 0)) showJoin = true;
+    else showLyrics = !showLyrics;
+    browsing = false;
+    dirty = true;
 }
 
 function pollState() {
@@ -344,7 +407,7 @@ function padPress(i) {
         vals.preset = PRESETS[i];
         setp("preset", i);
         lastEdit = tickN - 40;                        /* it moves other knobs: read them back soon */
-        showOverlay(1);
+        showOverlay(ENC.length);                      /* not a knob: PRESET_SHOWN */
     }
 }
 
@@ -466,6 +529,11 @@ function showOverlay(i) { overlay = i; overlayUntil = tickN + 60; dirty = true; 
 
 function jogTurn(d) {
     if (prompt) { dismissPrompt(); return; }
+    if (showTV && !browsing) {
+        tvCur = Math.max(0, Math.min(tv.names.length, tvCur + d));    /* the last line: look again */
+        dirty = true;
+        return;
+    }
     if (!browsing) { browsing = true; cursor = st.song >= 0 ? st.song : cursor; }
     if (st.count > 0) cursor = Math.max(0, Math.min(st.count - 1, cursor + d));
     dirty = true;
@@ -473,6 +541,7 @@ function jogTurn(d) {
 
 function jogClick() {
     if (prompt || (shift && (clash || ours))) { toggleMute(); return; }
+    if (showJoin && !browsing) { tvClick(); return; }
     if (browsing && st.count > 0) {
         /* with songs queued, picking the song just finished means that song again, not the queue's */
         if (cursor === st.song && !st.loading && !(st.ended && queue.n)) host_module_set_param("transport", "toggle");
@@ -487,7 +556,7 @@ function jogClick() {
 globalThis.onMidiMessageInternal = function (data) {
     const status = data[0] & 0xF0, d1 = data[1], d2 = data[2];
     if (status === 0xB0) {
-        if (d1 === MoveShift) { shift = d2 > 63; return; }
+        if (d1 === MoveShift) { shift = d2 > 63; if (showJoin) dirty = true; return; }
         if (d1 >= MoveKnob1 && d1 < MoveKnob1 + 8) { turnEncoder(d1 - MoveKnob1, d2 < 64 ? d2 : d2 - 128); return; }
         if (d1 === MoveMainKnob) { if (scoreCard) closeScore(); else jogTurn(d2 < 64 ? d2 : d2 - 128); return; }
         if (d2 < 64) return;                               /* buttons: act on press only */
@@ -503,10 +572,10 @@ globalThis.onMidiMessageInternal = function (data) {
             lastEdit = tickN;
             showToast(speakerOn ? "Speaker mode on" : "Speaker mode off");
         }
-        else if (d1 === MoveBack) { if (prompt) dismissPrompt(); browsing = false; overlay = -1; dirty = true; }
+        else if (d1 === MoveBack) { if (prompt) dismissPrompt(); else if (!browsing) showTV = false; browsing = false; overlay = -1; dirty = true; }
         else if (d1 === MoveMenu) {
             if (shift) host_module_set_param("rescan", "1");
-            else { showLyrics = !showLyrics; dirty = true; }
+            else nextScreen();
         }
         return;
     }
@@ -570,7 +639,7 @@ function drawHud() {
     else if (st.song < 0 && !(st.dur > 0)) line = st.count ? "Turn jog: pick a song" : clip(st.msg || "No songs", W);
     else if (st.buffering) line = "Buffering...";
     else if (st.ended) line = "Finished";
-    else line = st.playing ? "> Playing" : "|| Paused";
+    else line = st.playing ? (nowWho ? clip("> " + nowWho, W - 22) : "> Playing") : "|| Paused";
     print(0, 28, line, 1);
     if (speakerOn) print(W - text_width("SPK"), 28, "SPK", 1);
     if (clash) print(0, 36, "! " + trackNames(clash) + " uses mic", 1);
@@ -676,8 +745,9 @@ function drawBrowser() {
     }
 }
 
+const PRESET_SHOWN = { key: "preset", label: "Vocal preset", kind: "enum", options: PRESETS };
 function drawOverlay() {
-    const e = ENC[overlay];
+    const e = ENC[overlay] || PRESET_SHOWN;
     const v = vals[e.key];
     fill_rect(4, 13, W - 8, 46, 0);
     draw_rect(4, 13, W - 8, 46, 1);
@@ -733,8 +803,147 @@ function drawToast() {
  * takes turns with the best score, 2 s each */
 function drawNext() {
     if (queue.secs < 0 || browsing || (scoreCard && tickN % 240 >= 120)) return;
+    if (showJoin && !showTV && !scoreCard) {       /* clear of the QR code */
+        fill_rect(66, 53, W - 66, 11, 1);
+        print(68, 55, "Next in " + queue.secs, 0);
+        return;
+    }
     fill_rect(0, 53, W, 11, 1);
-    print(2, 55, clip("Next in " + queue.secs + "s: " + splitName(queue.name)[1], W - 4), 0);
+    print(2, 55, clip((nextWho ? queue.secs + "s: " + nextWho + " - " : "Next in " + queue.secs + "s: ") + splitName(queue.name)[1], W - 4), 0);
+}
+
+/* ------------------------------------------------------------------ the join screen */
+/* A QR code, version 2 (25 x 25 modules), error correction L, mask 0: up to 32 bytes, and the longest address
+ * ("http://192.168.100.100:8088/host") is 32. Rows of 0 / 1 (1 = dark), or null if the text is too long. */
+function qrCode(text) {
+    const N = 25, DATA = 34, EC = 10, n = text.length;
+    if (n > 32) return null;
+    /* the bits: byte mode, the length, the text, then padding */
+    const bits = [];
+    const put = (v, c) => { for (let i = c - 1; i >= 0; i--) bits.push((v >> i) & 1); };
+    put(4, 4);
+    put(n, 8);
+    for (let i = 0; i < n; i++) put(text.charCodeAt(i) & 255, 8);
+    put(0, Math.min(4, DATA * 8 - bits.length));
+    while (bits.length % 8) bits.push(0);
+    for (let p = 0xEC; bits.length < DATA * 8; p ^= 0xEC ^ 0x11) put(p, 8);
+    /* Reed-Solomon over GF(256), polynomial 0x11D */
+    const exp = new Array(512), log = new Array(256);
+    for (let i = 0, x = 1; i < 255; i++) { exp[i] = exp[i + 255] = x; log[x] = i; x <<= 1; if (x > 255) x ^= 0x11D; }
+    const mul = (a, b) => a && b ? exp[log[a] + log[b]] : 0;
+    let gen = [1];
+    for (let i = 0; i < EC; i++) {
+        const g = new Array(gen.length + 1).fill(0);
+        gen.forEach((c, j) => { g[j] ^= c; g[j + 1] ^= mul(c, exp[i]); });
+        gen = g;
+    }
+    const rem = new Array(EC).fill(0);
+    for (let i = 0; i < DATA; i++) {
+        let b = 0;
+        for (let j = 0; j < 8; j++) b = b << 1 | bits[i * 8 + j];
+        const f = b ^ rem.shift();
+        rem.push(0);
+        for (let j = 0; j < EC; j++) rem[j] ^= mul(gen[j + 1], f);
+    }
+    for (const r of rem) put(r, 8);
+    /* the fixed parts; -1 = free for data */
+    const m = [];
+    for (let y = 0; y < N; y++) m.push(new Array(N).fill(-1));
+    const finder = (cx, cy) => {
+        for (let y = -4; y <= 4; y++) for (let x = -4; x <= 4; x++) {
+            const d = Math.max(Math.abs(x), Math.abs(y)), X = cx + x, Y = cy + y;
+            if (X >= 0 && X < N && Y >= 0 && Y < N) m[Y][X] = d === 2 || d === 4 ? 0 : 1;
+        }
+    };
+    finder(3, 3); finder(N - 4, 3); finder(3, N - 4);
+    for (let y = -2; y <= 2; y++) for (let x = -2; x <= 2; x++) m[18 + y][18 + x] = Math.max(Math.abs(x), Math.abs(y)) === 1 ? 0 : 1;
+    for (let i = 8; i < N - 8; i++) m[6][i] = m[i][6] = i & 1 ? 0 : 1;
+    /* the format (L, mask 0) with its check bits, twice, and the one module that is always dark */
+    let fmt = 8 << 10;
+    for (let i = 14; i >= 10; i--) if (fmt >> i & 1) fmt ^= 0x537 << (i - 10);
+    fmt = (8 << 10 | fmt) ^ 0x5412;
+    for (let i = 0; i < 15; i++) {
+        const b = fmt >> i & 1;
+        m[i < 6 ? i : i < 8 ? i + 1 : N - 15 + i][8] = b;
+        m[8][i < 8 ? N - 1 - i : i === 8 ? 7 : 14 - i] = b;
+    }
+    m[N - 8][8] = 1;
+    /* the data, in two-wide columns from the right, up and down, masked */
+    let k = 0;
+    for (let x = N - 1, up = true; x > 0; x -= 2, up = !up) {
+        if (x === 6) x--;                                /* the timing column */
+        for (let i = 0; i < N; i++) {
+            const y = up ? N - 1 - i : i;
+            for (let c = x; c > x - 2; c--)
+                if (m[y][c] < 0) m[y][c] = (k < bits.length ? bits[k++] : 0) ^ ((y + c) % 2 === 0 ? 1 : 0);
+        }
+    }
+    return m;
+}
+
+let qrFor = null, qrIs = null;
+function drawJoin() {
+    const url = joinUrl + (shift ? "/host" : "");     /* 32 letters at most: just fits */
+    if (qrFor !== url) { qrFor = url; qrIs = qrCode(url); }
+    fill_rect(0, 0, 64, 64, 1);                          /* dark on light, with light all round, as scanners want it */
+    if (qrIs) qrIs.forEach((row, y) => {
+        for (let x = 0; x < row.length;) {
+            let w = 0;
+            while (row[x + w] === 1) w++;
+            if (w) fill_rect(7 + 2 * x, 7 + 2 * y, 2 * w, 2, 0);
+            x += w || 1;
+        }
+    });
+    const X = 68;
+    if (shift) {
+        print(X, 2, "Host PIN", 1);
+        print(X, 14, joinPin, 1);
+        print(X, 30, "Scan,", 1);
+        print(X, 40, "or add", 1);
+        print(X, 50, "/host", 1);
+        return;
+    }
+    print(X, 2, "Join the", 1);
+    print(X, 12, "queue:", 1);
+    /* the address on as many lines as it needs, broken after a dot or before the port */
+    let line = "", y = 26;
+    for (const part of joinUrl.replace("http://", "").match(/[^.:]+\.?|:\d+/g) || []) {
+        if (line && text_width(line + part) > W - X) { print(X, y, line, 1); y += 10; line = ""; }
+        line += part;
+    }
+    print(X, y, line, 1);
+    print(X, 55, tv.state === 4 ? "TV is on" : "Click: TV", 1);
+}
+
+/* text on as many lines as it needs, from y down */
+function printLines(text, y) {
+    let line = "";
+    for (const w of text.split(" ")) {
+        if (line && text_width(line + " " + w) > W) { print(0, y, line, 1); y += 10; line = ""; }
+        line += (line ? " " : "") + w;
+    }
+    print(0, y, clip(line, W), 1);
+}
+
+function drawTV() {
+    print(0, 0, "Lyrics on a TV", 1);
+    fill_rect(0, 9, W, 1, 1);
+    if (tv.state === 1) print(0, 14, "Looking for TVs...", 1);
+    else if (tv.state === 2 && tv.names.length) {
+        const list = tv.names.concat("Look again"), top = Math.max(0, Math.min(tvCur - 1, list.length - 4));
+        list.slice(top, top + 4).forEach((t, i) => {
+            const on = top + i === tvCur;
+            if (on) fill_rect(0, 12 + 10 * i, W, 10, 1);
+            print(2, 13 + 10 * i, clip(t, W - 4), on ? 0 : 1);
+        });
+    } else if (tv.state === 3 || tv.state === 4) {
+        print(0, 14, tv.state === 3 ? "Starting on" : "Now on", 1);
+        print(0, 24, clip(tv.text || "the TV", W), 1);
+        print(0, 40, tv.state === 3 ? "Click: cancel" : "Click: stop", 1);
+    } else {
+        printLines(tv.state === 5 ? tv.text : tv.state === 2 ? "None found. Is it on, on the same Wi-Fi?" : "Not casting", 14);
+        print(0, 42, "Click: look for TVs", 1);
+    }
 }
 
 function drawPrompt() {
@@ -749,6 +958,8 @@ function drawPrompt() {
 function draw() {
     clear_screen();
     if (scoreCard && !browsing) drawScore();
+    else if (showTV && !browsing) drawTV();
+    else if (showJoin && !browsing) drawJoin();
     else if (!browsing && showLyrics && st.song >= 0 && (lyrInk || (st.playing && !st.loading && !st.buffering))) drawLyrics();   /* full screen; blank between pages, as on a disc (not the title bar) */
     else if (browsing) drawBrowser();             /* the top bar only if the big view can't draw */
     else {
@@ -782,6 +993,8 @@ globalThis.tick = function () {
     flush();
     if (tickN % 6 === 1) pollStatus();
     if (tickN % 20 === 7) pollQueue();
+    if (tickN % 60 === 33) pollJoin();
+    if (showJoin && tickN % (showTV ? 12 : 60) === 5) pollCast();
     if (tickN % 120 === 9) scanSlots();           /* slot reads are slow round trips: every few seconds */
     if (tickN % 60 === 3) pollState();
     if (tickN % 3 === 2 && (st.song >= 0 || lyrInk)) pollLyrics();

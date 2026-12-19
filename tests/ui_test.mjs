@@ -1,6 +1,7 @@
 // Smoke test for src/ui/ui.js outside the device: the host functions are
 // stubbed, the shared imports replaced with their values, and the UI driven
 // with real Move MIDI messages. Run by scripts/test.sh when node is present.
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import vm from "node:vm";
 import assert from "node:assert/strict";
@@ -23,7 +24,7 @@ const leds = {};
 let padsReading = "-120.0|0|-1|0|0|0|0|-1";
 const songKeys = [];
 let scoreReading = "3|70|72|66|-1|1";        // a score from before the UI started: not shown
-let queueReading = "0|-1|";
+let queueReading = "0|-1|", singersReading = "", joinReading = "|", castReading = "0|";
 const ctx = {
     MoveMainKnob: 14, MoveMainButton: 3, MovePlay: 85, MoveShift: 49, MoveBack: 51, MoveMenu: 50,
     MoveKnob1: 71, MoveKnob1Touch: 0, WhiteLedBright: 124, WhiteLedDim: 16,
@@ -37,6 +38,9 @@ const ctx = {
         if (k === "pads") return padsReading;
         if (k === "score") return scoreReading;
         if (k === "queue") return queueReading;
+        if (k === "singers") return singersReading;
+        if (k === "join") return joinReading;
+        if (k === "cast") return castReading;
         if (k.startsWith("lyrics:")) return k === "lyrics:" + lyrics.split("|")[0] ? "=" : lyrics;
         if (k.startsWith("song:")) return songs[+k.slice(5)] ?? null;
         if (k.startsWith("songkey:")) return songKeys[+k.slice(8)] ?? "?";
@@ -52,7 +56,7 @@ const ctx = {
         screen.push(t);
         if (fontW() > 6) big.push([t, fontH()]);
     },
-    fill_rect: (x, y, w, h) => { rects.push([x, y, w, h]); assert.ok(w >= 0 && h >= 0 && x >= 0 && y >= 0 && x + w <= 128 && y + h <= 64, `fill_rect ${x},${y},${w},${h}`); },
+    fill_rect: (x, y, w, h, c) => { rects.push([x, y, w, h, c]); assert.ok(w >= 0 && h >= 0 && x >= 0 && y >= 0 && x + w <= 128 && y + h <= 64, `fill_rect ${x},${y},${w},${h}`); },
     draw_rect: (x, y, w, h) => { assert.ok(x >= 0 && y >= 0 && x + w <= 128 && y + h <= 64, `draw_rect ${x},${y},${w},${h}`); },
     text_width: t => t.length * fontW(),
 };
@@ -274,7 +278,7 @@ assert.equal(slots[3]["slot:muted"], "0", "next start restores a slot left muted
     note(68 + 4, 100); tick(2);
     dspState = { ...dspState, preset: "90s Hard Tune" };        // as the DSP would report it
     assert.equal(last("preset"), "4", "a preset pad picks it");
-    assert.ok(screen.includes("90s Hard Tune"), "and shows it: " + screen.join(" / "));
+    assert.ok(screen.includes("Vocal preset") && screen.includes("90s Hard Tune") && !screen.some(t => t.startsWith("Polish")), "and the pop-up shows it, not a knob: " + screen.join(" / "));
     tick(10);
     assert.equal(row(0)[4], 120, "now the chosen one, white: " + row(0));
 
@@ -387,6 +391,84 @@ assert.equal(slots[3]["slot:muted"], "0", "next start restores a slot left muted
     status = "32|1|0.100|200.000|0|0|2|5|0|C - Three";
     tick(6);
     assert.ok(!screen.includes("Best 87"), "the next song clears it: " + screen.join(" / "));
+}
+
+// the phone queue: who sings, and the join screen (Menu: lyrics, info, join) with its QR code
+{
+    singersReading = "Zo\u00eb\nSam\n";
+    queueReading = "2|7|SF001 - Abba - SOS";
+    tick(40);
+    assert.ok(screen.includes("7s: Sam - SOS"), "who is next: " + screen.join(" / "));
+    queueReading = "2|-1|SF001 - Abba - SOS";
+    tick(40);                                    // on the info screen by now
+    assert.ok(screen.includes("> Zoe"), "who sings, in letters the font has: " + screen.join(" / "));
+    cc(50, 127); tick(1);
+    assert.deepEqual(screen, [], "the lyrics (a blank page)");
+    cc(50, 127); tick(1);
+    assert.ok(screen.includes("> Zoe"), "no service: Menu goes between lyrics and info only");
+    joinReading = "http://192.168.1.200:8088|123456";
+    tick(61);
+    cc(50, 127); tick(1);
+    assert.deepEqual(screen, ["Join the", "queue:", "192.168.1.", "200:8088", "Click: TV"]);
+    // the code itself: this picture was read back by an independent reader (jsQR), as were 404 other addresses
+    const picture = () => {
+        const px = new Uint8Array(128 * 64);
+        for (const [x, y, w, h, c] of rects) for (let j = y; j < y + h; j++) px.fill(c, j * 128 + x, j * 128 + x + w);
+        return createHash("sha256").update(px).digest("hex").slice(0, 16);
+    };
+    assert.equal(picture(), "e4ab7fc259b91e06", "the QR code");
+    queueReading = "2|7|SF001 - Abba - SOS";
+    tick(40);
+    assert.ok(screen.includes("Next in 7") && rects.every(r => r[4] !== 1 || r[0] >= 64 || r[2] === 64), "the count keeps clear of the code");
+    queueReading = "2|-1|SF001 - Abba - SOS";
+    cc(49, 127); tick(40);
+    assert.ok(screen.includes("123456") && !screen.includes("queue:"), "Shift: the PIN: " + screen.join(" / "));
+    assert.equal(picture(), "c6a6ef7f2d514eba", "and the host page's code (checked the same way)");
+    cc(49, 0);
+
+    // the lyrics on a TV, from the Move alone
+    const click = () => { cc(3, 127); cc(3, 0); tick(1); };
+    const plays = sets.filter(([k]) => k === "transport").length;
+    queueReading = "0|-1|";
+    tick(40);
+    click();
+    assert.equal(last("cast"), "find");
+    assert.ok(screen.includes("Looking for TVs..."), screen.join(" / "));
+    castReading = "2|";
+    tick(40);
+    assert.deepEqual(screen, ["Lyrics on a TV", "None found. Is it on,", "on the same Wi-Fi?", "Click: look for TVs"]);
+    click();
+    castReading = "2|\nLiving Room Chromecast with a long name\nK\u00fcche\nBedroom\nShed";
+    tick(40);
+    assert.deepEqual(screen, ["Lyrics on a TV", "Living Room Chrome..", "Kuche", "Bedroom", "Shed"]);
+    cc(14, 1); tick(1);
+    click();
+    assert.equal(last("cast"), "start:1", "the second");
+    assert.ok(screen.includes("Starting on") && screen.includes("Kuche"), screen.join(" / "));
+    castReading = "4|K\u00fcche\nA\nK\u00fcche";
+    tick(40);
+    assert.deepEqual(screen, ["Lyrics on a TV", "Now on", "Kuche", "Click: stop"]);
+    cc(51, 127); tick(1);
+    assert.ok(screen.includes("Join the") && screen.includes("TV is on"), "Back: the QR code: " + screen.join(" / "));
+    click();
+    assert.ok(screen.includes("Now on") && last("cast") === "start:1", "a click shows it, and stops nothing");
+    click();
+    assert.equal(last("cast"), "stop");
+    castReading = "5|It can't open the page. The same Wi-Fi?";
+    tick(40);
+    assert.deepEqual(screen, ["Lyrics on a TV", "It can't open the", "page. The same Wi-Fi?", "Click: look for TVs"]);
+    castReading = "2|\nA\nB";
+    tick(40);
+    cc(14, 1); cc(14, 1); cc(14, 1); tick(1);
+    click();
+    assert.equal(last("cast"), "find", "the last line looks again");
+    assert.equal(sets.filter(([k]) => k === "transport").length, plays, "none of it plays or pauses");
+    castReading = "0|";
+    joinReading = "|";
+    tick(61);
+    assert.ok(!screen.includes("Join the"), "the service stopped: back to the song");
+    singersReading = "";
+    tick(40);
 }
 
 console.log("ui.js: ok (" + sets.length + " writes)");

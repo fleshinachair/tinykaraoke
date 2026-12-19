@@ -31,6 +31,7 @@ typedef struct {
     char    path[KAR_PATH_MAX];      /* .zip, the .mp3 of a loose pair, or an UltraStar .txt */
     char    cdg_path[KAR_PATH_MAX];  /* loose pairs: the .cdg; UltraStar: its audio file */
     uint8_t kind;
+    uint64_t id;                     /* path and size hashed: names the song to the phones, across rescans and restarts */
     uint32_t bytes;                  /* the .zip's (or the .mp3's; UltraStar: .txt + audio) size: a changed file is a new song */
 } kar_entry;
 
@@ -53,6 +54,11 @@ void         kar_library_free(kar_library *lib);
  * with free()). Returns 0, or -1 with err set. */
 int kar_song_files(const kar_entry *e, uint8_t **mp3, size_t *mp3_len,
                    uint8_t **cdg, size_t *cdg_len, char *err, int errlen);
+
+/* The same, and the lyrics' words with their times when the song has them as text (UltraStar, MIDI karaoke):
+ * malloc'd JSON, [[t0,t1,[[t0,t1,"syl"],..]],..] in ms, a line each. NULL for a .cdg's pictures. */
+int kar_song_files_words(const kar_entry *e, uint8_t **mp3, size_t *mp3_len, uint8_t **cdg, size_t *cdg_len,
+                         char **words, char *err, int errlen);
 
 /* Escape s as the inside of a JSON string. Returns the length written (always terminated),
  * or -1 if cap is too small. No allocation: safe on the audio thread. */

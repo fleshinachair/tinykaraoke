@@ -12,3 +12,5 @@ debug-capture.*
 keys.txt
 scores.txt
 meters.txt
+# made by the phone queue's service next to itself: the host's PIN
+queue.json

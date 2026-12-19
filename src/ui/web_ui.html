@@ -252,6 +252,7 @@
       <p>Auto blend keeps your voice just above the music: it turns a quiet singer up and a loud one down (up to 9 dB, slowly, and only while you sing, so it never turns up the room), and while you sing it dips the music by 4 dB around 2.5 kHz, where words carry, so your voice sits in the song instead of on top of it. The Mix slider still moves the balance from there.</p>
       <p>Track key: moves the whole backing track up or down, a semitone at a time (up to 6 either way), at the same tempo. A new key takes a moment to start: the old key carries on until it is ready, then fades over. The tuning key, the scale and the harmonies' chords move with it.</p>
       <p>Auto key: TinyKaraoke listens to each song once (in the background, after it starts) to find its key, and shows it in the song book. When a song plays, the tuning key and scale follow it, including key changes partway through. A song without a clear key stays chromatic. Picking a key or scale yourself overrides it for the rest of that song.</p>
+      <p>Phone queue: guests can search and queue songs from their own phones. It is a background service (Schwung 1.10 or newer): if it isn't running, open TinyKaraoke's page in Schwung Manager and press Enable under Background service.</p>
       <p>Queue: add songs with + Queue in the song book. When a song ends, the next one starts 10 seconds later (Play or Play next now starts it at once; Stop holds the queue). It lasts until you leave TinyKaraoke.</p>
       <p>Meters: Mic is what goes into your voice effects (it says Clip if the input is overloading, and dims when speaker mode's gate is shut). Pitch shows how far you are from the nearest note of the tuning key.</p>
       <p>Echo in time: TinyKaraoke also finds each song's tempo when it listens for the key, and sets the echo's two repeats to the note lengths (an eighth, a dotted sixteenth, ...) nearest to the preset's own times, so the repeats land on the beat. Before a song's tempo is known, or with this off, the preset's times are used.</p>
@@ -271,6 +272,12 @@
       <button id="q_next" type="button">Play next now</button>
       <button id="q_clear" type="button">Clear queue</button>
     </div>
+  </section>
+
+  <section id="phones" hidden>
+    <h2>Phone queue</h2>
+    <p>Guests add songs at <a id="ph_guest" target="_blank" rel="noopener"></a>. Press Menu on the Move for a QR code.</p>
+    <p>Host page: <a id="ph_host" target="_blank" rel="noopener"></a>, PIN <b id="ph_pin"></b>. Lyrics for a TV: <a id="ph_tv" target="_blank" rel="noopener"></a>.</p>
   </section>
 
   <section id="songpanel">
@@ -307,6 +314,7 @@ var KEY_NAMES = ["C", "D♭", "D", "E♭", "E", "F", "F♯", "G", "A♭", "A", "
 function keyName(c) { var i = c ? c.charCodeAt(0) - 97 : -1; return i >= 0 && i < 24 ? KEY_NAMES[i] : ""; }
 var armed = -1;                      /* the song whose Delete is waiting for confirmation */
 var QUEUE_MAX = 32;
+var singers = [];                      /* who sings now, then each queued song's singer (from the phone queue) */
 var queued = [], queueText = "", queueAt = 0;   /* the queued songs' places in the list; when the next starts (0 not counting) */
 var songs = [], listText = null, held = {}, pending = {}, timer = null, knobValue = {};
 
@@ -494,7 +502,7 @@ function drawQueue() {
     li.setAttribute("data-no", String(pos + 1));
     var n = document.createElement("span");
     n.className = "name";
-    n.textContent = name;
+    n.textContent = (singers[pos + 1] ? singers[pos + 1] + ": " : "") + name;
     li.appendChild(n);
     function button(text, label, key) {
       var b = document.createElement("button");
@@ -838,10 +846,18 @@ function onParams(params) {
     redraw = true;
   }
   if (s.keys !== undefined && s.keys !== keysText) { keysText = s.keys; redraw = true; }
+  if (s.joinUrl !== undefined) {
+    $("phones").hidden = !s.joinUrl;
+    $("ph_guest").href = $("ph_guest").textContent = s.joinUrl;
+    $("ph_host").href = $("ph_host").textContent = s.joinUrl + "/host";
+    $("ph_tv").href = $("ph_tv").textContent = s.joinUrl + "/lyrics";
+  }
+  if (s.joinPin !== undefined) $("ph_pin").textContent = s.joinPin;
   var queueChanged = s.queue !== undefined && s.queue !== queueText;
+  if (s.singers !== undefined && s.singers !== singers.join("\n")) { singers = s.singers.split("\n"); queueChanged = true; }
   if (queueChanged) {
     var wasFull = queued.length >= QUEUE_MAX;
-    queueText = s.queue;
+    if (s.queue !== undefined) queueText = s.queue;
     queued = queueText ? queueText.split(",").map(Number) : [];
     if (wasFull !== (queued.length >= QUEUE_MAX)) redraw = true;       /* the + buttons */
   }

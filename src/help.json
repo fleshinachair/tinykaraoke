@@ -48,7 +48,8 @@
             "Back: close the list",
             "Shift+Back: speaker",
             " mode on / off",
-            "Menu: lyrics / info",
+            "Menu: lyrics / info /",
+            " join (QR code)",
             "Shift+Menu: rescan",
             "Shift+Vol+Jog click:",
             " exit"
@@ -159,6 +160,30 @@
         "starts 10 s after one",
         "ends. Play starts it",
         "at once."
+      ]
+    },
+    {
+      "title": "Phone Queue",
+      "lines": [
+        "Guests queue songs",
+        "from their phones.",
+        "",
+        "Menu: show the Join",
+        "screen, then scan.",
+        "Hold Shift there for",
+        "the host's code, PIN.",
+        "",
+        "Lyrics on a TV: click",
+        "the jog there, turn",
+        "to a Chromecast and",
+        "click. Again: stop.",
+        "",
+        "No Join screen? In",
+        "Schwung Manager open",
+        "TinyKaraoke's page",
+        "and Enable its",
+        "background service",
+        "(Schwung 1.10 on)."
       ]
     },
     {

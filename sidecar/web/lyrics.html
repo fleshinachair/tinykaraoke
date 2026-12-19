@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en" class="stage">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0a10">
+<title>TinyKaraoke lyrics</title>
+<link rel="icon" href="/static/icon.svg">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <div id="st_id"><b id="st_who"></b><span id="st_title"></span></div>
+  <div id="st_score" hidden><b id="st_pts"></b><span id="st_beat"></span></div>
+</header>
+<main>
+  <div id="lyricbox"></div>
+  <section id="st_card" hidden>
+    <div id="k_result"><p id="k_who"></p><p id="k_pts"></p><p id="k_say"></p><p id="k_stats"></p></div>
+    <div id="k_tops"><h2>Best so far</h2><ol id="k_list"></ol></div>
+  </section>
+</main>
+<section id="st_meter" hidden>
+  <span id="m_label">In key</span>
+  <div id="m_bar"><i id="m_fill"></i></div>
+  <span id="m_stats"></span>
+</section>
+<footer><span id="st_next"></span><span id="st_join"></span></footer>
+<script src="/static/cdg.js"></script>
+<script src="/static/lyrics.js"></script>
+<script src="/static/stage.js"></script>
+</body>
+</html>

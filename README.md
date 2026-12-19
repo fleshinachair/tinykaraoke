@@ -2,13 +2,13 @@
 
 **A karaoke machine in your Ableton Move.** Load MP3+G, UltraStar or MIDI karaoke songs, sing into the Move's mic or line input, and shape your voice with the knobs (polish, pitch tune, harmony, formant, echo and reverb) and eight presets on the pads, built on the vocal engine from TinyVoice.
 
-TinyKaraoke is an overtake module for [Schwung](https://github.com/charlesvestal/schwung). **v0.2.2 is an early development build**: songs (MP3+G, and newer and rougher UltraStar and MIDI karaoke), playback, the vocal chain, key shift, a browser remote with a song queue, and lyrics on the Move's screen work. What's planned is in the [roadmap](ROADMAP.md).
+TinyKaraoke is an overtake module for [Schwung](https://github.com/charlesvestal/schwung). **v0.3.0 is an early development build**: songs (MP3+G, and newer and rougher UltraStar and MIDI karaoke), playback, the vocal chain, key shift, a browser remote, a song queue guests join from their phones, lyrics on a TV, and lyrics on the Move's screen work. Ideas for what could come next are in the [roadmap](ROADMAP.md).
 
 <p align="center"><img src="docs/img/remote.png" alt="The browser remote: lyrics, transport, live meters, vocal presets and knobs, queue and song book" width="420"></p>
 
 *The browser remote (Schwung Manager, Remote UI, Tool tab), showing a made-up demo song.*
 
-**Jump to:** [Quick start](#quick-start) · [Controls](#controls) · [Songs](#songs) · [Browser remote](#browser-remote) · [Speaker mode](#speaker-mode) · [Building](#building) · [Roadmap](ROADMAP.md)
+**Jump to:** [Quick start](#quick-start) · [Controls](#controls) · [Songs](#songs) · [Browser remote](#browser-remote) · [Phone queue](#phone-queue) · [Speaker mode](#speaker-mode) · [Building](#building) · [Roadmap](ROADMAP.md)
 
 ## At a glance
 
@@ -21,6 +21,7 @@ TinyKaraoke is an overtake module for [Schwung](https://github.com/charlesvestal
 | Move the song up or down | **Knob 1**, six semitones either way | [Track key](#track-key) |
 | Sing through loudspeakers | **Shift + Back** (speaker mode) | [Speaker mode](#speaker-mode) |
 | See how I'm doing | The **pads**: tuner, lyrics count-in, mic level | [Pads](#pads), [Score](#score) |
+| Let guests queue songs from their phones | **Menu** until the QR code shows; they scan it | [Phone queue](#phone-queue) |
 | Use a browser instead | `http://move.local:7700`: songs, queue, meters, all the controls | [Browser remote](#browser-remote), [Queue](#queue) |
 | Have it follow the song | Automatic: key, chords and tempo | [Auto key](#auto-key), [Echo in time](#echo-in-time) |
 
@@ -62,11 +63,25 @@ With TinyKaraoke open on the Move, go to `http://move.local:7700`, **Remote UI**
 - **Play** (or **Play next now**) starts the next one at once.
 - **Stop** holds the queue: nothing starts by itself until another song ends.
 - With no song loaded yet, queue some and press **Play**.
-- The queue is on the Move, so it carries on with the browser closed. It's cleared when you leave TinyKaraoke, and a song you delete or replace drops off it.
+- The queue is on the Move, so it carries on with the browser closed. It's cleared when you leave TinyKaraoke (the [phone queue](#phone-queue) brings it back), and a song you delete or replace drops off it.
 
 ### Meters
 
 Above the voice controls: **Mic** (what goes into the voice effects; says **Clip** if the input is overloading, and dims while speaker mode's gate is shut), **Music**, **Output**, and **Pitch** (how far you are from the nearest note of the tuning key, with the note's name).
+
+## Phone queue
+
+Guests pick songs on their own phones, on the same Wi-Fi as the Move. Nothing to install and no sign-in: press **Menu** on the Move until the **Join** screen shows, and scan the QR code (or type the address beside it).
+
+- **Guests** search the songs, add one with their name, see what's playing and who's next, and can take their own songs off again. It's the same queue as the remote's, so the Move and the remote show the singers' names too.
+- **Lyrics** follow along on the phone. UltraStar and MIDI songs scroll line by line; MP3+G lyrics are pictures, so they show as the disc draws them.
+- **On a TV or tablet,** open `/lyrics`: the lyrics full screen, with the singer's name, a meter that fills up the more of the last few seconds was sung in the song's key, the score as it builds up, and who is next with which song. When a song ends, the score card shows how much was in tune, how many of the words were sung, the song's best, and the five best scores since the Move was switched on. The meter says "In key" when TinyKaraoke knows the song's key, and "In tune" (any of the twelve notes) when it doesn't; it doesn't know the melody.
+- **Controls** show the voice settings and the song's key, in step with the Move's knobs. Guests can only look until the host unticks **Lock controls to host**. Mic gain, mute and speaker mode stay with the host either way, since they can make the room howl.
+- **The host** opens `/host` and signs in with the PIN (hold **Shift** on the Join screen for the host page's own QR code and the PIN, or look in the remote's Tool tab): play, pause, skip, reorder, remove, rescan, and the lock. Nobody has to: everything can be run from the Move, where Play starts the queue.
+- **Cast the lyrics to a TV** (a Chromecast or Google TV on the same network) from the Move: click the jog wheel on the Join screen, turn to a TV and click; click again to stop. Or from the host's page, with **Cast lyrics to TV**. The TV opens it with [DashCast](https://github.com/madmod/dashcast), a public Cast app that isn't ours, so the TV needs internet access, and it sees the Move's local address. Casting is new and has only been tried against a stand-in TV. The sound still comes from the Move.
+- Close TinyKaraoke and the queue is put back when you open it again, until the Move is switched off.
+
+It runs as a [background service](https://github.com/charlesvestal/schwung/blob/main/docs/MODULES.md), which needs **Schwung 1.10 or newer**. If there is no Join screen, open TinyKaraoke's page in Schwung Manager and press **Enable** under Background service (an update from an older version leaves it off until you do). The port (8088) and the PIN are in `queue.json` in TinyKaraoke's folder; restart the service after changing them. Anyone on your Wi-Fi can reach the guest page while the service runs.
 
 ## Another slot on your mic
 
@@ -79,7 +94,7 @@ If a Schwung slot is also using the mic (for example Line In with effects), you 
 | Jog wheel | Turn: browse songs (one at a time, the title as big as fits, the song's key beside its number; disc codes like `VSPH04-611` are left off). Click: load the song (it plays) / play-pause |
 | Play | Play / pause. **Shift + Play**: stop and rewind |
 | Back | Close the song list. **Shift + Back**: speaker mode on / off |
-| Menu | Lyrics (full screen) / song info. **Shift + Menu**: rescan the song folders |
+| Menu | Lyrics (full screen) / song info / the [phone queue](#phone-queue)'s QR code. **Shift + Menu**: rescan the song folders |
 | Knob 1 **Track Key** | Moves the backing track −6 … +6 semitones, same tempo (see **Track key**) |
 | Knob 2 **Polish / Comp** | High-pass, compression, de-esser, presence and air |
 | Knob 3 **Pitch Tune** | Off at 0; full-strength natural correction by ~35%; a hard, instant snap at the top |
@@ -180,7 +195,7 @@ Placement still matters most: speakers in front of you and facing away, mic held
 
 ## Building
 
-Needs [zig](https://ziglang.org/download/) and bash (Git Bash works on Windows).
+Needs [zig](https://ziglang.org/download/), [Go](https://go.dev/dl/) (for the phone queue) and bash (Git Bash works on Windows).
 
 ```bash
 bash scripts/test.sh              # native tests + the ui.js test (node)

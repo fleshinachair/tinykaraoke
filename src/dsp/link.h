@@ -1,0 +1,105 @@
+/* Copyright (c) 2026 Mathew Taylor — Licensed under GPL-3.0-only */
+/*
+ * The link to the phone queue (sidecar/): a Unix socket, newline-delimited JSON both ways.
+ * The sidecar listens on LK_SOCKET and is always running; we connect while the module is loaded,
+ * and try again every second when it isn't there.
+ *
+ * THREADS
+ *   Audio thread: lk_pop, lk_ack_push, lk_pos, lk_live_on, lk_live, lk_publish. No allocation, locks or I/O.
+ *   Worker: lk_set_library, lk_set_words (a mutex shared with the link thread only, never the audio thread).
+ *   Link thread: the socket, the parsing (lk_feed) and the writing (lk_collect).
+ *
+ * link -> audio: a single-producer ring of parsed commands; audio -> link: a ring of answers, the
+ * playhead as one atomic word, and a seqlock snapshot of everything else, written when it changes.
+ *
+ * TO US      {"seq":7,"cmd":"queue_add","song":"<id>","who":"Sam"}   also: queue_remove {id}, queue_move {id,to},
+ *            queue_clear, load {song,who}, play, pause, skip, stop, restart, seek {ms}, rescan,
+ *            param {key,val}, join {url,pin}, live {on},
+ *            tv {n,val} (a TV found: its place and name), cast {n,val} (LK_CAST_*, with a name or what went wrong)
+ * FROM US    hello {session,presets,harmonies} / library {songs:[[id,name],..]} / words {gen,lines} /
+ *            state {...} on any change / pos {gen,pos_ms,playing} every second, and on play, pause and a seek /
+ *            live {cents,on,keyed,score,tune,words} ten times a second at most, between live {on:1} and {on:0} /
+ *            cast {do,n}: find, start (the nth TV of the last list) or stop, from the Move's screen /
+ *            track_ended {gen,song,who} / ack {seq,ok,id}
+ */
+#ifndef TINYKARAOKE_LINK_H
+#define TINYKARAOKE_LINK_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "library.h"
+
+#define LK_SOCKET  "/tmp/tinykaraoke.sock"    /* or $TINYKARAOKE_SOCK */
+#define LK_WHO     32                         /* a singer's name, bytes with the NUL */
+#define LK_VAL     48
+#define LK_RING    64
+#define LK_QUEUE   32
+#define LK_LINE    1024                       /* longest line to us; a longer one is thrown away */
+#define LK_OUT_MAX (16u << 20)                /* this much unsent: the other end is stuck, hang up */
+
+enum { LK_NONE = 0, LK_PARAM, LK_PLAY, LK_PAUSE, LK_SKIP, LK_STOP, LK_RESTART, LK_SEEK, LK_LOAD, LK_QADD, LK_QREMOVE,
+       LK_QMOVE, LK_QCLEAR, LK_RESCAN, LK_JOIN, LK_TV, LK_CAST };
+enum { LK_CAST_OFF = 0, LK_CAST_FINDING, LK_CAST_LIST, LK_CAST_STARTING, LK_CAST_ON, LK_CAST_FAILED };   /* what the sidecar says */
+enum { LK_DO_FIND = 1, LK_DO_START, LK_DO_STOP };                                                          /* what the Move asks */
+#define LK_TVS     8                          /* listed on the Move */
+
+typedef struct {
+    int      op;
+    uint32_t seq;                /* for the answer; 0 = none wanted */
+    uint32_t id;                 /* a queue entry */
+    int      n;                  /* library index; place to move to; ms */
+    uint64_t song;               /* the song meant: checked against the library, which may have changed */
+    char     key[12], val[LK_VAL];   /* param; who is in val; join: url in val, pin in key */
+} lk_cmd;
+
+typedef struct { uint32_t seq, id; int ok; } lk_ack;
+
+/* what the phones see; no pointers but to static strings */
+typedef struct {
+    uint32_t gen, cdg, dur_ms;
+    int      playing, buffering, loading, ended, q_n, q_secs;
+    uint64_t song;
+    const char *preset, *harmony;
+    int      key, polish, tune, formant, echo, reverb, mix, mic_mute, mic_gain, speaker, blend, autokey, echosync;
+    int      score_id, score, score_tune, score_words, score_best, score_new;
+    int      best;                   /* this song's best so far, -1 none */
+    char     name[KAR_NAME_MAX], msg[96], who[LK_WHO], score_who[LK_WHO];
+    struct { uint64_t song; uint32_t id; char who[LK_WHO]; } q[LK_QUEUE];
+} lk_snap;
+
+/* the singing, for a TV page's meter */
+typedef struct {
+    int on, cents;               /* a note is being sung; how far it is from the nearest one that fits, -127..127 */
+    int keyed;                   /* ... in the song's key; 0: of all twelve, the key isn't known */
+    int score, tune, words;      /* so far, 0-100; -1 not yet */
+} lk_livev;
+
+typedef struct lk_link lk_link;
+
+/* hello: the inside of a JSON object sent on connecting ("\"presets\":[...]"); copied */
+lk_link *lk_new(const char *path, const char *hello);
+int      lk_start(lk_link *l);                /* the thread; 0 ok */
+void     lk_free(lk_link *l);                 /* stops it first */
+
+/* audio thread (l may be NULL) */
+int  lk_pop(lk_link *l, lk_cmd *c);
+void lk_ack_push(lk_link *l, uint32_t seq, int ok, uint32_t id);
+void lk_pos(lk_link *l, uint32_t gen, uint32_t pos_ms, int playing);
+int  lk_live_on(const lk_link *l);            /* somebody watches the meter */
+void lk_live(lk_link *l, const lk_livev *v);
+void lk_cast(lk_link *l, int what, int n);    /* LK_DO_*; the latest wins */
+void lk_publish(lk_link *l, const lk_snap *s);
+
+/* worker */
+void lk_set_library(lk_link *l, const kar_library *lib);
+void lk_set_words(lk_link *l, uint32_t gen, char *json);   /* takes json (malloc'd; NULL: the lyrics are pictures) */
+
+/* link thread (and the tests, which have no thread) */
+void lk_feed(lk_link *l, const char *line);
+void lk_connected(lk_link *l);                /* a new connection: say everything again */
+/* what there is to say now: appended to the pending output. Returns it (*n bytes); lk_sent drops the first n. */
+const char *lk_collect(lk_link *l, double now_ms, size_t *n);
+void lk_sent(lk_link *l, size_t n);
+
+#endif

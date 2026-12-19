@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0a10">
+<title>TinyKaraoke queue</title>
+<link rel="icon" href="/static/icon.svg">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<p id="offline" class="banner" role="status" hidden></p>
+
+<header id="now" aria-label="Now playing">
+  <p id="n_label">Nothing playing</p>
+  <h1 id="n_title">Pick the first song</h1>
+  <p id="n_who"></p>
+  <div id="n_bar" hidden><i></i></div>
+  <p id="n_time"></p>
+</header>
+
+<section id="hostbar" hidden>
+  <div class="row">
+    <button id="h_play" type="button" class="strong">Play</button>
+    <button id="h_skip" type="button">Skip</button>
+    <button id="h_restart" type="button">Restart</button>
+    <button id="h_stop" type="button">Stop</button>
+  </div>
+  <div class="row">
+    <label class="switch"><input id="h_lock" type="checkbox"> Lock controls to host</label>
+    <button id="h_cast" type="button">Cast lyrics to TV</button>
+    <button id="h_rescan" type="button">Rescan library</button>
+    <button id="h_out" type="button">Sign out</button>
+  </div>
+</section>
+
+<form id="signin" hidden>
+  <h2>Host sign-in</h2>
+  <p>The PIN is on the Move: press Menu until the Join screen shows, then hold Shift. It is also in the TinyKaraoke tab of Schwung Manager.</p>
+  <input id="pin" inputmode="numeric" autocomplete="one-time-code" maxlength="8" placeholder="PIN" aria-label="PIN">
+  <button type="submit" class="strong">Sign in</button>
+</form>
+
+<nav role="tablist">
+  <button type="button" role="tab" data-tab="songs" aria-controls="t_songs">Songs</button>
+  <button type="button" role="tab" data-tab="queue" aria-controls="t_queue">Up next <b id="q_n"></b></button>
+  <button type="button" role="tab" data-tab="lyrics" aria-controls="t_lyrics">Lyrics</button>
+  <button type="button" role="tab" data-tab="controls" aria-controls="t_controls">Controls</button>
+</nav>
+
+<main>
+  <section id="t_songs" role="tabpanel">
+    <input id="search" type="search" placeholder="Search songs or artists" aria-label="Search songs or artists" autocomplete="off">
+    <p id="s_count" role="status"></p>
+    <ul id="songs"></ul>
+  </section>
+  <section id="t_queue" role="tabpanel" hidden>
+    <p id="q_wait" role="status"></p>
+    <ol id="queue"></ol>
+    <p id="q_empty">Nobody is waiting. Pick a song and you're next.</p>
+    <button id="q_clear" type="button" hidden>Clear the queue</button>
+  </section>
+  <section id="t_lyrics" role="tabpanel" hidden>
+    <div id="lyricbox"></div>
+    <p class="hint"><a href="/lyrics">Full screen, for a tablet or TV</a></p>
+  </section>
+  <section id="t_controls" role="tabpanel" hidden>
+    <p id="c_locked" hidden>Only the host can change these. You can watch them move.</p>
+    <fieldset id="controls"></fieldset>
+  </section>
+</main>
+
+<dialog id="add">
+  <form method="dialog">
+    <h2 id="a_song"></h2>
+    <label for="a_who">Who's singing?</label>
+    <input id="a_who" maxlength="31" autocomplete="nickname" placeholder="Your name">
+    <div class="row">
+      <button type="button" id="a_cancel">Cancel</button>
+      <button type="submit" class="strong">Add to queue</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="cast" aria-labelledby="v_title">
+  <h2 id="v_title">Cast lyrics to a TV</h2>
+  <p id="v_say" role="status"></p>
+  <ul id="v_tvs"></ul>
+  <div class="row">
+    <button type="button" id="v_close">Close</button>
+    <button type="button" id="v_again">Look again</button>
+  </div>
+</dialog>
+<p id="toast" role="status" hidden></p>
+
+<script src="/static/cdg.js"></script>
+<script src="/static/lyrics.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>

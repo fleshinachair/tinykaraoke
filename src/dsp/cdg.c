@@ -44,7 +44,34 @@ void cdg_reset(cdg_t *c)
     update_ink(c);
 }
 
-static void note_recolour(cdg_t *c, int x, int row, int colour)
+/* Is the line at screen pixel (x, y) words? Discs also colour in a row of dashes (one a second) or a
+ * solid bar to count an instrumental break down. Dashes are far less tall than letters; a bar is all
+ * ink, where letters leave gaps. */
+#define WORDS_REACH  60               /* look this far to each side */
+#define WORDS_MIN_H  7
+#define WORDS_MAX_H  40
+#define BAR_MIN_W    48
+static int is_words(const cdg_t *c, int x, int y)
+{
+    const int x0 = x > WORDS_REACH ? x - WORDS_REACH : 0, x1 = x + WORDS_REACH < CDG_W ? x + WORDS_REACH : CDG_W - 1;
+    int lo = CDG_W, hi = -1, ink = 0, ya = y, yb = y;
+    for (int dir = -1; dir <= 1; dir += 2) {
+        for (int r = dir < 0 ? y : y + 1, gap = 0; r >= 0 && r < CDG_H && gap < 3 && yb - ya < WORDS_MAX_H; r += dir) {
+            int n = 0;
+            for (int i = x0; i <= x1; i++) if (c->ink[c->px[r][i]]) { n++; if (i < lo) lo = i; if (i > hi) hi = i; }
+            if (!n) { gap++; continue; }
+            gap = 0;
+            ink += n;
+            if (r < ya) ya = r;
+            if (r > yb) yb = r;
+        }
+    }
+    const int w = hi - lo + 1, h = yb - ya + 1;
+    if (h < WORDS_MIN_H) return 0;
+    return w < BAR_MIN_W || ink * 10 < w * h * 9;
+}
+
+static void note_recolour(cdg_t *c, int x, int y, int row, int colour)
 {
     const uint32_t now = c->pkt + 1;                /* never 0: 0 means "no wipe yet" */
     const int lo = row < c->wipe_row_lo ? row : c->wipe_row_lo;
@@ -61,6 +88,7 @@ static void note_recolour(cdg_t *c, int x, int row, int colour)
         c->wipe_x = x;
     }
     c->wipe_pkt = now;
+    if (is_words(c, x, y)) c->sing_pkt = now;
     c->hl = colour;
 }
 
@@ -70,7 +98,7 @@ static void tile(cdg_t *c, const uint8_t *d, int xor_mode)
     const int row = d[2] & 31, col = d[3] & 63;
     if (row >= 18 || col >= 50) return;
     const int x0 = col * 6, y0 = row * 12;
-    int recol = 0, rx = -1, rc = -1;
+    int recol = 0, rx = -1, ry = 0, rc = -1;
     for (int y = 0; y < 12; y++) {
         const int bits = d[4 + y] & 63;
         uint8_t *line = c->px[y0 + y] + x0;
@@ -80,10 +108,10 @@ static void tile(cdg_t *c, const uint8_t *d, int xor_mode)
             const int nw = xor_mode ? (old ^ (on ? c1 : c0)) & 15 : (on ? c1 : c0);
             if (nw == old) continue;
             line[i] = (uint8_t)nw;
-            if (c->ink[old] && c->ink[nw]) { recol++; if (x0 + i > rx) rx = x0 + i; rc = nw; }
+            if (c->ink[old] && c->ink[nw]) { recol++; if (x0 + i > rx) { rx = x0 + i; ry = y0 + y; } rc = nw; }
         }
     }
-    if (recol) note_recolour(c, rx, row, rc);
+    if (recol) note_recolour(c, rx, ry, row, rc);
 }
 
 static void scroll(cdg_t *c, const uint8_t *d, int copy)
@@ -143,7 +171,7 @@ void cdg_packet(cdg_t *c, const uint8_t *p)
         case I_MEMORY_PRESET:
             c->bg = d[0] & 15;
             memset(c->px, c->bg, sizeof(c->px));
-            c->wipe_pkt = 0;                         /* a new page: nothing being sung yet */
+            c->wipe_pkt = c->sing_pkt = 0;           /* a new page: nothing being sung yet */
             c->hl = -1;
             update_ink(c);
             break;

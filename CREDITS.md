@@ -19,6 +19,10 @@ TinyKaraoke is (c) 2026 Mathew Taylor, GPL-3.0-only (see LICENSE).
   bundled; users supply their own.
 - **miniz** 3.0.2 by Rich Geldreich and contributors, MIT (`src/third_party/LICENSE.miniz`):
   reading .zip files. https://github.com/richgel999/miniz
+- **DashCast** (c) Steve Stagg, MIT (https://github.com/madmod/dashcast): the public Cast receiver that opens
+  the lyrics page on a TV. Not included: the TV loads it. The Cast protocol was worked out from **pychromecast** and **catt**.
+- **Go** standard library and runtime (c) The Go Authors, BSD 3-clause (`sidecar/LICENSE-GO.txt`): built into
+  `tinykaraoke-queue`, the phone queue's service. https://go.dev
 - **Schwung plugin API** (`src/host/plugin_api_v1.h`) (c) 2025-2026 Charles Vestal, MIT:
   the host interface TinyKaraoke is built against. https://github.com/charlesvestal/schwung
 

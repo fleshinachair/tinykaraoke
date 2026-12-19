@@ -227,6 +227,16 @@ assert.deepEqual(sent, [["overtake_dsp:delete_song", "1|B | Two"]]);
     press(el("q_clear"));
     assert.deepEqual(sent, [["overtake_dsp:queue_up", "1|0"], ["overtake_dsp:queue_remove", "0|1"],
                             ["overtake_dsp:queue_next", "1"], ["overtake_dsp:queue_clear", "1"]]);
+    // from phones: who sings each, and where to send guests
+    onParams({ "overtake_dsp:singers": "Ann\nSam\n" });
+    assert.equal(el("queue").children[0].children[0].textContent, "Sam: B | Two");
+    assert.equal(el("queue").children[1].children[0].textContent, "A - One", "nobody named");
+    onParams({ "overtake_dsp:joinUrl": "http://10.0.0.7:8088", "overtake_dsp:joinPin": "123456" });
+    assert.equal(el("phones").hidden, false);
+    assert.equal(el("ph_host").textContent + " " + el("ph_pin").textContent, "http://10.0.0.7:8088/host 123456");
+    onParams({ "overtake_dsp:joinUrl": "" });
+    assert.equal(el("phones").hidden, true, "the service isn't running");
+    onParams({ "overtake_dsp:singers": "" });
     onParams({ "overtake_dsp:queue": Array(32).fill(0).join(","), "overtake_dsp:queueIn": "-1" });
     assert.equal(el("q_count").textContent, "(32, full)");
     assert.equal(add(0).disabled, true, "full: no more");
