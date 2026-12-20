@@ -142,12 +142,18 @@ func (f *fakeTV) count(what string) (n int) {
 
 // dnsMsg is an answer as a Chromecast sends it: names point back to ones already written.
 func dnsMsg(name string, port int, txt ...string) []byte {
+	return dnsService(castService, name, port, txt...)
+}
+
+func dnsService(service, name string, port int, txt ...string) []byte {
 	b := []byte{0, 0, 0x84, 0, 0, 0, 0, 1, 0, 0, 0, 3}
 	label := func(s string) { b = append(append(b, byte(len(s))), s...) }
 	rr := func(kind, n int) { b = append(b, 0, byte(kind), 0x80, 1, 0, 0, 0, 120, byte(n>>8), byte(n)) }
-	label("_googlecast") // at 12
-	label("_tcp")
-	label("local") // at 29
+	parts := strings.Split(service, ".") // at 12
+	for _, p := range parts {
+		label(p)
+	}
+	local := byte(len(b) - 6)
 	b = append(b, 0)
 	rr(dnsPTR, len(name)+3)
 	inst := len(b)
@@ -167,7 +173,7 @@ func dnsMsg(name string, port int, txt ...string) []byte {
 	b = append(b, 0, 0, 0, 0, byte(port>>8), byte(port))
 	host := len(b)
 	label("tv")
-	b = append(b, 0xC0, 29)
+	b = append(b, 0xC0, local)
 	b = append(b, 0xC0, byte(host))
 	rr(dnsA, 4)
 	return append(b, 127, 0, 0, 1)
@@ -190,9 +196,11 @@ func fakeNetwork(t *testing.T, answers ...[]byte) {
 			if err != nil {
 				return
 			}
-			if name, next, err := dnsName(b[:n], 12); err == nil && name == castService && b[next+1] == dnsPTR {
-				for _, a := range answers {
-					c.WriteToUDP(a, from)
+			if name, next, err := dnsName(b[:n], 12); err == nil && b[next+1] == dnsPTR {
+				for _, a := range answers { // the ones for this service, and the broken ones
+					if of, _, err := dnsName(a, 12); err != nil || of == name {
+						c.WriteToUDP(a, from)
+					}
 				}
 			}
 		}
@@ -250,7 +258,7 @@ func TestCast(t *testing.T) {
 
 	var got struct{ Devices []tv }
 	json.Unmarshal([]byte(h.want(200, "GET", "/api/cast/devices", "")), &got)
-	want := []tv{{"aa11", "Lounge TV", "Chromecast", "127.0.0.1", f.port}, {"plain." + castService, "plain", "", "127.0.0.1", f.port}}
+	want := []tv{{"", "aa11", "Lounge TV", "Chromecast", "127.0.0.1", f.port}, {"", "plain." + castService, "Plain", "", "127.0.0.1", f.port}}
 	if !slices.Equal(got.Devices, want) {
 		t.Fatalf("%+v, want %+v (no speakers)", got.Devices, want)
 	}

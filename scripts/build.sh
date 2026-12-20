@@ -3,7 +3,8 @@
 #
 #   scripts/build.sh     -> build/tinykaraoke/ + build/TinyKaraoke.tar.gz
 #
-# Needs zig, and Go for the phone queue's service (sidecar/).
+# Needs zig, and Go for the phone queue's service (sidecar/) and the AirPlay part (airplay/, which fetches its library
+# from GitHub the first time).
 # Env overrides: ZIG, GO, TARGET, OPT
 set -euo pipefail
 
@@ -46,6 +47,11 @@ chmod 755 "$OUT/tinykaraoke-queue"
 [ "$(head -c 20 "$OUT/tinykaraoke-queue" | od -An -tx1 -j18 -N2 | tr -d ' ')" = b700 ] || { echo "error: tinykaraoke-queue is not an arm64 program" >&2; exit 1; }
 grep -q '"exec": "tinykaraoke-queue"' "$ROOT/module.json" || { echo "error: module.json doesn't name the service" >&2; exit 1; }
 
+# The lyrics on an Apple TV: a program of its own, which the service runs while it is cast to.
+bash "$ROOT/scripts/build_airplay.sh"
+cp "$ROOT/build/airplay/tinykaraoke-airplay" "$ROOT/build/airplay/LICENSE-AIRPLAY.txt" "$OUT/"
+chmod 755 "$OUT/tinykaraoke-airplay"
+
 cp "$ROOT/module.json" "$OUT/module.json"
 cp "$ROOT/src/ui/ui.js" "$OUT/ui.js"
 cp "$ROOT/src/ui/web_ui.html" "$OUT/web_ui.html"
@@ -65,6 +71,12 @@ if [ -n "$NM" ]; then
 fi
 
 # Archive: the folder inside is the module id (the host needs folder == id).
-tar -C "$ROOT/build" -czf "$ROOT/build/TinyKaraoke.tar.gz" "$MODULE_ID"
+# The programs go in last with their execute bit, which a build on Windows can't see.
+PROGRAMS=("$MODULE_ID"/{tinykaraoke.so,tinykaraoke-queue,tinykaraoke-airplay})
+TAR="$ROOT/build/TinyKaraoke.tar"
+rm -f "$TAR"
+tar -C "$ROOT/build" -cf "$TAR" "${PROGRAMS[@]/#/--exclude=}" "$MODULE_ID"
+tar -C "$ROOT/build" -rf "$TAR" --mode=755 "${PROGRAMS[@]}"
+gzip -nf "$TAR"
 echo "built $OUT/$MODULE_ID.so ($TARGET)"
 echo "package build/TinyKaraoke.tar.gz"

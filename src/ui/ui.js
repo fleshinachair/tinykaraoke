@@ -28,8 +28,9 @@
  * Songs queued from the web page follow on, 10 s after one ends: "Next in 7s" counts at the foot of
  * the screen. Play starts the next at once; Stop (Shift + Play) holds the queue.
  *
- * On a TV: a jog click on the join screen looks for Chromecasts; turn and click to put the lyrics on one, click
- * again to stop, Back to leave.
+ * On a TV: a jog click on the join screen looks for Chromecasts and Apple TVs; turn and click to put the lyrics on
+ * one, click again to stop, Back to leave. An Apple TV shows a code the first time: turn and click for each digit
+ * (Back: the digit before, and from the first one stop).
  *
  * Join: while the phone queue's service runs (sidecar/), Menu also reaches a QR code guests scan to add
  * songs from their phones. Holding Shift there shows the host page's code, and its PIN.
@@ -109,6 +110,7 @@ let brk = { left: -1, len: -1 }, brkBar = "";      /* a long gap in the singing 
 let endDuelUntil = 0;                        /* the left arrow, pressed once during a duel */
 /* the lyrics on a TV: a jog click on the join screen. state: 0 off, 1 looking, 2 the list, 3 starting, 4 on, 5 failed */
 let showTV = false, tv = { state: 0, text: "", names: [] }, tvCur = 0, tvHold = 0;
+let code = [0, 0, 0, 0], codeAt = 0, codeSent = false;      /* an Apple TV's, as it is put in */
 /* the score: the DSP gives one at a song's end (an id that counts up) */
 let scoreSeen = null, scoreCard = null, scoreAt = 0;
 const SCORE_TICKS = 1200;                    /* ~20 s on screen */
@@ -265,22 +267,33 @@ function pollCast() {
     const next = { state: +l[0].slice(0, bar) || 0, text: plain(l[0].slice(bar + 1)), names: l.slice(1).map(plain) };
     if (JSON.stringify(next) !== JSON.stringify(tv)) dirty = true;
     if (next.state === 2 && tv.state !== 2) tvCur = 0;
+    if (next.state === 6 && tv.state !== 6) { code = [0, 0, 0, 0]; codeAt = 0; }
+    if (next.state !== 6 && next.state !== 3) codeSent = false;
     tv = next;
 }
 
 function castDo(what, state) {
     host_module_set_param("cast", what);
-    tv = { state, text: state === 3 ? tv.names[tvCur] : "", names: tv.names };
+    tv = { state, text: state === 3 ? (tv.state === 6 ? tv.text : tv.names[tvCur]) : "", names: tv.names };
     tvHold = tickN + 20;
     dirty = true;
 }
 
 /* a jog click on the join screen, or on the TV screen it opens */
 function tvClick() {
-    if (!showTV) { showTV = true; dirty = true; if (tv.state === 3 || tv.state === 4) return; castDo("find", 1); }
+    if (!showTV) { showTV = true; dirty = true; if (tv.state === 3 || tv.state === 4 || tv.state === 6) return; castDo("find", 1); }
     else if (tv.state === 3 || tv.state === 4) castDo("stop", 0);
-    else if (tv.state === 2 && tvCur < tv.names.length) castDo("start:" + tvCur, 3);
+    else if (tv.state === 6) {
+        if (++codeAt === 4) { codeSent = true; castDo("code:" + code.join(""), 3); }
+        dirty = true;
+    } else if (tv.state === 2 && tvCur < tv.names.length) castDo("start:" + tvCur, 3);
     else if (tv.state !== 1) castDo("find", 1);
+}
+
+function tvBack() {
+    if (tv.state !== 6) showTV = false;
+    else if (codeAt > 0) codeAt--;
+    else castDo("stop", 0);
 }
 
 /* Menu: lyrics, the song's info, and the join screen while there is one. With no song there are no lyrics to see. */
@@ -608,6 +621,11 @@ function showOverlay(i) { overlay = i; overlayUntil = tickN + 60; dirty = true; 
 
 function jogTurn(d) {
     if (prompt) { dismissPrompt(); return; }
+    if (showTV && !browsing && tv.state === 6) {
+        code[codeAt] = ((code[codeAt] + d) % 10 + 10) % 10;
+        dirty = true;
+        return;
+    }
     if (showTV && !browsing) {
         tvCur = Math.max(0, Math.min(tv.names.length, tvCur + d));    /* the last line: look again */
         dirty = true;
@@ -673,7 +691,7 @@ globalThis.onMidiMessageInternal = function (data) {
             lastEdit = tickN;
             showToast(speakerOn ? "Speaker mode on" : "Speaker mode off");
         }
-        else if (d1 === MoveBack) { if (prompt) dismissPrompt(); else if (!browsing) showTV = false; browsing = false; overlay = -1; dirty = true; }
+        else if (d1 === MoveBack) { if (prompt) dismissPrompt(); else if (!browsing) tvBack(); browsing = false; overlay = -1; dirty = true; }
         else if (d1 === MoveMenu) {
             if (shift) host_module_set_param("rescan", "1");
             else if (browsing && st.count > 0) { bigTitle = !bigTitle; dirty = true; }
@@ -1038,7 +1056,7 @@ function drawJoin() {
         line += part;
     }
     print(X, y, line, 1);
-    print(X, 55, tv.state === 4 ? "TV is on" : "Click: TV", 1);
+    print(X, 55, tv.state === 4 ? "TV is on" : tv.state === 6 ? "Click: code" : "Click: TV", 1);
 }
 
 /* text on as many lines as it needs, from y down */
@@ -1062,6 +1080,15 @@ function drawTV() {
             if (on) fill_rect(0, 12 + 10 * i, W, 10, 1);
             print(2, 13 + 10 * i, clip(t, W - 4), on ? 0 : 1);
         });
+    } else if (tv.state === 6) {
+        print(0, 13, codeSent ? "Wrong. Its new code:" : "The code on the TV:", 1);
+        code.forEach((n, i) => {
+            const x = 22 + 22 * i, on = i === codeAt;
+            if (on) fill_rect(x, 25, 16, 16, 1); else draw_rect(x, 25, 16, 16, 1);
+            print(x + 5, 29, i > codeAt ? "-" : String(n), on ? 0 : 1);
+        });
+        print(0, 45, "Turn, click: next", 1);
+        print(0, 55, codeAt ? "Back: one back" : "Back: stop", 1);
     } else if (tv.state === 3 || tv.state === 4) {
         print(0, 14, tv.state === 3 ? "Starting on" : "Now on", 1);
         print(0, 24, clip(tv.text || "the TV", W), 1);

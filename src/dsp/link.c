@@ -51,7 +51,7 @@ struct lk_link {
     _Atomic int live_on;           /* link -> audio: the meter is wanted */
     _Atomic uint64_t live;         /* audio -> link: lk_livev packed, 0 = none yet */
     _Atomic uint64_t live2;        /* the rest of it: the pitch sung, hit or not, and since when */
-    _Atomic uint32_t cast;         /* audio -> link: count << 16 | what << 8 | n */
+    _Atomic uint32_t cast;         /* audio -> link: count << 18 | what << 14 | n */
     _Atomic uint32_t sseq;         /* odd: being written */
     lk_snap snap;
     /* worker -> link, under mx */
@@ -303,7 +303,7 @@ void lk_cast(lk_link *l, int what, int n)
 {
     if (!l) return;
     const uint32_t was = atomic_load_explicit(&l->cast, memory_order_relaxed);
-    atomic_store_explicit(&l->cast, ((was >> 16) + 1u) << 16 | (uint32_t)(what & 255) << 8 | (uint32_t)(n & 255), memory_order_relaxed);
+    atomic_store_explicit(&l->cast, ((was >> 18) + 1u) << 18 | (uint32_t)(what & 15) << 14 | (uint32_t)(n & 16383), memory_order_relaxed);
 }
 
 /* ---------------------------------------------------------------- worker */
@@ -605,9 +605,9 @@ const char *lk_collect(lk_link *l, double now, size_t *n)
     }
     const uint32_t ca = atomic_load_explicit(&l->cast, memory_order_relaxed);
     if (ca != l->cast_seen) {
-        static const char *const what[] = { "", "find", "start", "stop" };
+        static const char *const what[] = { "", "find", "start", "stop", "code", "", "", "" };
         l->cast_seen = ca;
-        snprintf(t, sizeof(t), "{\"ev\":\"cast\",\"do\":\"%s\",\"n\":%u}\n", what[ca >> 8 & 3u], (unsigned)(ca & 255u));
+        snprintf(t, sizeof(t), "{\"ev\":\"cast\",\"do\":\"%s\",\"n\":%u}\n", what[ca >> 14 & 7u], (unsigned)(ca & 16383u));
         sb_str(b, t);
     }
     const uint64_t lv = atomic_load_explicit(&l->live, memory_order_relaxed), lv2 = atomic_load_explicit(&l->live2, memory_order_relaxed);

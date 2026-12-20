@@ -1143,6 +1143,7 @@ static int set_param_rt(kar_t *k, const char *key, const char *val)
         if (!strcmp(val, "find")) lk_cast(k->link, LK_DO_FIND, 0);
         else if (!strcmp(val, "stop")) lk_cast(k->link, LK_DO_STOP, 0);
         else if (!strncmp(val, "start:", 6) && val[6] >= '0' && val[6] < '0' + LK_TVS && !val[7]) lk_cast(k->link, LK_DO_START, val[6] - '0');
+        else if (!strncmp(val, "code:", 5) && strlen(val) == 9 && strspn(val + 5, "0123456789") == 4) lk_cast(k->link, LK_DO_CODE, atoi(val + 5));
         else return -1;
         return 0;
     } else if (!strcmp(key, "watch")) {

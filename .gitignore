@@ -12,5 +12,7 @@ debug-capture.*
 keys.txt
 scores.txt
 meters.txt
-# made by the phone queue's service next to itself: the host's PIN
+# made by the phone queue's service next to itself: the host's PIN, and the pairings with Apple TVs
 queue.json
+airplay.json
+airplay.log

@@ -3045,6 +3045,14 @@ static void test_link(void)
         CHECK(has(link_says(k), "\"do\":\"start\",\"n\":1}"), "start: %s", g_link_out);
         link_do(k, "{\"cmd\":\"cast\",\"n\":4,\"val\":\"Bedroom\"}");
         CHECK(rt_get(k, "cast", v, sizeof(v)) > 0 && strncmp(v, "4|Bedroom\n", 10) == 0, "on: %s", v);
+        rt_set(k, "cast", "code:12");
+        rt_set(k, "cast", "code:12345");
+        rt_set(k, "cast", "code:1x34");
+        CHECK(strcmp(link_says(k), "") == 0, "no such code: %s", g_link_out);
+        rt_set(k, "cast", "code:0042");
+        CHECK(strcmp(link_says(k), "{\"ev\":\"cast\",\"do\":\"code\",\"n\":42}\n") == 0, "the code: %s", g_link_out);
+        rt_set(k, "cast", "code:9999");
+        CHECK(strcmp(link_says(k), "{\"ev\":\"cast\",\"do\":\"code\",\"n\":9999}\n") == 0, "the code: %s", g_link_out);
         rt_set(k, "cast", "stop");
         CHECK(has(link_says(k), "\"do\":\"stop\""), "stop: %s", g_link_out);
         link_do(k, "{\"cmd\":\"join\",\"url\":\"\"}");

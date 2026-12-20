@@ -36,6 +36,8 @@ What TinyKaraoke can do so far, oldest first, and then ideas for later. The idea
   - An animated background on the TV page that moves with the music (aurora or bokeh, or off), chosen on the host's page.
   - A small progress bar and the time left under the title on the TV page.
   - The TV page plays a tiny hidden video while casting, to keep a Chromecast's screensaver off (not yet tried on every Chromecast).
+- **0.5.0** (2026-12-20)
+  - Lyrics on an Apple TV over AirPlay, from the host's page or the Move, with nothing else to install. Experimental: not yet tried on a real Apple TV.
 
 ## Ideas
 

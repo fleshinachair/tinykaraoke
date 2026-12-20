@@ -617,6 +617,27 @@ assert.equal(slots[3]["slot:muted"], "0", "next start restores a slot left muted
     cc(14, 1); cc(14, 1); cc(14, 1); tick(1);
     click();
     assert.equal(last("cast"), "find", "the last line looks again");
+    /* an Apple TV's code, a digit at a time */
+    castReading = "6|Living Room\nLiving Room";
+    tick(40);
+    assert.ok(screen.includes("The code on the TV:") && screen.includes("Back: stop"), screen.join(" / "));
+    cc(14, 127); click();                                           /* 9 */
+    cc(14, 1); cc(14, 1); click();                                    /* 2 */
+    tick(1);
+    assert.ok(screen.includes("9") && screen.includes("2"), screen.join(" / "));
+    cc(51, 127); tick(2);                                        /* Back: the 2 again */
+    assert.ok(screen.includes("Back: one back"), screen.join(" / "));
+    cc(14, 1); click();                                            /* 3 */
+    click(); cc(14, 4);
+    assert.equal(last("cast"), "find", "not yet");
+    click();
+    assert.equal(last("cast"), "code:9304");
+    tick(2);
+    assert.ok(screen.includes("Starting on"), screen.join(" / "));
+    tick(40);                                                    /* it asks again */
+    assert.ok(screen.includes("Wrong. Its new code:"), screen.join(" / "));
+    cc(51, 127); tick(2);
+    assert.equal(last("cast"), "stop", "Back from the first digit");
     assert.equal(sets.filter(([k]) => k === "transport").length, plays + 1, "none of it plays or pauses");
     castReading = "0|";
     joinReading = "|";

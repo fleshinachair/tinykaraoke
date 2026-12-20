@@ -20,7 +20,7 @@
  *            state {...} on any change (breaks: [[from,to],..] ms, the long gaps in the singing; a duel has turns: [ms,..], and score a and b) / pos {gen,pos_ms,playing} every second, and on play, pause and a seek /
  *            live {cents,on,keyed,score,tune,words,notes,sung,hit,since,a,b} ten times a second at most, between live {on:1} and {on:0} /
  *            viz {gen,hz,d}: the song's loudness, 3 bytes (bass, middle, top) 25 times a second, base64; no d = none (yet) /
- *            cast {do,n}: find, start (the nth TV of the last list) or stop, from the Move's screen /
+ *            cast {do,n}: find, start (the nth TV of the last list), code (n is the four digits an Apple TV shows) or stop, from the Move's screen /
  *            track_ended {gen,song,who} / ack {seq,ok,id}
  */
 #ifndef TINYKARAOKE_LINK_H
@@ -42,8 +42,9 @@
 
 enum { LK_NONE = 0, LK_PARAM, LK_PLAY, LK_PAUSE, LK_SKIP, LK_STOP, LK_RESTART, LK_SEEK, LK_LOAD, LK_QADD, LK_QREMOVE,
        LK_QMOVE, LK_QCLEAR, LK_RESCAN, LK_JOIN, LK_TV, LK_CAST };
-enum { LK_CAST_OFF = 0, LK_CAST_FINDING, LK_CAST_LIST, LK_CAST_STARTING, LK_CAST_ON, LK_CAST_FAILED };   /* what the sidecar says */
-enum { LK_DO_FIND = 1, LK_DO_START, LK_DO_STOP };                                                          /* what the Move asks */
+enum { LK_CAST_OFF = 0, LK_CAST_FINDING, LK_CAST_LIST, LK_CAST_STARTING, LK_CAST_ON, LK_CAST_FAILED,
+       LK_CAST_CODE };                                                                                           /* what the sidecar says */
+enum { LK_DO_FIND = 1, LK_DO_START, LK_DO_STOP, LK_DO_CODE };                                              /* what the Move asks */
 #define LK_TVS     8                          /* listed on the Move */
 
 typedef struct {
@@ -100,7 +101,7 @@ void lk_ack_push(lk_link *l, uint32_t seq, int ok, uint32_t id);
 void lk_pos(lk_link *l, uint32_t gen, uint32_t pos_ms, int playing);
 int  lk_live_on(const lk_link *l);            /* somebody watches the meter */
 void lk_live(lk_link *l, const lk_livev *v);
-void lk_cast(lk_link *l, int what, int n);    /* LK_DO_*; the latest wins */
+void lk_cast(lk_link *l, int what, int n);    /* LK_DO_*, n up to 16383; the latest wins */
 void lk_publish(lk_link *l, const lk_snap *s);
 
 /* worker */

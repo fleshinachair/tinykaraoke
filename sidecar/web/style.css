@@ -84,6 +84,7 @@ dialog form { display:grid; gap:12px; }
 dialog h2 { font-size:20px; line-height:1.25; overflow-wrap:anywhere; }
 #v_say { margin:12px 0; color:var(--dim); }
 #v_tvs { display:grid; gap:8px; margin:0 0 16px; padding:0; list-style:none; }
+#v_code { margin:0 0 10px; }
 #v_tvs button { width:100%; text-align:left; overflow-wrap:anywhere; }
 #v_tvs span { display:block; color:var(--dim); font-size:14px; }
 dialog .row button { flex:1; }

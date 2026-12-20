@@ -20,9 +20,9 @@ ssh "$USER_@$HOST" "set -e
 mkdir -p $DEST/songs $STAGE
 rm -rf $STAGE/*
 tar -C $STAGE -xzf -
-for f in tinykaraoke.so tinykaraoke-queue module.json ui.js web_ui.html help.json LICENSE CREDITS.txt; do mv -f $STAGE/tinykaraoke/\$f $DEST/\$f; done
+for f in tinykaraoke.so tinykaraoke-queue tinykaraoke-airplay module.json ui.js web_ui.html help.json LICENSE CREDITS.txt LICENSE-AIRPLAY.txt; do mv -f $STAGE/tinykaraoke/\$f $DEST/\$f; done
 [ -f $DEST/songs/README.txt ] || mv -f $STAGE/tinykaraoke/songs/README.txt $DEST/songs/README.txt
-chmod 755 $DEST/tinykaraoke.so $DEST/tinykaraoke-queue
+chmod 755 $DEST/tinykaraoke.so $DEST/tinykaraoke-queue $DEST/tinykaraoke-airplay
 rm -rf $STAGE
 echo installed to $DEST
 # the phone queue runs as a Schwung service (1.10 or newer); a module copied in has to be switched on once

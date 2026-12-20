@@ -225,35 +225,64 @@ $("h_stop").addEventListener("click", function () { control("stop"); });
 $("h_rescan").addEventListener("click", function () { act("POST", "/api/rescan", {}, "Looking for new songs"); });
 $("h_bg").addEventListener("change", function () { act("POST", "/api/bg", { mode: $("h_bg").value }); });
 $("h_lock").addEventListener("change", function () { act("POST", "/api/lock", { on: $("h_lock").checked }); });
-// the lyrics on a TV: find the Chromecasts, pick one; the same button stops it again
+// the lyrics on a TV: find the Chromecasts and Apple TVs, pick one; the same button stops it again
+var castTo = "";
 function findTVs() {
+  askCode(false);
   $("v_say").textContent = "Looking for TVs\u2026";
   $("v_tvs").textContent = "";
   $("v_again").disabled = true;
   call("GET", "/api/cast/devices").then(function (j) {
-    $("v_say").textContent = j.devices.length ? "Pick a TV:" : "No Chromecast or Google TV found. Check that it's switched on, and on the same Wi-Fi as the Move.";
+    $("v_say").textContent = j.devices.length ? "Pick a TV:" : "No Chromecast, Google TV or Apple TV found. Check that it's switched on, and on the same Wi-Fi as the Move.";
     j.devices.forEach(function (d) {
       var li = el("li"), b = button(d.name, "", function () { $("cast").close(); startCast(d); });
-      if (d.model && d.model !== d.name) b.appendChild(el("span", "", d.model));
+      var what = d.kind === "airplay" ? (d.model || "AirPlay") + " \u00b7 experimental" : d.model;
+      if (what && what !== d.name) b.appendChild(el("span", "", what));
       li.appendChild(b);
       $("v_tvs").appendChild(li);
     });
   }, function (e) { $("v_say").textContent = e instanceof TypeError ? "Can't reach the Move" : e.message; })
     .then(function () { $("v_again").disabled = false; });
 }
-function startCast(d) { act("POST", "/api/cast/start", { device: d.id }, "The lyrics are on " + d.name); }
+function startCast(d) { castTo = d.name; act("POST", "/api/cast/start", { device: d.id }).then(castStep); }
+// an Apple TV shows a code the first time: the reply says so, and again when it was the wrong one
+function castStep(j, again) {
+  if (!j) { if ($("cast").open) $("cast").close(); return; }
+  if (!j.code) { if ($("cast").open) $("cast").close(); toast("The lyrics are on " + castTo); return; }
+  askCode(true, again === true);
+}
+function askCode(on, again) {
+  $("v_code").hidden = !on;
+  $("v_tvs").hidden = $("v_again").hidden = on;
+  if (!on) return;
+  $("v_say").textContent = again ? "That wasn't it. " + castTo + " shows a new code." : castTo + " shows a code. Type it here: it's only needed once.";
+  $("v_pin").value = "";
+  if (!$("cast").open) $("cast").showModal();
+  $("v_pin").focus();
+}
+$("v_code").addEventListener("submit", function (e) {
+  e.preventDefault();
+  var b = $("v_code").querySelector("button");
+  b.disabled = true;
+  act("POST", "/api/cast/code", { code: $("v_pin").value }).then(function (j) { b.disabled = false; castStep(j, true); });
+});
 function drawCast() {
   var c = st.cast;
-  $("h_cast").textContent = !c ? "Cast lyrics to TV" : c.on ? "Stop casting to " + c.name : "Starting on " + c.name + "\u2026 (cancel)";
+  $("h_cast").textContent = !c ? "Cast lyrics to TV" : c.on ? "Stop casting to " + c.name : c.code ? c.name + " wants its code\u2026" : "Starting on " + c.name + "\u2026 (cancel)";
   $("h_cast").className = c && c.on ? "on" : "";
+  if (!c && !$("v_code").hidden && $("cast").open) $("cast").close();      // it gave up waiting for the code
 }
 $("h_cast").addEventListener("click", function () {
+  if (st.cast && st.cast.code) { castTo = st.cast.name; askCode(true); return; }
   if (st.cast) { act("POST", "/api/cast/stop"); return; }
   $("cast").showModal();
   findTVs();
 });
 $("v_again").addEventListener("click", findTVs);
-$("v_close").addEventListener("click", function () { $("cast").close(); });
+$("v_close").addEventListener("click", function () {
+  if (st && st.cast && st.cast.code) act("POST", "/api/cast/stop");
+  $("cast").close();
+});
 $("h_out").addEventListener("click", function () { act("POST", "/api/logout").then(open); });
 $("signin").addEventListener("submit", function (e) {
   e.preventDefault();

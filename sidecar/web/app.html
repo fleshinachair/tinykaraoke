@@ -89,6 +89,11 @@
   <h2 id="v_title">Cast lyrics to a TV</h2>
   <p id="v_say" role="status"></p>
   <ul id="v_tvs"></ul>
+  <form id="v_code" hidden>
+    <label for="v_pin">The code on the TV</label>
+    <input id="v_pin" inputmode="numeric" autocomplete="off" maxlength="4" pattern="[0-9]{4}" required>
+    <button type="submit" class="strong">Show the lyrics</button>
+  </form>
   <div class="row">
     <button type="button" id="v_close">Close</button>
     <button type="button" id="v_again">Look again</button>

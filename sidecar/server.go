@@ -115,7 +115,7 @@ func newServer(cfg config, dir, savePath string) *server {
 		s.tellCast()
 		s.changed()
 		s.mu.Unlock()
-	}}
+	}, air: airplayer{prog: findAirplay(dir), dir: dir, feed: s.feedTV}}
 	s.setLibrary(nil)
 	s.saved.Lock = true
 	s.saved.Bg = bgBokeh
@@ -746,6 +746,7 @@ func (s *server) handler() http.Handler {
 	}))
 	m.HandleFunc("GET /api/cast/devices", s.hostOnly(s.castDevices))
 	m.HandleFunc("POST /api/cast/start", s.hostOnly(s.castStart))
+	m.HandleFunc("POST /api/cast/code", s.hostOnly(s.castEnter))
 	m.HandleFunc("POST /api/cast/stop", s.hostOnly(s.castStop))
 	m.HandleFunc("POST /api/login", s.login)
 	m.HandleFunc("POST /api/logout", func(w http.ResponseWriter, r *http.Request) {

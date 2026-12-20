@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -268,22 +269,36 @@ type caster struct {
 	tvs     []tv       // from the last search
 	cur     *casting
 	changed func() // tells the host's page; not called with mu held
+	air     airplayer
 }
 
 type casting struct {
 	tv     tv
-	on     bool   // the TV has opened our page
-	key    string // in the page's address, to know it is the TV asking
+	on     bool // the TV has opened our page, or shows our pictures
+	code   bool // it shows a code, and waits for somebody to type it here
+	codes  chan string
+	step   chan castStep // what start and enter wait for, one of them at a time
+	key    string        // in the page's address, to know it is the TV asking
 	opened chan struct{}
 	once   sync.Once
 	cancel context.CancelFunc
 	done   chan struct{}
 }
 
+// castStep is how far it got: the picture is up, or it needs a code first, or it failed.
+type castStep struct {
+	code bool
+	err  error
+}
+
 func (c *caster) find(ctx context.Context, ip string) ([]tv, error) {
 	c.finding.Lock()
 	defer c.finding.Unlock()
-	l, err := discover(ctx, ip, mdnsGroup, discoverTime)
+	var others []string
+	if c.air.prog != "" {
+		others = append(others, airplayService)
+	}
+	l, err := discover(ctx, ip, mdnsGroup, discoverTime, others...)
 	if err == nil {
 		c.mu.Lock()
 		c.tvs = l
@@ -309,7 +324,7 @@ func (c *caster) view() any {
 	if c.cur == nil {
 		return nil
 	}
-	return msg{"id": c.cur.tv.ID, "name": c.cur.tv.Name, "on": c.cur.on}
+	return msg{"id": c.cur.tv.ID, "name": c.cur.tv.Name, "on": c.cur.on, "code": c.cur.code}
 }
 
 // pageOpened is called with the key of each /lyrics page that has one.
@@ -321,16 +336,17 @@ func (c *caster) pageOpened(key string) {
 	}
 }
 
-// start shows base's /lyrics on t, in place of what was cast before. It returns once the TV has the page.
-func (c *caster) start(t tv, base string) error {
+// start shows base's /lyrics on t, in place of what was cast before. It returns once the TV has the page, or (true)
+// shows a code: enter takes it from there.
+func (c *caster) start(t tv, base string) (code bool, err error) {
 	ctx, cancel := context.WithCancel(context.Background())
-	x := &casting{tv: t, key: randomHex(6), opened: make(chan struct{}), cancel: cancel, done: make(chan struct{})}
+	x := &casting{tv: t, key: randomHex(6), opened: make(chan struct{}), cancel: cancel, done: make(chan struct{}),
+		codes: make(chan string, 1), step: make(chan castStep, 1)}
 	c.mu.Lock()
 	old := c.cur
 	c.cur = x
 	c.mu.Unlock()
 	c.changed()
-	result := make(chan error, 1)
 	go func() {
 		defer close(x.done)
 		defer cancel()
@@ -338,14 +354,26 @@ func (c *caster) start(t tv, base string) error {
 			old.cancel()
 			<-old.done
 		}
-		err := x.run(ctx, base+"/lyrics?tv="+x.key, func() {
+		ready := func() {
 			c.mu.Lock()
 			x.on = true
 			c.mu.Unlock()
 			log.Printf("casting to %s (%s)", t.Name, t.IP)
-			result <- nil
+			x.tell(castStep{})
 			c.changed()
-		})
+		}
+		var err error
+		if t.Kind == kindAirplay {
+			err = x.airplay(ctx, c.air, func() {
+				c.mu.Lock()
+				x.code = true
+				c.mu.Unlock()
+				x.tell(castStep{code: true})
+				c.changed()
+			}, ready)
+		} else {
+			err = x.run(ctx, base+"/lyrics?tv="+x.key, ready)
+		}
 		log.Printf("cast to %s ended: %v", t.Name, err)
 		c.mu.Lock()
 		if c.cur == x {
@@ -353,12 +381,46 @@ func (c *caster) start(t tv, base string) error {
 		}
 		c.mu.Unlock()
 		c.changed() // first, so whoever waits for the result has the last word
-		select {
-		case result <- err:
-		default: // it had started
-		}
+		x.tell(castStep{err: err})
 	}()
-	return <-result
+	s := <-x.step
+	return s.code, s.err
+}
+
+func (x *casting) tell(s castStep) {
+	select {
+	case x.step <- s:
+	default: // nobody waits any more
+	}
+}
+
+// enter types the code the TV shows. It returns as start does: true when the TV shows a new one, as that was wrong.
+func (c *caster) enter(code string) (again bool, err error) {
+	c.mu.Lock()
+	x := c.cur
+	if x == nil || !x.code {
+		c.mu.Unlock()
+		return false, errNoCode
+	}
+	x.code = false // ours to answer
+	select {
+	case <-x.step: // an end that nobody waited for
+	default:
+	}
+	c.mu.Unlock()
+	c.changed()
+	x.codes <- code
+	select {
+	case s := <-x.step:
+		return s.code, s.err
+	case <-x.done:
+		select {
+		case s := <-x.step:
+			return s.code, s.err
+		default:
+			return false, errCastEnded
+		}
+	}
 }
 
 // stop ends the cast, and gives the TV back.
@@ -371,6 +433,8 @@ func (c *caster) stop() {
 		<-x.done
 	}
 }
+
+var errNoCode = castErr{"the TV isn't asking for a code any more", "The TV isn't asking for a code now"}
 
 var errCastEnded = castErr{"the TV moved on to something else", "The TV moved on to something else"}
 
@@ -489,6 +553,7 @@ const (
 	castStarting
 	castOn
 	castFailed
+	castCode
 	maxMoveTVs = 8
 )
 
@@ -500,6 +565,8 @@ func (s *server) tellCast() {
 		state, name = castStarting, x.tv.Name
 		if x.on {
 			state = castOn
+		} else if x.code {
+			state = castCode
 		}
 	}
 	s.cast.mu.Unlock()
@@ -520,7 +587,18 @@ func (s *server) moveCast(do string, n int) {
 		t = s.moveTVs[n]
 	}
 	s.mu.Unlock()
+	failed := func(err error) {
+		var e castErr
+		if errors.As(err, &e) {
+			say(castFailed, e.short)
+		} else if err != nil && !errors.Is(err, context.Canceled) {
+			say(castFailed, "It didn't work")
+		}
+	}
 	switch {
+	case do == "code":
+		_, err := s.cast.enter(fmt.Sprintf("%04d", n))
+		failed(err)
 	case do == "stop":
 		s.cast.stop()
 	case ip == "":
@@ -543,12 +621,8 @@ func (s *server) moveCast(do string, n int) {
 	case t.ID == "":
 		say(castFailed, "That TV isn't there any more")
 	default:
-		var e castErr
-		if err := s.cast.start(t, base); errors.As(err, &e) {
-			say(castFailed, e.short)
-		} else if err != nil && !errors.Is(err, context.Canceled) {
-			say(castFailed, "It didn't work")
-		}
+		_, err := s.cast.start(t, base)
+		failed(err)
 	}
 }
 
@@ -590,14 +664,34 @@ func (s *server) castStart(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusServiceUnavailable, "The Move isn't on a network")
 		return
 	}
-	switch err := s.cast.start(t, base); {
+	code, err := s.cast.start(t, base)
+	castReply(w, t.Name, code, err)
+}
+
+func castReply(w http.ResponseWriter, name string, code bool, err error) {
+	switch {
 	case errors.Is(err, context.Canceled):
 		fail(w, http.StatusConflict, "Stopped")
 	case err != nil:
-		fail(w, http.StatusBadGateway, t.Name+": "+err.Error())
+		fail(w, http.StatusBadGateway, name+": "+err.Error())
 	default:
-		reply(w, msg{"ok": true})
+		reply(w, msg{"ok": true, "code": code})
 	}
+}
+
+// castEnter takes the code on the TV's screen; the reply has "code" again when it was wrong.
+func (s *server) castEnter(w http.ResponseWriter, r *http.Request) {
+	var q struct{ Code string }
+	if !body(w, r, &q) {
+		return
+	}
+	code := cleanCode(q.Code)
+	if code == "" {
+		fail(w, http.StatusBadRequest, "The code has four digits")
+		return
+	}
+	again, err := s.cast.enter(code)
+	castReply(w, "The TV", again, err)
 }
 
 func (s *server) castStop(w http.ResponseWriter, r *http.Request) {

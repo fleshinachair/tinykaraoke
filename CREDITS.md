@@ -21,6 +21,10 @@ TinyKaraoke is (c) 2026 Mathew Taylor, GPL-3.0-only (see LICENSE).
   reading .zip files. https://github.com/richgel999/miniz
 - **DashCast** (c) Steve Stagg, MIT (https://github.com/madmod/dashcast): the public Cast receiver that opens
   the lyrics page on a TV. Not included: the TV loads it. The Cast protocol was worked out from **pychromecast** and **catt**.
+- **doubletake** by Omar Roth (https://github.com/omarroth/doubletake, commit 3c768321b2), LGPL-3.0: the AirPlay sender inside
+  `tinykaraoke-airplay`. Not in this repository: `scripts/build_airplay.sh` fetches it, removes its FairPlay code and its
+  receiving half, and adds `airplay/lib/`. The licences of everything in that program are in the package's
+  `LICENSE-AIRPLAY.txt`, and its whole source is `TinyKaraoke-airplay-source.tar.gz` on the releases page.
 - **Go** standard library and runtime (c) The Go Authors, BSD 3-clause (`sidecar/LICENSE-GO.txt`): built into
   `tinykaraoke-queue`, the phone queue's service. https://go.dev
 - **Schwung plugin API** (`src/host/plugin_api_v1.h`) (c) 2025-2026 Charles Vestal, MIT:
