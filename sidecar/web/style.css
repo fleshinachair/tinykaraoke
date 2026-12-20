@@ -74,6 +74,7 @@ main > section { padding-top:14px; }
 .c_slider input { grid-column:1 / -1; width:100%; height:36px; margin:0; accent-color:var(--pink); touch-action:pan-y; }
 .pads { display:grid; grid-template-columns:repeat(auto-fit, minmax(140px, 1fr)); gap:8px; }
 .pads.harmony { grid-template-columns:repeat(4, 1fr); }
+.pads.level { grid-template-columns:repeat(3, 1fr); }
 .pads button { padding:8px 4px; }
 .pads button.on { border-color:var(--pink); background:#42122b; font-weight:600; }
 
@@ -89,30 +90,64 @@ dialog .row button { flex:1; }
 #toast { position:fixed; left:50%; bottom:calc(20px + env(safe-area-inset-bottom)); z-index:5; max-width:92vw; padding:12px 18px; transform:translateX(-50%);
          border-radius:14px; background:var(--ink); color:#15131c; font-weight:600; overflow-wrap:anywhere; }
 
-.stage body { max-width:none; height:100vh; height:100dvh; padding:0; display:flex; flex-direction:column; overflow:hidden; font-size:clamp(14px, 2.6vh, 34px); }
+.stage body { position:relative; max-width:none; height:100vh; height:100dvh; padding:0; display:flex; flex-direction:column; overflow:hidden; font-size:clamp(14px, 2.6vh, 34px); }
 .stage main { position:relative; flex:1; min-height:0; }
 .stage #lyricbox { height:100%; border-radius:0; background:none; }
-.stage .ly_roll p { font-size:clamp(28px, min(6.4vw, 10vh), 110px); }
-.stage header, .stage footer { display:flex; gap:1em; align-items:center; justify-content:space-between; padding:.6em 1.2em; }
+/* the QR code floats in the corner (--qr: its room): the lyrics keep clear of it on both sides, so they stay centred */
+.stage { --qr:23vh; }
+.stage .ly_roll { padding:0 var(--qr); }
+.stage .ly_roll p { font-size:clamp(28px, min(5.4vw, 9.6vh), 110px); line-height:1.15; padding:.2em 0; }
+.stage header { display:flex; gap:1em; align-items:center; justify-content:space-between; padding:.6em 1.2em; }
+#st_lane { flex:0 0 auto; width:100%; height:24vh; }
 #st_id { min-width:0; overflow-wrap:anywhere; line-height:1.2; }
 #st_who { display:block; color:var(--cyan); font-size:1.9em; }
 #st_title { color:var(--dim); }
+#st_prog { display:flex; align-items:center; gap:.7em; margin-top:.4em; color:var(--dim); font-size:.8em; font-variant-numeric:tabular-nums; visibility:hidden; }
+#st_prog div { width:min(12em, 40vw); height:.32em; border-radius:1em; background:#fff2; overflow:hidden; }
+#st_prog i { display:block; height:100%; background:var(--cyan); opacity:.75; transform-origin:left; transform:scaleX(0); }
+#st_prog span { min-width:3.2em; }
 #st_score { text-align:right; line-height:1; white-space:nowrap; }
 #st_pts { display:block; color:var(--pink); font-size:2.6em; font-variant-numeric:tabular-nums; }
 #st_beat { color:var(--dim); font-size:.85em; }
-#st_meter { display:flex; gap:1em; align-items:center; padding:.2em 1.2em .6em; color:var(--dim); }
+/* a duel: cyan and amber, the one who has the mic lit */
+.stage { --b:#ffb63d; }
+#st_duel { flex:0 0 auto; display:flex; gap:.6em; }
+#st_duel div { display:flex; gap:.5em; align-items:baseline; padding:.15em .7em; border:.12em solid transparent; border-radius:.5em; color:var(--cyan); opacity:.5; }
+#st_duel div + div { color:var(--b); }
+#st_duel .on { border-color:currentColor; opacity:1; }
+#st_duel b { max-width:9em; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:1.3em; }
+#st_duel i { min-width:1.2em; font-style:normal; font-weight:800; font-size:1.7em; text-align:right; font-variant-numeric:tabular-nums; }
+#st_pass { flex:1; color:var(--cyan); font-size:1.9em; font-weight:800; line-height:1.1; text-align:center; font-variant-numeric:tabular-nums; }
+#st_pass.soon { color:var(--pink); }
+#st_pass.big #st_say { transform:scale(1.3); }
+#st_say { display:inline-block; transition:transform .3s; }
+#st_wait { width:min(12em, 100%); height:.22em; margin:.25em auto 0; border-radius:1em; background:#fff2; overflow:hidden; }
+#st_wait i { display:block; height:100%; background:currentColor; transform-origin:left; }
+#st_pass[data-side="1"], #k_who[data-side="1"] { color:var(--b); }
+.stage .ly_roll p[data-side="0"]:not(.past) { color:#a9ecfb; }
+.stage .ly_roll p[data-side="1"]:not(.past) { color:#ffd999; }
+.stage .ly_roll p[data-side]:not([data-side=""]):not(.on):not(.past) { opacity:.6; }
+#st_low { flex:0 0 auto; padding:.3em var(--qr) .7em 0; font-size:.85em; }
+#st_meter { display:flex; gap:1em; align-items:center; justify-content:space-between; padding:0 1.4em; color:var(--dim); }
 #m_label, #m_stats { flex:0 0 auto; font-variant-numeric:tabular-nums; white-space:pre; }
 #m_stats { min-width:14em; text-align:right; }
 #m_bar { flex:1; height:1em; border-radius:.5em; background:var(--raise); overflow:hidden; }
 #m_fill { display:block; height:100%; transform:scaleX(0); transform-origin:0 50%; background:var(--pink); opacity:.4; transition:opacity 1s, background-color .8s; }
 #m_fill.on { opacity:1; }
 #m_fill.good { background:var(--cyan); }
-.stage footer { border-top:1px solid var(--line); background:var(--body); }
-#st_next { min-width:0; color:var(--dim); overflow-wrap:anywhere; }
+#st_next { padding:.2em 1.4em 0; color:var(--dim); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 #st_next span:not(:empty) { margin-right:.6em; }
 #st_next .who { color:var(--cyan); font-weight:700; }
 #st_next .song { color:var(--ink); }
-#st_join { flex:0 0 auto; color:var(--dim); text-align:right; }
+#st_join { position:absolute; right:1.2em; bottom:.8em; text-align:center; line-height:1.2; }
+#j_say { margin-top:.3em; font-size:.8em; font-weight:700; }
+#j_url, #i_url { color:var(--dim); }
+#j_url { font-size:.6em; }
+.qr { display:block; margin:0 auto; border-radius:.4em; image-rendering:pixelated; }
+#j_qr { width:17vh; height:17vh; }
+#i_qr { width:44vh; height:44vh; margin-bottom:.6em; }
+#k_invite { text-align:center; font-size:1.3em; font-weight:700; }
+#i_url { font-weight:400; }
 #st_card { position:absolute; top:0; left:0; width:100%; height:100%; display:flex; gap:4em; align-items:center; justify-content:center; padding:0 1.2em; }
 #k_result { text-align:center; }
 #k_who { color:var(--cyan); font-size:1.9em; font-weight:700; }
@@ -125,5 +160,12 @@ dialog .row button { flex:1; }
 #k_list .who { font-weight:700; }
 #k_list .pts { color:var(--pink); font-weight:700; font-variant-numeric:tabular-nums; }
 #k_list .song { grid-column:1 / -1; color:var(--dim); font-size:.85em; overflow-wrap:anywhere; }
-@media (max-width:700px) { #st_card { flex-direction:column; gap:1.5em; } #k_pts { font-size:5em; } #k_who, #k_list li:nth-child(n+4) { display:none; } #m_stats { display:none; } .stage footer { flex-wrap:wrap; } }
+@media (max-width:700px) { #st_card { flex-direction:column; gap:1.5em; } #k_pts { font-size:5em; } #k_who, #k_list li:nth-child(n+4) { display:none; } #m_stats, #st_join { display:none; } .stage { --qr:0px; } .stage .ly_roll { padding:0 16px; } #i_qr { width:60vw; height:60vw; } #st_lane { height:18vh; } }
+@media (max-width:900px) { .stage header { flex-wrap:wrap; row-gap:.3em; } #st_id { flex:1 1 8em; } #st_pass { order:1; flex:1 0 100%; font-size:1.5em; } #st_duel:not([hidden]) { max-width:100%; } #st_duel b { max-width:6em; font-size:1em; } #st_duel i { font-size:1.2em; } }
+@media (min-width:701px) and (max-aspect-ratio:8/5) { .stage #lyricbox canvas { width:calc(100% - var(--qr)); } }      /* no room beside a disc's picture */
 @media (prefers-reduced-motion:reduce) { .ly_roll, .ly_roll p, #m_fill { transition:none; } }
+
+/* the ambient background (ambient.js): behind everything, never in the way */
+#st_bg { position:fixed; top:0; left:0; width:100%; height:100%; z-index:-1; pointer-events:none; }
+#st_bg[hidden] { display:none; }
+.switch select { min-height:40px; padding:4px 10px; border:1px solid var(--line); border-radius:10px; background:var(--raise); color:var(--ink); font:inherit; }

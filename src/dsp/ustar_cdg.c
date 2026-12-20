@@ -251,7 +251,7 @@ uint8_t *ustar_make_cdg(const ustar_song *u, size_t *len)
     /* the title card: the title wipes yellow about a second in, as discs do */
     char title[160], artist[160];
     ustar_fold_ascii(u->hdr.title[0] ? u->hdr.title : "Untitled", title, sizeof(title));
-    ustar_fold_ascii(u->hdr.artist[0] ? u->hdr.artist : "Unknown", artist, sizeof(artist));
+    ustar_fold_ascii(u->hdr.artist, artist, sizeof(artist));
     {
         strip t, a;
         const int tok = strip_make(&t, title, 6, 0), aok = strip_make(&a, artist, 10, 0);

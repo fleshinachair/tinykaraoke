@@ -50,6 +50,7 @@ struct lk_link {
     _Atomic uint64_t pos;          /* gen << 32 | ms << 1 | playing */
     _Atomic int live_on;           /* link -> audio: the meter is wanted */
     _Atomic uint64_t live;         /* audio -> link: lk_livev packed, 0 = none yet */
+    _Atomic uint64_t live2;        /* the rest of it: the pitch sung, hit or not, and since when */
     _Atomic uint32_t cast;         /* audio -> link: count << 16 | what << 8 | n */
     _Atomic uint32_t sseq;         /* odd: being written */
     lk_snap snap;
@@ -60,8 +61,10 @@ struct lk_link {
     uint64_t *ids;                 /* the songs' ids, in library order */
     int nids;
     uint32_t lib_rev;
-    char *words;
+    char *words, *notes;
     uint32_t words_gen, words_rev;
+    char *viz;                     /* the loudness profile (viz.h): the inside of a JSON object, or NULL */
+    uint32_t viz_gen, viz_rev, viz_sent;
     /* link thread */
     pthread_t th;
     int th_on;
@@ -71,7 +74,7 @@ struct lk_link {
     uint64_t pos_sent;
     double pos_at;
     uint32_t cast_seen;
-    uint64_t live_sent;
+    uint64_t live_sent, live2_sent;
     double live_at;
     lk_snap cur;                   /* the last snapshot read */
     sbuf out;
@@ -287,7 +290,12 @@ void lk_live(lk_link *l, const lk_livev *v)
 {
     if (!l) return;
     const uint64_t w = 1u | (uint64_t)(v->on != 0) << 1 | (uint64_t)(v->keyed != 0) << 2 | pack8(v->on ? v->cents : 0, -127, 127) << 8 |
-                       pack8(v->score, -1, 100) << 16 | pack8(v->tune, -1, 100) << 24 | pack8(v->words, -1, 100) << 32;
+                       pack8(v->score, -1, 100) << 16 | pack8(v->tune, -1, 100) << 24 | pack8(v->words, -1, 100) << 32 | pack8(v->notes, -1, 100) << 40 |
+                       pack8(v->a, -1, 100) << 48 | pack8(v->b, -1, 100) << 56;
+    /* the two may be a block apart when read: each makes sense alone */
+    const int sung = (int)(v->sung * 16.0f + 0.5f);
+    const uint64_t w2 = (uint64_t)(v->sung > 0.0f ? (sung > 2047 ? 2047 : sung) : 0) << 32 | (uint64_t)(v->hit != 0) << 43 | v->since_ms;
+    atomic_store_explicit(&l->live2, w2, memory_order_relaxed);
     atomic_store_explicit(&l->live, w, memory_order_relaxed);
 }
 
@@ -329,16 +337,30 @@ void lk_set_library(lk_link *l, const kar_library *lib)
     free(oldi);
 }
 
-void lk_set_words(lk_link *l, uint32_t gen, char *json)
+void lk_set_viz(lk_link *l, uint32_t gen, char *body)
 {
-    if (!l) { free(json); return; }
+    if (!l) { free(body); return; }
     pthread_mutex_lock(&l->mx);
-    char *old = l->words;
-    l->words = json;
+    char *old = l->viz;
+    l->viz = body;
+    l->viz_gen = gen;
+    l->viz_rev++;
+    pthread_mutex_unlock(&l->mx);
+    free(old);
+}
+
+void lk_set_words(lk_link *l, uint32_t gen, char *words, char *notes)
+{
+    if (!l) { free(words); free(notes); return; }
+    pthread_mutex_lock(&l->mx);
+    char *old = l->words, *oldn = l->notes;
+    l->words = words;
+    l->notes = notes;
     l->words_gen = gen;
     l->words_rev++;
     pthread_mutex_unlock(&l->mx);
     free(old);
+    free(oldn);
 }
 
 /* ---------------------------------------------------------------- link thread: in */
@@ -377,7 +399,7 @@ void lk_feed(lk_link *l, const char *line)
         { "join", LK_JOIN }, { "tv", LK_TV }, { "cast", LK_CAST } };
     /* the settings the phones may change; nothing else gets through */
     static const char *const params[] = { "key", "preset", "polish", "tune", "harmony", "formant", "echo", "reverb", "mix",
-                                          "mic_mute", "mic_gain", "speaker", "blend", "autokey", "echosync" };
+                                          "mic_mute", "mic_gain", "speaker", "blend", "autokey", "echosync", "level" };
     char t[40], line_cmd[16];
     lk_cmd c;
     memset(&c, 0, sizeof(c));
@@ -437,7 +459,7 @@ void lk_connected(lk_link *l)
     l->out.n = 0;
     l->out.bad = 0;
     l->fresh = 1;
-    l->sseq_sent = l->lib_sent = l->words_sent = 0;
+    l->sseq_sent = l->lib_sent = l->words_sent = l->viz_sent = 0;
     l->pos_sent = 0;
     l->pos_at = l->live_at = -1e12;
     l->live_sent = 0;
@@ -481,17 +503,32 @@ static void say_state(sbuf *b, const lk_snap *s)
         { "reverb", s->reverb }, { "mix", s->mix }, { "mic_mute", s->mic_mute }, { "mic_gain", s->mic_gain },
         { "speaker", s->speaker }, { "blend", s->blend }, { "autokey", s->autokey }, { "echosync", s->echosync } };
     for (size_t i = 0; i < sizeof(p) / sizeof(p[0]); i++) sb_kv(b, p[i].k, p[i].v);
+    sb_ks(b, "level", s->level);
     sb_str(b, "},\"score\":{\"id\":");
-    char t[16];
+    char t[48];                                     /* ",[1234567890,1234567890]" is 23 */
     snprintf(t, sizeof(t), "%d", s->score_id);
     sb_str(b, t);
     sb_kv(b, "score", s->score);
     sb_kv(b, "tune", s->score_tune);
     sb_kv(b, "words", s->score_words);
+    sb_kv(b, "notes", s->score_notes);
+    sb_ks(b, "level", s->score_level);
     sb_kv(b, "best", s->score_best);
     sb_kv(b, "new", s->score_new);
+    sb_kv(b, "a", s->score_a);
+    sb_kv(b, "b", s->score_b);
     sb_ks(b, "who", s->score_who);
-    sb_str(b, "},\"queue\":[");
+    sb_str(b, "},\"turns\":[");
+    for (int i = 0; i < s->turns_n && i < DUEL_TURNS; i++) {
+        snprintf(t, sizeof(t), i ? ",%u" : "%u", (unsigned)s->turns[i]);
+        sb_str(b, t);
+    }
+    sb_str(b, "],\"breaks\":[");
+    for (int i = 0; i < s->breaks_n && i < KAR_BREAKS; i++) {
+        snprintf(t, sizeof(t), "%s[%u,%u]", i ? "," : "", (unsigned)s->breaks[i][0], (unsigned)s->breaks[i][1]);
+        sb_str(b, t);
+    }
+    sb_str(b, "],\"queue\":[");
     for (int i = 0; i < s->q_n && i < LK_QUEUE; i++) {
         snprintf(t, sizeof(t), "%s{\"id\":%u", i ? "," : "", (unsigned)s->q[i].id);
         sb_str(b, t);
@@ -505,7 +542,7 @@ static void say_state(sbuf *b, const lk_snap *s)
 const char *lk_collect(lk_link *l, double now, size_t *n)
 {
     sbuf *b = &l->out;
-    char t[160];
+    char t[256];
     if (l->fresh) {
         l->fresh = 0;
         sb_str(b, "{\"ev\":\"hello\",\"v\":1");
@@ -519,8 +556,16 @@ const char *lk_collect(lk_link *l, double now, size_t *n)
         snprintf(t, sizeof(t), "{\"ev\":\"words\",\"gen\":%u,\"lines\":", (unsigned)l->words_gen);
         sb_str(b, t);
         sb_str(b, l->words ? l->words : "null");
+        if (l->notes) { sb_str(b, ",\"notes\":"); sb_str(b, l->notes); }
         sb_str(b, "}\n");
         l->words_sent = l->words_rev;
+    }
+    if (l->viz_rev != l->viz_sent) {
+        snprintf(t, sizeof(t), "{\"ev\":\"viz\",\"gen\":%u", (unsigned)l->viz_gen);
+        sb_str(b, t);
+        if (l->viz) { sb_str(b, ","); sb_str(b, l->viz); }
+        sb_str(b, "}\n");
+        l->viz_sent = l->viz_rev;
     }
     pthread_mutex_unlock(&l->mx);
 
@@ -565,13 +610,17 @@ const char *lk_collect(lk_link *l, double now, size_t *n)
         snprintf(t, sizeof(t), "{\"ev\":\"cast\",\"do\":\"%s\",\"n\":%u}\n", what[ca >> 8 & 3u], (unsigned)(ca & 255u));
         sb_str(b, t);
     }
-    const uint64_t lv = atomic_load_explicit(&l->live, memory_order_relaxed);
-    if (lv && lv != l->live_sent && now - l->live_at >= LIVE_MS && lk_live_on(l)) {
-        snprintf(t, sizeof(t), "{\"ev\":\"live\",\"on\":%d,\"cents\":%d,\"keyed\":%d,\"score\":%d,\"tune\":%d,\"words\":%d}\n",
+    const uint64_t lv = atomic_load_explicit(&l->live, memory_order_relaxed), lv2 = atomic_load_explicit(&l->live2, memory_order_relaxed);
+    /* since when alone is no news */
+    if (lv && (lv != l->live_sent || (lv2 >> 32) != (l->live2_sent >> 32)) && now - l->live_at >= LIVE_MS && lk_live_on(l)) {
+        snprintf(t, sizeof(t), "{\"ev\":\"live\",\"on\":%d,\"cents\":%d,\"keyed\":%d,\"score\":%d,\"tune\":%d,\"words\":%d,\"notes\":%d,"
+                 "\"a\":%d,\"b\":%d,\"sung\":%.2f,\"hit\":%d,\"since\":%u}\n",
                  (int)(lv >> 1 & 1u), (int)(lv >> 8 & 255u) - 128, (int)(lv >> 2 & 1u), (int)(lv >> 16 & 255u) - 128,
-                 (int)(lv >> 24 & 255u) - 128, (int)(lv >> 32 & 255u) - 128);
+                 (int)(lv >> 24 & 255u) - 128, (int)(lv >> 32 & 255u) - 128,
+                 (int)(lv >> 40 & 255u) - 128, (int)(lv >> 48 & 255u) - 128, (int)(lv >> 56 & 255u) - 128, (double)(lv2 >> 32 & 2047u) / 16.0, (int)(lv2 >> 43 & 1u), (unsigned)(lv2 & 0xffffffffu));
         sb_str(b, t);
         l->live_sent = lv;
+        l->live2_sent = lv2;
         l->live_at = now;
     }
     *n = b->n;
@@ -762,6 +811,8 @@ void lk_free(lk_link *l)
     free(l->lib);
     free(l->ids);
     free(l->words);
+    free(l->notes);
+    free(l->viz);
     free(l->hello);
     free(l->out.p);
     free(l);

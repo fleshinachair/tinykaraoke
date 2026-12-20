@@ -32,7 +32,8 @@ import (
 var webFiles embed.FS
 
 const (
-	maxWho     = 31 // bytes: LK_WHO in src/dsp/link.h, less its NUL
+	maxWho     = 31     // bytes: DUEL_NAME in src/dsp/duel.h, less its NUL
+	vs         = " vs " // "Ann vs Zoe": a duel (DUEL_SEP)
 	maxStreams = 100
 	heartbeat  = 15 * time.Second
 	pinTries   = 5 // wrong PINs a minute from one address
@@ -46,10 +47,20 @@ type position struct {
 }
 
 // savedState is /tmp/tinykaraoke_queue.json.
+// the TV page's ambient background (sidecar/web/ambient.js)
+const (
+	bgOff    = "off"
+	bgAurora = "aurora"
+	bgBokeh  = "bokeh"
+)
+
+func validBg(m string) bool { return m == bgOff || m == bgAurora || m == bgBokeh }
+
 type savedState struct {
 	Boot    string   `json:"boot"`    // the Move's, then: /tmp is on its disk, and last week's queue is nobody's
 	Session string   `json:"session"` // the module's, when the queue was as below
 	Lock    bool     `json:"lock"`    // only the host has the controls: so until a host says otherwise
+	Bg      string   `json:"bg"`      // the TV's background: off, aurora or bokeh
 	Queue   []queued `json:"queue"`
 	Tops    []top    `json:"tops"`
 }
@@ -77,8 +88,12 @@ type server struct {
 	songsGz            []byte            // [[id, name], ...], gzipped
 	now                dspState
 	pos                position
-	words              json.RawMessage
+	words, notes       json.RawMessage
 	wordsGen           uint32
+	viz                string // the song's loudness profile, base64 (viz.h), "" not ready
+	vizGen             uint32
+	vizHz              int
+	vizRev             uint64
 
 	stateRev, posRev, songsRev, wordsRev, endedRev uint64
 	streams                                        map[chan struct{}]bool // true: a TV page, which gets the meter too
@@ -103,17 +118,21 @@ func newServer(cfg config, dir, savePath string) *server {
 	}}
 	s.setLibrary(nil)
 	s.saved.Lock = true
+	s.saved.Bg = bgBokeh
 	if b, err := os.ReadFile(savePath); err == nil {
 		if err := json.Unmarshal(b, &s.saved); err != nil {
 			log.Printf("%s: %v (starting with an empty queue)", savePath, err)
-			s.saved = savedState{Lock: true}
+			s.saved = savedState{Lock: true, Bg: bgBokeh}
 		}
 	}
 	if b := bootID(); s.saved.Boot != b {
-		s.saved = savedState{Boot: b, Lock: s.saved.Lock}
+		s.saved = savedState{Boot: b, Lock: s.saved.Lock, Bg: s.saved.Bg}
 	}
 	if s.saved.Tops == nil {
 		s.saved.Tops = []top{}
+	}
+	if !validBg(s.saved.Bg) {
+		s.saved.Bg = bgBokeh
 	}
 	return s
 }
@@ -381,6 +400,15 @@ func cleanName(s string) string {
 	return strings.TrimSpace(s)
 }
 
+// singers is who sings: one, or two who pass the mic.
+func singers(one, other string) string {
+	one, other = cleanName(one), cleanName(other)
+	if one == "" || other == "" {
+		return one
+	}
+	return strings.ReplaceAll(one, vs, " & ") + vs + strings.ReplaceAll(other, vs, " & ")
+}
+
 // ---------------------------------------------------------------- what the pages see
 
 type viewItem struct {
@@ -402,8 +430,8 @@ func (s *server) view(host bool, me string) []byte {
 		"connected": s.conn != nil, "host": host, "lock": s.saved.Lock, "url": s.joinURL(),
 		"now": msg{"gen": n.Gen, "cdg": n.Cdg, "dur_ms": n.DurMs, "playing": n.Playing == 1, "buffering": n.Buffering == 1,
 			"loading": n.Loading == 1, "ended": n.Ended == 1, "next_in": n.NextIn, "best": n.Best, "song": n.Song, "name": n.Name, "who": n.Who, "msg": n.Msg},
-		"queue": q, "params": n.Params, "score": n.Score, "tops": s.saved.Tops, "presets": s.presets, "harmonies": s.harmonies,
-		"songs_rev": s.songsRev, "words_rev": s.wordsRev,
+		"queue": q, "params": n.Params, "score": n.Score, "turns": append([]int64{}, n.Turns...), "breaks": append([][2]int64{}, n.Breaks...), "tops": s.saved.Tops, "presets": s.presets, "harmonies": s.harmonies,
+		"songs_rev": s.songsRev, "words_rev": s.wordsRev, "viz_rev": s.vizRev, "bg": s.saved.Bg,
 	}
 	if host {
 		v["cast"] = s.cast.view()
@@ -555,7 +583,13 @@ func (s *server) handler() http.Handler {
 	})
 	m.HandleFunc("GET /api/lyrics", func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
-		v := msg{"gen": s.wordsGen, "lines": s.words}
+		v := msg{"gen": s.wordsGen, "lines": s.words, "notes": s.notes}
+		s.mu.Unlock()
+		reply(w, v)
+	})
+	m.HandleFunc("GET /api/viz", func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		v := msg{"gen": s.vizGen, "hz": s.vizHz, "d": s.viz}
 		s.mu.Unlock()
 		reply(w, v)
 	})
@@ -566,11 +600,11 @@ func (s *server) handler() http.Handler {
 	})
 
 	m.HandleFunc("POST /api/queue", func(w http.ResponseWriter, r *http.Request) {
-		var q struct{ Song, Singer string }
+		var q struct{ Song, Singer, Rival string }
 		if !body(w, r, &q) {
 			return
 		}
-		who := cleanName(q.Singer)
+		who := singers(q.Singer, q.Rival)
 		if who == "" {
 			fail(w, http.StatusBadRequest, "Who is singing?")
 			return
@@ -621,8 +655,8 @@ func (s *server) handler() http.Handler {
 	}))
 	m.HandleFunc("POST /api/control", s.hostOnly(func(w http.ResponseWriter, r *http.Request) {
 		var q struct {
-			Action, Song, Singer string
-			Ms                   int
+			Action, Song, Singer, Rival string
+			Ms                          int
 		}
 		if !body(w, r, &q) {
 			return
@@ -635,7 +669,7 @@ func (s *server) handler() http.Handler {
 		case "seek":
 			c["ms"] = max(0, q.Ms)
 		case "load": // sing this now
-			c["song"], c["who"] = q.Song, cleanName(q.Singer)
+			c["song"], c["who"] = q.Song, singers(q.Singer, q.Rival)
 		default:
 			fail(w, http.StatusBadRequest, "unknown action")
 			return
@@ -685,6 +719,24 @@ func (s *server) handler() http.Handler {
 		}
 		s.mu.Lock()
 		s.saved.Lock = q.On
+		if s.restore == nil && !s.restoring {
+			s.save()
+		}
+		s.changed()
+		s.mu.Unlock()
+		reply(w, msg{"ok": true})
+	}))
+	m.HandleFunc("POST /api/bg", s.hostOnly(func(w http.ResponseWriter, r *http.Request) {
+		var q struct{ Mode string }
+		if !body(w, r, &q) {
+			return
+		}
+		if !validBg(q.Mode) {
+			fail(w, http.StatusBadRequest, "That isn't a background")
+			return
+		}
+		s.mu.Lock()
+		s.saved.Bg = q.Mode
 		if s.restore == nil && !s.restoring {
 			s.save()
 		}

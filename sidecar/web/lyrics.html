@@ -9,25 +9,37 @@
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
+<canvas id="st_bg" aria-hidden="true"></canvas>
 <header>
-  <div id="st_id"><b id="st_who"></b><span id="st_title"></span></div>
+  <div id="st_id"><b id="st_who"></b><span id="st_title"></span>
+    <div id="st_prog"><div><i></i></div><span></span></div></div>
+  <div id="st_pass" hidden><b id="st_say"></b><div id="st_wait" hidden><i></i></div></div>
+  <div id="st_duel" hidden><div><b></b><i></i></div><div><b></b><i></i></div></div>
   <div id="st_score" hidden><b id="st_pts"></b><span id="st_beat"></span></div>
 </header>
+<canvas id="st_lane" hidden></canvas>
 <main>
   <div id="lyricbox"></div>
   <section id="st_card" hidden>
     <div id="k_result"><p id="k_who"></p><p id="k_pts"></p><p id="k_say"></p><p id="k_stats"></p></div>
+    <div id="k_invite"><canvas class="qr" id="i_qr" role="img" aria-label="QR code to join"></canvas><p>Scan to pick a song</p><p id="i_url"></p></div>
     <div id="k_tops"><h2>Best so far</h2><ol id="k_list"></ol></div>
   </section>
 </main>
+<div id="st_low">
 <section id="st_meter" hidden>
   <span id="m_label">In key</span>
   <div id="m_bar"><i id="m_fill"></i></div>
   <span id="m_stats"></span>
 </section>
-<footer><span id="st_next"></span><span id="st_join"></span></footer>
+<footer id="st_next"></footer>
+</div>
+<div id="st_join"><canvas class="qr" id="j_qr" role="img" aria-label="QR code to join"></canvas><p id="j_say">Scan to join</p><p id="j_url"></p></div>
 <script src="/static/cdg.js"></script>
 <script src="/static/lyrics.js"></script>
+<script src="/static/notes.js"></script>
+<script src="/static/qr.js"></script>
+<script src="/static/ambient.js"></script>
 <script src="/static/stage.js"></script>
 </body>
 </html>

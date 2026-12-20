@@ -24,7 +24,7 @@ EXTRA=()
 [ "${SANITIZE:-0}" = 1 ] && EXTRA+=(-fsanitize=address,undefined -fno-omit-frame-pointer)
 
 INC=(-I"$ROOT/src/dsp" -I"$ROOT/src/tv" -I"$ROOT/src/third_party")
-SRC=("$ROOT"/src/dsp/{engine,vocal,limiter,resample,library,decoder,midikar,midisynth,ustar,ustar_cdg,cdg,speaker,blend,keyfind,shift,link}.c "$ROOT"/src/tv/{cher,psola,verb,daft}.c)
+SRC=("$ROOT"/src/dsp/{engine,vocal,limiter,resample,library,decoder,midikar,midisynth,ustar,ustar_cdg,notes,duel,cdg,speaker,bleed,blend,keyfind,shift,viz,link}.c "$ROOT"/src/tv/{cher,psola,verb,daft}.c)
 
 LIBS=(-lm -lpthread)
 case "$(uname -s)" in MINGW*|MSYS*) LIBS+=(-lws2_32) ;; esac   # link.c's socket
@@ -57,7 +57,7 @@ for p in "${PIDS[@]}"; do wait "$p"; done
 
 cd "$ROOT"
 # the groups of tests/test_main.c side by side, or just the ones named
-GROUPS_=("$@"); [ "${#GROUPS_[@]}" -gt 0 ] || GROUPS_=(dsp engine play link songs ustar)
+GROUPS_=("$@"); [ "${#GROUPS_[@]}" -gt 0 ] || GROUPS_=(dsp engine play notes link songs ustar)
 PIDS=(); FAILED=0
 for g in "${GROUPS_[@]}"; do "$OUT/test_runner" "$g" > "$OUT/$g.log" 2>&1 & PIDS+=($!); done
 for i in "${!PIDS[@]}"; do

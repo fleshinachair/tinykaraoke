@@ -11,8 +11,9 @@
 #define HOWL_MIN_AMP   0.01f       /* -40 dBFS sine on the vocal bus before we call it feedback */
 #define HOWL_TONAL     100.0f      /* the tone stands 20 dB above everything else */
 #define HOWL_FRAMES    8           /* ... for 8 hops (~93 ms) */
-#define HOWL_LO_HZ     150.0f
+#define HOWL_LO_HZ     200.0f      /* below it is a low voice, and speaker mode's low cut */
 #define HOWL_HI_HZ     8000.0f
+#define VOICE_HI_HZ    800.0f      /* a lone tone up to here at 2 or 3 x the sung pitch is the voice, not a howl */
 #define WATCH_FRAMES   30          /* ~0.35 s of one steady lone tone ... */
 #define WATCH_RISE_DB  9.0f        /* ... that grew by this much since it began, */
 #define WATCH_HOT_DB   (-15.0f)    /* ... or that is already this loud (a loop that ran away before we saw it) */
@@ -158,6 +159,15 @@ int spk_analyse(spk_t *s, float *hz, float *level_db)
     return pw[kp] > other * HOWL_TONAL;
 }
 
+/* the analysis, less the voice's own strong harmonic */
+static int howling(spk_t *s, float *hz, float *db)
+{
+    if (!spk_analyse(s, hz, db)) return 0;
+    if (s->voice_hz <= 0.0f || *hz > VOICE_HI_HZ) return 1;
+    const float x = *hz / s->voice_hz;                   /* the bus is tuned by up to a semitone or so: 6 % */
+    return fabsf(x - 2.0f) > 0.12f && fabsf(x - 3.0f) > 0.18f;
+}
+
 static void place_notch(spk_t *s, float hz)
 {
     spk_notch *hit = NULL;
@@ -192,7 +202,7 @@ static void detect(spk_t *s)
 {
     s->frame++;
     float hz, db;
-    if (spk_analyse(s, &hz, &db)) {
+    if (howling(s, &hz, &db)) {
         const float bin = s->sr / (float)SPK_FFT;
         const float tol = hz * 0.03f > 1.5f * bin ? hz * 0.03f : 1.5f * bin;
         if (s->cand_n > 0 && fabsf(hz - s->cand_hz) < tol && db > s->cand_db - 3.0f) s->cand_n++;
@@ -214,7 +224,7 @@ static void watch_detect(spk_t *s)
 {
     s->frame++;
     float hz, db;
-    if (spk_analyse(s, &hz, &db)) {
+    if (howling(s, &hz, &db)) {
         const float bin = s->sr / (float)SPK_FFT;
         const float tol = hz * 0.03f > 1.5f * bin ? hz * 0.03f : 1.5f * bin;
         if (s->w_n > 0 && fabsf(hz - s->w_hz) < tol && db > s->w_db - 3.0f) s->w_n++;

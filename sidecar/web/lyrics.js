@@ -49,6 +49,12 @@ KeyGauge.prototype.move = function (cents, keyed, t) {   // cents: null while no
   this.good = this.level >= (this.good ? 0.5 : 0.65);   // no flicker at the edge
 };
 
+// clockText: a length of time as m:ss (h:mm:ss from an hour), rounded up so "0:00" only comes at the very end
+function clockText(ms) {
+  var s = Math.max(0, Math.ceil(ms / 1000)), h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, r = s % 60;
+  return (h ? h + ":" + (m < 10 ? "0" : "") : "") + m + ":" + (r < 10 ? "0" : "") + r;
+}
+
 // lineAt: the line to show at ms: the one being sung, or the next once the last is well over. -1 before any.
 function lineAt(lines, ms) {
   var lo = 0, hi = lines.length;                     // the first line that starts after ms
@@ -58,6 +64,24 @@ function lineAt(lines, ms) {
   return i;
 }
 
+// A duel is a singer called "Ann vs Zoe" (src/dsp/duel.h): the two names, or null.
+function duelOf(who) {
+  var i = (who || "").indexOf(" vs ");
+  return i > 0 && who.length > i + 4 ? [who.slice(0, i), who.slice(i + 4)] : null;
+}
+// duelAt: whose turn at ms (0 or 1), and when the mic passes (-1: not any more).
+function duelAt(turns, ms) {
+  var i = 0;
+  while (i < turns.length && turns[i] <= ms) i++;
+  return { side: i & 1, next: i < turns.length ? turns[i] : -1, since: i ? turns[i - 1] : -1e9 };
+}
+// breakAt: the long gap in the singing at ms (breaks: [[from, to], ..]), or null. Not its first second, nor the last word's tail.
+function breakAt(breaks, ms) {
+  for (var i = 0; i < breaks.length; i++) if (ms >= (breaks[i][0] ? breaks[i][0] + 1000 : 0) && ms < breaks[i][1]) return breaks[i];
+  return null;
+}
+function duelPts(n) { return n >= 0 ? String(n) : "didn't sing"; }
+
 // LyricView draws a song's lyrics in box: as text, line by line, when the song has them as text (UltraStar,
 // MIDI); as its own pictures when it is an MP3+G disc.
 function LyricView(box) {
@@ -66,6 +90,8 @@ function LyricView(box) {
   this.head = new Playhead();
   this.song = "";                                     // what is loaded: gen / words_rev / cdg
   this.lines = null;
+  this.turns = null;                                  // a duel's: each line takes its singer's colour
+  this.onNotes = null;                                // told the tune of each song, or null
   this.cdg = null;
   this.cdgData = null;
   this.line = -2;
@@ -93,16 +119,19 @@ LyricView.prototype.show = function (what, note) {
   this.note.textContent = note;
 };
 LyricView.prototype.state = function (s) {
+  var turns = duelOf(s.now.who) && s.turns && s.turns.length ? s.turns : null;
+  if (String(turns) !== String(this.turns)) { this.turns = turns; this.tint(); }
   var n = s.now, key = !s.connected || !n.song ? "" : n.gen + "/" + s.words_rev + "/" + n.cdg, self = this;
   if (key === this.song) return;
   this.song = key;
   this.lines = null;
   this.cdgData = null;
+  if (this.onNotes) this.onNotes(null);
   this.show("", key ? "" : "The lyrics show here when a song is loaded.");
   if (!key) return;
   fetch("/api/lyrics").then(function (r) { return r.json(); }).then(function (w) {
     if (key !== self.song) return;
-    if (w.gen === n.gen && w.lines && w.lines.length) { self.show("text", ""); self.setLines(w.lines); return; }
+    if (w.gen === n.gen && w.lines && w.lines.length) { self.show("text", ""); self.setLines(w.lines); if (self.onNotes && w.notes && w.notes.length) self.onNotes(w.notes, w.lines); return; }
     if (!n.cdg) return;                               // the Move is still copying them: another state will say so
     return fetch("/api/cdg?g=" + n.cdg).then(function (r) {
       if (!r.ok) throw new Error(r.status);
@@ -131,6 +160,11 @@ LyricView.prototype.setLines = function (lines) {
     self.roll.appendChild(p);
     return { p: p, spans: spans, sung: 0 };
   });
+  this.tint();
+};
+LyricView.prototype.tint = function () {
+  var turns = this.turns, lines = this.lines;
+  if (lines) this.rows.forEach(function (r, i) { r.p.setAttribute("data-side", turns ? duelAt(turns, lines[i][0]).side : ""); });
 };
 LyricView.prototype.draw = function (t) {
   var ms = this.head.now(t);
@@ -145,8 +179,10 @@ LyricView.prototype.drawText = function (ms) {
       rows[k].p.className = k === i ? "on" : k < i ? "past" : "";
       if (k !== i) this.paint(rows[k], k < i ? rows[k].spans.length : 0);
     }
-    var p = rows[Math.max(0, i)].p;
-    this.roll.style.transform = "translateY(" + Math.round(this.box.clientHeight * 0.4 - p.offsetTop - p.offsetHeight / 2) + "px)";
+    var p = rows[Math.max(0, i)].p, next = rows[Math.max(0, i) + 1], h = this.box.clientHeight;
+    var y = h * 0.4 - p.offsetTop - p.offsetHeight / 2;
+    if (next) y = Math.min(y, h - next.p.offsetTop - next.p.offsetHeight);      // all of the next line shows
+    this.roll.style.transform = "translateY(" + Math.round(Math.max(y, -p.offsetTop)) + "px)";
   }
   if (i < 0) return;
   var w = this.lines[i][2], n = 0;
@@ -158,6 +194,15 @@ LyricView.prototype.paint = function (row, n) {
   row.sung = n;
   row.spans.forEach(function (s, k) { s.className = k < n ? "sung" : ""; });
 };
+// clearBackdrop: a disc's plain background (the colour of the picture's corner, when it fills at least half of it) goes
+// clear, so the TV's ambient background shows through. A disc with a picture behind the words is left as it is.
+function clearBackdrop(img) {
+  var px = new Uint32Array(img.data.buffer, img.data.byteOffset, img.data.length >> 2), key = px[0], n = 0, i;
+  for (i = 0; i < px.length; i += 7) if (px[i] === key) n++;
+  if (n * 7 < px.length / 2) return false;
+  for (i = 0; i < px.length; i++) if (px[i] === key) px[i] = 0;
+  return true;
+}
 LyricView.prototype.drawCdg = function (ms) {
   var d = this.cdgData, c = this.cdg, to = Math.min(Math.floor(d.length / 24), Math.floor((ms + 50) * 0.3));   // 300 packets a second
   if (to < c.pkt) c.reset();
@@ -165,5 +210,6 @@ LyricView.prototype.drawCdg = function (ms) {
   if (!c.dirty) return;
   if (!this.ctx) { this.ctx = this.canvas.getContext("2d"); this.img = this.ctx.createImageData(1152, 768); }
   c.draw(this.img);
+  if (this.keyOut) clearBackdrop(this.img);
   this.ctx.putImageData(this.img, 0, 0);
 };

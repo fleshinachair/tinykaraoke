@@ -24,9 +24,9 @@ const leds = {};
 let padsReading = "-120.0|0|-1|0|0|0|0|-1";
 const songKeys = [];
 let scoreReading = "3|70|72|66|-1|1";        // a score from before the UI started: not shown
-let queueReading = "0|-1|", singersReading = "", joinReading = "|", castReading = "0|";
+let duelReading = "0", queueReading = "0|-1|", singersReading = "", joinReading = "|", castReading = "0|";
 const ctx = {
-    MoveMainKnob: 14, MoveMainButton: 3, MovePlay: 85, MoveShift: 49, MoveBack: 51, MoveMenu: 50,
+    MoveMainKnob: 14, MoveMainButton: 3, MovePlay: 85, MoveLeft: 62, MoveRight: 63, MoveShift: 49, MoveBack: 51, MoveMenu: 50,
     MoveKnob1: 71, MoveKnob1Touch: 0, WhiteLedBright: 124, WhiteLedDim: 16,
     setButtonLED: () => {},
     setLED: (n, c) => { leds[n] = c; },
@@ -38,11 +38,18 @@ const ctx = {
         if (k === "pads") return padsReading;
         if (k === "score") return scoreReading;
         if (k === "queue") return queueReading;
+        if (k === "duel") return duelReading;
         if (k === "singers") return singersReading;
         if (k === "join") return joinReading;
         if (k === "cast") return castReading;
         if (k.startsWith("lyrics:")) return k === "lyrics:" + lyrics.split("|")[0] ? "=" : lyrics;
         if (k.startsWith("song:")) return songs[+k.slice(5)] ?? null;
+        if (k.startsWith("jump:")) {                  // by the first letter, as the engine does (kar_letter_jump)
+            const back = k[5] === "-", i = +k.slice(5 + back), l = songs.map(s => s.replace(/^VSPH\S+ - /, "")[0]);
+            if (!back) { const n = l.findIndex((c, j) => j > i && c !== l[i]); return String(n < 0 ? i : n); }
+            const own = l.indexOf(l[i]);
+            return String(own < i || !own ? own : l.indexOf(l[own - 1]));
+        }
         if (k.startsWith("songkey:")) return songKeys[+k.slice(8)] ?? "?";
         return null;
     },
@@ -76,6 +83,9 @@ assert.ok(screen.some(t => t.includes("pick a song")), "idle HUD asks for a song
 
 // jog: browse, click loads the highlighted song
 cc(14, 1); cc(14, 1); tick(1);
+assert.ok(screen.includes("3/3") && ["A - One", "B - Two", "C - Three"].every(t => screen.includes(t)), "the list: " + screen.join(" / "));
+assert.ok(rects.some(([x, y, , h]) => x === 0 && y === 32 && h === 10) && !big.length, "the third row picked: " + JSON.stringify(rects));
+cc(50, 127); tick(1);                                          // Menu: one at a time, big
 assert.ok(screen.includes("3/3") && screen.includes("C"), "browser: song 3 of 3, its artist: " + screen.join(" / "));
 assert.deepEqual(big, [["Three", 20]], "the title big: " + JSON.stringify(big));
 assert.ok(font.endsWith("font.png"), "the default font back after");
@@ -270,6 +280,31 @@ assert.equal(slots[3]["slot:muted"], "0", "next start restores a slot left muted
     assert.equal(last("speaker"), "0");
     tick(100);
 
+    // speaker mode turning itself on: what the sound comes out of goes to the DSP, and its reason comes back
+    {
+        const jacks = () => sets.filter(([k]) => k === "jack").map(([, v]) => v);
+        tick(200);
+        assert.deepEqual(jacks(), [], "an older Schwung can't say: nothing sent");
+        let own = false;
+        ctx.host_speaker_active = () => own;
+        tick(60); own = true; tick(30); own = false;
+        assert.deepEqual(jacks(), [], "not while it jumps about");
+        tick(200);
+        assert.deepEqual(jacks(), ["0"], "steady: something is plugged in");
+        own = true; tick(240);
+        assert.equal(jacks().at(-1), "1", "unplugged: the Move's own speaker");
+        delete ctx.host_speaker_active;
+        padsReading = "-30.0|0|-1|0|0|0|0|-1|0.0|0.0|2|0.0|0"; tick(200);
+        padsReading = "-30.0|0|1|0|0|0|0|-1|0.0|0.0|2|0.0|1"; tick(4);
+        assert.ok(screen.includes("Speaker mode on") && screen.includes("Heard loudspeakers") && screen.includes("Shift+Back: off"), screen.join(" / "));
+        tick(160);
+        padsReading = "-30.0|0|1|0|0|0|0|-1|0.0|0.0|3|0.0|2"; tick(4);
+        assert.ok(screen.includes("Heard feedback") && !screen.includes("Feedback?"), "already on: no question asked: " + screen.join(" / "));
+        cc(49, 127); cc(51, 127); cc(49, 0); tick(1);
+        assert.equal(last("speaker"), "0", "Shift+Back turns it off");
+        padsReading = "-30.0|0|-1|0|0|0|0|-1|0.0|0.0|3|0.0|0"; tick(200);
+    }
+
     padsReading = "-30.0|0|1|0|1|0|0|-1|3.4|-4.0";         // auto blend: the voice up 3.4 dB
     tick(4);
     note(7, 127); tick(2);                                   // touch the Mix knob
@@ -298,6 +333,40 @@ assert.equal(slots[3]["slot:muted"], "0", "next start restores a slot left muted
     assert.equal(last("preset"), "4");
 }
 
+// the list: five rows around the one picked, a long name runs along, Shift + jog goes by the letter
+{
+    const was = songs.slice(), names = ["Abba - One", "Abba - Two", "VSPH04-611 - Beatles - All My Loving", "Beatles - Help", "Cher - A Very Long Title Indeed", "Daft Punk - Da", "UB40 - Kingston Town", "Zz"];
+    songs.length = 0; songs.push(...names);
+    status = "8|0|0.000|0.000|0|0|-1|8|0|";
+    cc(14, 1); tick(80);
+    cc(50, 127); tick(1);                                      // Menu again: the list
+    cc(14, -64); tick(1);
+    assert.deepEqual(screen.slice(0, 2), ["Songs", "1/8"]);
+    assert.deepEqual(screen.slice(2, 6), ["Abba - One", "Abba - Two", "Beatles - All My Lov..", "Beatles - Help"].map((t, i) => i === 2 ? screen[4] : t), screen.join(" / "));
+    assert.ok(screen[4].startsWith("Beatles - All"), "no disc code: " + screen[4]);
+    cc(49, 127);
+    const go = [];
+    for (const d of [1, 1, 1, 1, 1, 1, -1, -1, -1]) { cc(14, d); tick(1); go.push(+screen[1].split("/")[0]); }
+    cc(49, 0);
+    assert.deepEqual(go.slice(0, 6), [3, 5, 6, 7, 8, 8], "a letter at a time: " + go);
+    assert.deepEqual(go.slice(6), [7, 6, 5], "and back: " + go);
+    assert.equal(screen.length, 7, "five rows: " + screen.join(" / "));
+    names[0] = songs[0] = "Adele - One";                       // one song swapped for another: as many as before
+    cc(14, -64); tick(1);
+    assert.ok(screen.includes("Abba - One"));
+    status = "18|0|0.000|0.000|0|0|-1|8|0|"; tick(6);
+    assert.ok(screen.includes("Adele - One") && !screen.includes("Abba - One"), "the new name shows: " + screen.join(" / "));
+    cc(14, 4); tick(1);
+    const seen = new Set();
+    for (let i = 0; i < 400; i++) { tick(1); seen.add(screen.find(t => t !== "Songs" && rects.length && names[4].includes(t) && t.length > 8)); }
+    assert.ok([...seen].some(t => t && t.startsWith("Cher")) && [...seen].some(t => t && t.endsWith("Indeed")), "runs to its end: " + [...seen].join(" / "));
+    cc(14, 2); tick(1);
+    assert.ok(screen.includes("UB40 - Kingston Town".length * 6 > 122 ? screen[4] : "UB40 - Kingston Town") && screen.some(t => t.startsWith("UB40")), "a band's name is no disc code: " + screen.join(" / "));
+    cc(50, 127); tick(1);                                      // big again, for what follows
+    cc(51, 127); tick(1);
+    songs.length = 0; songs.push(...was);
+}
+
 // long names: disc code dropped, the title wrapped in the biggest font that fits
 {
     const names = ["VSPH04-611 - Michael Jackson - Thriller",
@@ -323,7 +392,7 @@ assert.equal(slots[3]["slot:muted"], "0", "next start restores a slot left muted
     assert.ok(!screen.some(t => /^\S+ {2}5\/5$/.test(t)), "no key yet: nothing beside the place: " + screen.join(" / "));
     songKeys[4] = "F#m";                                       // found: a new rev, and the key shows
     status = "10|0|0.000|0.000|0|0|-1|5|0|";
-    tick(3);
+    tick(6);
     assert.ok(screen.includes("F#m  5/5"), "the song's key beside its place: " + screen.join(" / "));
     songKeys[3] = "";
     cc(14, -1); tick(2);
@@ -384,7 +453,7 @@ assert.equal(slots[3]["slot:muted"], "0", "next start restores a slot left muted
     tick(40);
     assert.ok(!screen.some(t => t.startsWith("Next in")), "no count: no banner");
     // a score card goes when the next song starts
-    scoreReading = "6|60|60|60|87|0";
+    scoreReading = "6|60|60|60|87|0|60|Hard";
     status = "31|0|200.000|200.000|0|0|1|5|1|B - Two";
     tick(6);
     assert.ok(screen.includes("Best 87"), "card: " + screen.join(" / "));
@@ -426,9 +495,95 @@ assert.equal(slots[3]["slot:muted"], "0", "next start restores a slot left muted
     assert.equal(picture(), "c6a6ef7f2d514eba", "and the host page's code (checked the same way)");
     cc(49, 0);
 
+    // a duel: the left arrow starts one; the foot says who takes the mic, and the card both scores
+    {
+        const old = status, sent = () => sets.filter(s => s[0] === "duel").map(s => s[1]).join();
+        const press = () => { cc(62, 127); cc(62, 0); tick(2); };
+        status = "60|0|0.000|200.000|0|0|1|5|0|B - Two";
+        queueReading = "0|-1|";
+        tick(30);
+        press();
+        assert.equal(sent(), "1");
+        assert.ok(screen.includes("Duel: pass the mic"), "says so: " + screen.join(" / "));
+        status = "61|1|10.000|200.000|0|0|1|5|0|B - Two";
+        duelReading = "1|0|5200|-1|-1|Ann|Zo\u00eb";
+        tick(14);
+        assert.ok(screen.includes("Mic to Zoe: 6"), "in time to hand it over: " + screen.join(" / "));
+        duelReading = "1|1|25000|80|-1|Ann|Zo\u00eb";
+        tick(14);
+        assert.ok(screen.includes("Zoe sings"), "now: " + screen.join(" / "));
+        tick(200);
+        assert.ok(!screen.includes("Zoe sings") && !screen.some(t => t.startsWith("Mic to")), "then the lyrics' foot is free again");
+        const pads0 = padsReading;
+        padsReading = "-90.0|0|-1|0|0|0|0|-1|0.0|0.0|0|0.0|0|22400|34000";       // a long gap: Zoe has the mic, and the next line too
+        tick(14);
+        assert.ok(screen.includes("Join the") && !screen.some(t => t.includes(" in 23")), "not over the QR code: " + screen.join(" / "));
+        cc(50, 127); cc(50, 0); tick(14);
+        assert.ok(screen.includes("Zoe sings in 23"), "a long gap counts down to the next line: " + screen.join(" / "));
+        assert.ok(rects.some(r => r[1] === 63 && r[2] === Math.round(128 * 22.4 / 34) && r[4] === 0), "with a bar running down");
+        duelReading = "1|1|20000|80|-1|Ann|Zo\u00eb";                             // ... the mic passes in it
+        tick(14);
+        assert.ok(screen.includes("Mic to Ann: 23"), "and to whom it passes: " + screen.join(" / "));
+        duelReading = "0";
+        tick(14);
+        assert.ok(screen.includes("Sing in 23"), "one singer: " + screen.join(" / "));
+        padsReading = pads0;
+        tick(14);
+        assert.ok(!screen.some(t => t.includes("Sing in")), "gone once the words come back");
+        duelReading = "1|1|25000|80|-1|Ann|Zo\u00eb";
+        tick(14);
+        for (let i = 0; i < 4 && !screen.includes("Join the"); i++) { cc(50, 127); cc(50, 0); tick(14); }
+        assert.ok(screen.includes("Join the"), "back on the QR code: " + screen.join(" / "));
+        tick(200);
+        press();
+        assert.ok(sent() === "1" && screen.includes("End the duel?"), "asks first: " + screen.join(" / "));
+        press();
+        assert.equal(sent(), "1,0", "the second press ends it");
+        const seen = scoreReading;
+        scoreReading = "90|81|70|60|-1|0|81|Medium|64|81|Ann vs Zo\u00eb";
+        status = "62|0|200.000|200.000|0|0|1|5|1|B - Two";
+        tick(8);
+        assert.ok(screen.includes("Zoe wins!") && screen.includes("Ann 64") && screen.includes("Zoe 81"), "the result: " + screen.join(" / "));
+        scoreReading = "91|81|70|60|-1|0|81|Medium|81|-1|Ann vs Zo\u00eb";
+        status = "63|0|200.000|200.000|0|0|1|5|1|B - Two";
+        tick(8);
+        assert.ok(screen.includes("Ann wins!") && screen.includes("Zoe -"), "one who didn't sing: " + screen.join(" / "));
+        cc(3, 127); cc(3, 0); tick(2);
+        scoreReading = seen.replace(/^\d+/, "91");
+        duelReading = "0";
+        status = old;
+        tick(30);
+    }
+
     // the lyrics on a TV, from the Move alone
     const click = () => { cc(3, 127); cc(3, 0); tick(1); };
     const plays = sets.filter(([k]) => k === "transport").length;
+    // the right arrow: the next singer; twice while somebody sings (with nobody next it stops the song: one transport)
+    const n = k => sets.filter(s => s[0] === k).length, next = () => n("queue_next");
+    const was = next(), old = status, stops = n("transport");
+    queueReading = "2|-1|SF001 - Abba - SOS"; singersReading = "Ann\nZoe\nBo";
+    status = "71|1|30.000|200.000|0|0|1|5|0|B - Two";
+    tick(60);
+    cc(63, 127); cc(63, 0); tick(2);
+    assert.ok(next() === was && screen.includes("Skip to Zoe?") && screen.includes("Press > again"), "asks first: " + screen.join(" / "));
+    cc(63, 127); tick(2);
+    assert.ok(next() === was + 1 && !screen.some(t => t.startsWith("Skip to")), "the second press skips");
+    cc(63, 127); tick(200); cc(63, 127); tick(1);
+    assert.equal(next(), was + 1, "too slow: it asks again");
+    tick(200);
+    status = "72|0|200.000|200.000|0|0|1|5|1|B - Two";
+    tick(8); cc(63, 127); tick(1);
+    assert.equal(next(), was + 2, "between songs once is enough");
+    queueReading = "0|-1|"; singersReading = "Ann";
+    tick(40); cc(63, 127); tick(1);
+    assert.ok(screen.includes("Nobody is waiting") && next() === was + 2, screen.join(" / "));
+    status = "73|1|30.000|200.000|0|0|1|5|0|B - Two";
+    tick(100); cc(63, 127); tick(1);
+    assert.ok(screen.includes("Stop? Nobody's next") && n("transport") === stops, screen.join(" / "));
+    cc(63, 127); tick(1);
+    assert.deepEqual(sets.filter(s => s[0] === "transport").at(-1), ["transport", "stop"]);
+    assert.equal(n("transport"), stops + 1);
+    status = old; tick(8);
     queueReading = "0|-1|";
     tick(40);
     click();
@@ -462,7 +617,7 @@ assert.equal(slots[3]["slot:muted"], "0", "next start restores a slot left muted
     cc(14, 1); cc(14, 1); cc(14, 1); tick(1);
     click();
     assert.equal(last("cast"), "find", "the last line looks again");
-    assert.equal(sets.filter(([k]) => k === "transport").length, plays, "none of it plays or pauses");
+    assert.equal(sets.filter(([k]) => k === "transport").length, plays + 1, "none of it plays or pauses");
     castReading = "0|";
     joinReading = "|";
     tick(61);

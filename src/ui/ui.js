@@ -6,6 +6,7 @@
  *
  *   Jog turn ......... browse songs          Jog click ...... load the song (plays) / play-pause
  *   Play ............. play / pause          Shift + Play ... stop (back to the start)
+ *   Right arrow ...... skip to the next singer (twice while a song plays)
  *   Back ............. close the song list   Menu ........... lyrics / song info / join (the phone queue's QR code)
  *   Shift + Menu ..... rescan the song folders  Shift + Back ... speaker mode on / off
  *   Encoders 1-8 ..... Key, Polish, Tune, Harmony, Formant, Echo, Reverb, Mix (presets: the bottom pads)
@@ -38,7 +39,7 @@
  * click mutes those slots until TinyKaraoke exits (Shift + click toggles later).
  */
 import {
-    MoveMainKnob, MoveMainButton, MovePlay, MoveShift, MoveBack, MoveMenu,
+    MoveMainKnob, MoveMainButton, MovePlay, MoveLeft, MoveRight, MoveShift, MoveBack, MoveMenu,
     MoveKnob1, MoveKnob1Touch, WhiteLedBright, WhiteLedDim
 } from '/data/UserData/schwung/shared/constants.mjs';
 import { setButtonLED, setLED } from '/data/UserData/schwung/shared/input_filter.mjs';
@@ -76,6 +77,7 @@ const tickAcc = new Array(8).fill(0);
 let lastEdit = 0;                            /* tick of the last local edit: state reads don't fight a turning knob */
 const pending = {};
 let browsing = false, cursor = 0;
+let bigTitle = false, curWas = -1, curAt = 0;      /* the song list: one big title instead; since when the cursor is here */
 const names = new Map();
 let namesCount = -1;
 const keyTags = new Map();                   /* song index -> its key ("Am"; "" none, "?" not found yet); asked again on a new rev */
@@ -89,14 +91,22 @@ let lyrRows = [];
 let showLyrics = true;
 
 let speakerOn = false;
+let spkWhy = -1;                      /* what turned speaker mode on by itself (engine.c's SPK_BY_*): 0 nothing did, -1 not read yet */
+const SPK_WHY = ["", "Heard loudspeakers", "Heard feedback"];
+let ownSpeaker = null, ownTicks = 0;  /* the Move's own speaker in use (nothing in the output socket), and for how many reads */
 let blendOn = true, blendDb = 0, blendCut = 0;        /* auto blend, and the voice gain it gives (from "pads") */
 let echoSync = true, songBpm = "";       /* echo in time, and the song's tempo ("" unknown) */
 let toast = "", toastUntil = 0;
+let skipUntil = 0;                           /* the right arrow, pressed once: again before this skips */
 /* the queue (filled by the web page): how many wait, seconds to the next (-1 not counting), its name */
 let queue = { n: 0, secs: -1, name: "" };
 /* the phone queue: its address and the host's PIN ("" while its service isn't running), who sings now and next */
 let joinUrl = "", joinPin = "", showJoin = false;
 let nowWho = "", nextWho = "";
+/* two singers passing the mic (a singer called "Ann vs Zoe"), as the DSP has it: whose turn, ms to the swap (-1 no more) */
+let duel = null, duelSince = -1000, duelBar = "";
+let brk = { left: -1, len: -1 }, brkBar = "";      /* a long gap in the singing ("pads" 14-15): ms to the next line, its length */
+let endDuelUntil = 0;                        /* the left arrow, pressed once during a duel */
 /* the lyrics on a TV: a jog click on the join screen. state: 0 off, 1 looking, 2 the list, 3 starting, 4 on, 5 failed */
 let showTV = false, tv = { state: 0, text: "", names: [] }, tvCur = 0, tvHold = 0;
 /* the score: the DSP gives one at a song's end (an id that counts up) */
@@ -149,20 +159,23 @@ function pollStatus() {
     };
     if (next.song !== st.song) songName = getp("song_name") || "";
     if (next.count !== namesCount) { names.clear(); namesCount = next.count; if (cursor >= next.count) cursor = Math.max(0, next.count - 1); }
-    if (rev !== st.rev) { keyTags.clear(); pollScore(); }    /* a key found, or a score, bumps rev */
+    if (rev !== st.rev) { keyTags.clear(); names.clear(); pollScore(); }    /* a key found, a score or a new list bumps rev */
     if (rev !== st.rev || next.pos !== st.pos) dirty = true;
     if (next.playing && !st.playing && scoreCard) closeScore();     /* the next queued song has started */
     st = next;
     setButtonLED(MovePlay, st.playing ? WhiteLedBright : WhiteLedDim);
+    setButtonLED(MoveRight, st.playing || queue.n ? WhiteLedDim : 0);
+    setButtonLED(MoveLeft, duel ? WhiteLedBright : st.song >= 0 ? WhiteLedDim : 0);
 }
 
 function pollScore() {
     const s = getp("score");
     if (!s) return;
-    const f = s.split("|").map(Number);
+    const raw = s.split("|"), f = raw.map(Number);
     if (f.length < 6) return;
     if (scoreSeen !== null && f[0] !== scoreSeen && f[1] >= 0) {
-        scoreCard = { score: f[1], tune: f[2], words: f[3], best: f[4], isNew: f[5] === 1 };
+        scoreCard = { score: f[1], tune: f[2], words: f[3], best: f[4], isNew: f[5] === 1, level: f[6] >= 0 ? raw[7] : "",
+            duel: (raw[10] || "").includes(" vs ") ? { a: f[8], b: f[9], names: raw[10].split(" vs ").map(plain) } : null };
         scoreAt = tickN;
         browsing = false;
         overlay = -1;
@@ -185,6 +198,51 @@ function pollQueue() {
     if (w[0] !== nowWho || (w[1] || "") !== nextWho) dirty = true;
     nowWho = w[0];
     nextWho = w[1] || "";
+}
+
+function pollDuel() {
+    const f = (getp("duel") || "0").split("|"), was = duel;
+    duel = f[0] === "1" && f.length >= 7 ? { side: +f[1], left: +f[2], names: [plain(f[5]), plain(f[6])] } : null;
+    if (duel && was && duel.side !== was.side) duelSince = tickN;
+    let bar = "";
+    if (duel && st.playing) {
+        if (duel.left >= 0 && duel.left < 6000) bar = "Mic to " + clip(duel.names[1 - duel.side], 76) + ": " + Math.ceil(duel.left / 1000);
+        else if (tickN - duelSince < 180) bar = clip(duel.names[duel.side], 90) + " sings";
+    }
+    if (bar !== duelBar) { duelBar = bar; dirty = true; }
+}
+
+/* a long gap: the seconds to the next line (in a duel, whose it is), so the lyrics standing still don't look stuck */
+function breakText() {
+    if (brk.left < 0 || !st.playing) return "";
+    const n = Math.ceil(brk.left / 1000);
+    if (!duel) return "Sing in " + n;
+    const next = duel.left >= 0 && duel.left <= brk.left + 500 ? 1 - duel.side : duel.side;
+    return next !== duel.side ? "Mic to " + clip(duel.names[next], 76) + ": " + n : clip(duel.names[next], 70) + " sings in " + n;
+}
+
+/* over the foot of the screen: the next line in a long gap, a bar running down; who takes the mic, and when */
+function drawDuel() {
+    const gap = showJoin || showTV ? "" : brkBar;     /* half a minute is too long over those screens */
+    const t = gap || duelBar;
+    if (!t || browsing || scoreCard) return;
+    fill_rect(0, 53, W, 11, 1);
+    print(Math.max(0, (W - text_width(t)) >> 1), 54, t, 0);
+    if (gap && brk.len > 0) fill_rect(0, 63, Math.round(W * Math.min(1, brk.left / brk.len)), 1, 0);
+}
+
+/* the left arrow: the song loaded sung by two, in turns; during one, twice ends it (the scores so far go) */
+function toggleDuel() {
+    if (st.song < 0) { showToast("Pick a song first"); return; }
+    if (duel && st.playing && tickN > endDuelUntil) {
+        endDuelUntil = tickN + 150;
+        showToast("End the duel?\nPress < again", 150);
+        return;
+    }
+    endDuelUntil = 0;
+    host_module_set_param("duel", duel ? "0" : "1");
+    showToast(duel ? "Duel off" : "Duel: pass the mic\nevery verse", duel ? 90 : 180);
+    browsing = false;
 }
 
 /* a name in letters the screen's font has */
@@ -269,6 +327,15 @@ function pollLyrics() {
     if (showLyrics && !browsing) dirty = true;
 }
 
+/* what the sound comes out of, twice a second: when it changes, the DSP listens for loudspeakers afresh. Steady for
+ * 2 s first (the reading can jump), then told again now and then: writes can be dropped, and a repeat does nothing. */
+function pollJack() {
+    if (typeof host_speaker_active !== "function") return;
+    const own = !!host_speaker_active();
+    if (own !== ownSpeaker) { ownSpeaker = own; ownTicks = 0; return; }
+    if (++ownTicks >= 4 && ownTicks % 20 === 4) host_module_set_param("jack", own ? "1" : "0");
+}
+
 /* the pads' readings, ~30 times a second */
 function pollPads() {
     const s = getp("pads");
@@ -279,6 +346,15 @@ function pollPads() {
     const catches = +f[3];
     if (padCatches >= 0 && catches > padCatches) flashUntil = tickN + 24;
     padCatches = catches;
+    if (f.length > 12) {
+        const why = +f[12];
+        if (why !== spkWhy) {
+            if (why > 0) speakerOn = true;
+            if (why > 0 && spkWhy >= 0 && SPK_WHY[why]) showToast("Speaker mode on\n" + SPK_WHY[why] + "\nShift+Back: off", 150);
+            spkWhy = why;
+            dirty = true;
+        }
+    }
     if (f.length > 10) {
         const warns = +f[10];
         if (padWarns >= 0 && warns > padWarns && !speakerOn) {
@@ -290,6 +366,9 @@ function pollPads() {
     pad.voiced = f[4] === "1" && pad.db > -50; pad.cents = +f[5]; pad.cue = +f[6];
     if (f.length > 8) blendDb = +f[8];
     if (f.length > 11) blendCut = +f[11];
+    brk = f.length > 14 ? { left: +f[13], len: +f[14] } : { left: -1, len: -1 };
+    const bt = breakText();
+    if (bt !== brkBar || (bt && tickN % 8 === 0)) { brkBar = bt; dirty = true; }    /* and the bar, now and then */
     /* line progress only goes forward, or back to the start of a new line: a small step
      * back is the page turning at the end of a line, and would flick a pad off and on */
     const pr = +f[7];
@@ -535,7 +614,27 @@ function jogTurn(d) {
         return;
     }
     if (!browsing) { browsing = true; cursor = st.song >= 0 ? st.song : cursor; }
-    if (st.count > 0) cursor = Math.max(0, Math.min(st.count - 1, cursor + d));
+    if (st.count > 0 && shift) {                             /* by the letter */
+        const to = parseInt(getp("jump:" + (d < 0 ? "-" : "") + cursor), 10);
+        if (to >= 0) cursor = to;
+    } else if (st.count > 0) cursor = Math.max(0, Math.min(st.count - 1, cursor + d));
+    dirty = true;
+}
+
+/* the right arrow: the next singer. A song being sung needs a second press, so a knock doesn't end it. */
+function skipSong() {
+    if (!queue.n && !st.playing) { showToast("Nobody is waiting"); return; }
+    if (st.playing && tickN > skipUntil) {
+        skipUntil = tickN + 150;
+        const who = nextWho || (queue.n ? splitName(queue.name)[1] : "");
+        showToast((queue.n ? "Skip to " + clip(who, 60) + "?" : "Stop? Nobody's next") + "\nPress > again", 150);
+        return;
+    }
+    skipUntil = 0;
+    toast = "";
+    if (queue.n) host_module_set_param("queue_next", "1");
+    else host_module_set_param("transport", "stop");
+    browsing = false;
     dirty = true;
 }
 
@@ -562,9 +661,11 @@ globalThis.onMidiMessageInternal = function (data) {
         if (d2 < 64) return;                               /* buttons: act on press only */
         if (scoreCard) {                                   /* the score card goes; Play still plays */
             closeScore();
-            if (d1 !== MovePlay) return;
+            if (d1 !== MovePlay && d1 !== MoveRight) return;
         }
         if (d1 === MoveMainButton) jogClick();
+        else if (d1 === MoveRight) skipSong();
+        else if (d1 === MoveLeft) toggleDuel();
         else if (d1 === MovePlay) host_module_set_param("transport", shift ? "stop" : "toggle");
         else if (d1 === MoveBack && shift) {
             speakerOn = !speakerOn;
@@ -575,6 +676,7 @@ globalThis.onMidiMessageInternal = function (data) {
         else if (d1 === MoveBack) { if (prompt) dismissPrompt(); else if (!browsing) showTV = false; browsing = false; overlay = -1; dirty = true; }
         else if (d1 === MoveMenu) {
             if (shift) host_module_set_param("rescan", "1");
+            else if (browsing && st.count > 0) { bigTitle = !bigTitle; dirty = true; }
             else nextScreen();
         }
         return;
@@ -608,6 +710,17 @@ function clip(text, w) {
     if (text_width(text) <= w) return text;
     while (text.length > 1 && text_width(text + "..") > w) text = text.slice(0, -1);
     return text + "..";
+}
+
+/* text too long for w: waits a moment, moves along a character every 6 ticks to its end, waits, and starts again */
+function roll(text, w, t) {
+    if (text_width(text) <= w) return text;
+    let over = 1;
+    while (over < text.length - 1 && text_width(text.slice(over)) > w) over++;
+    const k = Math.floor(t / 6) % (over + 16), from = Math.max(0, Math.min(over, k - 8));
+    let s = text.slice(from);
+    while (s.length > 1 && text_width(s) > w) s = s.slice(0, -1);
+    return s;
 }
 
 function drawTopBar() {
@@ -673,7 +786,8 @@ function useFont(h) {
 
 /* "VSPH04-611 - Michael Jackson - Thriller" -> ["Michael Jackson", "Thriller"] (the disc code goes) */
 function splitName(n) {
-    n = n.replace(/^[A-Z]{2,}[A-Z0-9]*[-_. ]?\d+[A-Z0-9]*\s*-\s+/, "");
+    /* only with an artist and a title after it: "UB40 - Kingston Town" is no disc code (as kar_sort_name in library.c) */
+    n = n.replace(/^[A-Z]{2,}[A-Z0-9]*[-_. ]?\d+[A-Z0-9]*\s*-\s+(?=.* - )/, "");
     const i = n.indexOf(" - ");
     return i > 0 ? [n.slice(0, i), n.slice(i + 3)] : ["", n];
 }
@@ -731,17 +845,24 @@ function drawBigSong() {
 }
 
 function drawBrowser() {
-    if (st.count > 0 && drawBigSong()) return;
-    drawTopBar();
-    print(0, 12, "Songs " + (st.count ? cursor + 1 : 0) + "/" + st.count, 1);
-    const rows = 4, top = Math.max(0, Math.min(cursor - 1, st.count - rows));
+    if (!st.count) { drawTopBar(); print(0, 12, "Songs 0/0", 1); return; }
+    if (bigTitle && drawBigSong()) return;
+    if (cursor !== curWas) { curWas = cursor; curAt = tickN; }
+    const key = keyAt(cursor), pos = (key ? key + "  " : "") + (cursor + 1) + "/" + st.count;
+    print(1, 1, "Songs", 1);
+    print(W - text_width(pos) - 1, 1, pos, 1);
+    fill_rect(0, 10, W, 1, 1);
+    const rows = 5, top = Math.max(0, Math.min(cursor - 2, st.count - rows)), wide = W - 6;
+    if (st.count > rows) {                                   /* where in the list this is */
+        const h = Math.max(4, Math.round(51 * rows / st.count));
+        fill_rect(W - 2, 12 + Math.round((51 - h) * top / (st.count - rows)), 2, h, 1);
+    }
     for (let r = 0; r < rows; r++) {
         const i = top + r;
         if (i >= st.count) break;
-        const y = 23 + r * 10;
-        const nm = clip((i === st.song ? "* " : "") + songAt(i), W - 4);
-        if (i === cursor) { fill_rect(0, y - 1, W, 10, 1); print(2, y, nm, 0); }
-        else print(2, y, nm, 1);
+        const y = 13 + r * 10, nm = (i === st.song ? "* " : "") + splitName(songAt(i)).filter(Boolean).join(" - ");
+        if (i === cursor) { fill_rect(0, y - 1, W - 3, 10, 1); print(2, y, roll(nm, wide, tickN - curAt), 0); }
+        else print(2, y, clip(nm, wide), 1);
     }
 }
 
@@ -772,14 +893,19 @@ function drawOverlay() {
 function scoreWord(n) { return n >= 90 ? "Superstar!" : n >= 75 ? "Great singing!" : n >= 60 ? "Nice one!" : "Keep at it!"; }
 
 function drawScore() {
-    const c = scoreCard;
+    const c = scoreCard, d = c.duel;
     const mid = t => Math.max(0, (W - text_width(t)) >> 1);
-    const head = scoreWord(c.score);
+    const head = !d ? scoreWord(c.score) : d.a === d.b ? "A draw!" : clip(d.names[d.a > d.b ? 0 : 1], 90) + " wins!";
     print(mid(head), 1, head, 1);
     const num = String(c.score);
     if (useFont(BIG[0])) { print(mid(num), 13, num, 1); useFont(0); }
     else print(mid(num), 20, num, 1);
-    const parts = "Tune " + c.tune + "%" + (c.words >= 0 ? "  Words " + c.words + "%" : "");
+    const parts = (c.level ? c.level + "  " : "") + "Tune " + c.tune + "%" + (c.words >= 0 && !c.level ? "  Words " + c.words + "%" : "");
+    if (d) {
+        const pts = n => n >= 0 ? " " + n : " -";
+        d.names.forEach((who, i) => { const t = clip(who, 100) + pts(i ? d.b : d.a); print(mid(t), 38 + 13 * i, t, 1); });
+        return;
+    }
     print(mid(clip(parts, W)), 40, clip(parts, W), 1);
     const foot = c.isNew ? (c.best >= 0 ? "New best! (was " + c.best + ")" : "Your first score") : "Best " + c.best;
     print(mid(foot), 53, foot, 1);
@@ -967,6 +1093,7 @@ function draw() {
         drawHud();
     }
     drawNext();
+    drawDuel();
     if (overlay >= 0) drawOverlay();
     if (toast) drawToast();
     if (prompt) drawPrompt();
@@ -994,9 +1121,11 @@ globalThis.tick = function () {
     if (tickN % 6 === 1) pollStatus();
     if (tickN % 20 === 7) pollQueue();
     if (tickN % 60 === 33) pollJoin();
+    if (tickN % 12 === 4) pollDuel();
     if (showJoin && tickN % (showTV ? 12 : 60) === 5) pollCast();
     if (tickN % 120 === 9) scanSlots();           /* slot reads are slow round trips: every few seconds */
     if (tickN % 60 === 3) pollState();
+    if (tickN % 30 === 17) pollJack();
     if (tickN % 3 === 2 && (st.song >= 0 || lyrInk)) pollLyrics();
     if (!browsing && tickN % 2 === 0) pollPads();
     if (scoreCard && tickN - scoreAt > SCORE_TICKS) closeScore();
@@ -1005,6 +1134,7 @@ globalThis.tick = function () {
     if (overlay >= 0 && touched.size === 0 && tickN > overlayUntil) { overlay = -1; dirty = true; }
     if (toast && tickN > toastUntil) { toast = ""; dirty = true; }
     if (songName && tickN % 8 === 0) dirty = true;           /* marquee */
+    if (browsing && !bigTitle && tickN % 6 === 0) dirty = true;
     if (scoreCard && queue.secs >= 0 && tickN % 120 === 0) dirty = true;
     if (dirty) { draw(); dirty = false; }
 };

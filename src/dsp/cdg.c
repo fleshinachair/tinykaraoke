@@ -235,6 +235,9 @@ void cdg_view_reset(cdg_view *v)
 #define LINE_GAP    3            /* OLED rows between lines */
 #define UL_ROWS     3            /* under the sung line: a gap and a 2-row underline */
 #define TOP_ROWS    1            /* margin above the first line */
+#define TALL_ROWS   22           /* the sung line is stretched upwards to at most this, where the width keeps it small */
+#define TALL_MAX    2            /* ... and to at most this many times its height */
+#define TALL_ON     48           /* % of a pixel's footprint with ink that turns it on, stretched */
 
 typedef struct { int y0, y1, x0, x1; } band;
 
@@ -286,23 +289,27 @@ static void set_bit(uint8_t *bits, int x, int y)
     if (x >= 0 && x < CDG_OLED_W && y >= 0 && y < CDG_OLED_H) bits[y * CDG_OLED_ROW + (x >> 3)] |= (uint8_t)(0x80 >> (x & 7));
 }
 
-/* one line at zoom k, its top-left at OLED (ox0, oy0): on where >= 4 of 9 samples in the pixel's footprint are ink */
-static int draw_band(const cdg_t *c, const band *b, int k, int ox0, int oy0, uint8_t *bits)
+/* one line `h` rows tall at zoom k (across), its top-left at OLED (ox0, oy0): on where >= 4 of 9 samples in the pixel's footprint are ink */
+static int draw_band(const cdg_t *c, const band *b, int k, int h, int ox0, int oy0, uint8_t *bits)
 {
-    const int w = ((b->x1 - b->x0 + 1) * 100 + k - 1) / k, h = rows_for(b, k);
+    const int w = ((b->x1 - b->x0 + 1) * 100 + k - 1) / k, src = b->y1 - b->y0 + 1;
+    const int ky = h == rows_for(b, k) ? k : (src * 100 + h - 1) / h;
+    /* samples across and down, and how many must be ink: stretched, a pixel covers hardly more than one row, so the
+     * width decides and wants finer steps than thirds */
+    const int nx = ky == k ? 3 : 8, ny = ky == k ? 3 : 2, need = ky == k ? 4 : (nx * ny * TALL_ON + 50) / 100;
     int any = 0;
     for (int oy = 0; oy < h; oy++) {
         for (int ox = 0; ox < w; ox++) {
             int hits = 0;
-            for (int j = 0; j < 3; j++) {
-                const int dy = b->y0 + (oy * k + (2 * j + 1) * k / 6) / 100;
+            for (int j = 0; j < ny; j++) {
+                const int dy = b->y0 + (oy * ky + (2 * j + 1) * ky / (2 * ny)) / 100;
                 if (dy > b->y1) continue;
-                for (int i = 0; i < 3; i++) {
-                    const int dx = b->x0 + (ox * k + (2 * i + 1) * k / 6) / 100;
+                for (int i = 0; i < nx; i++) {
+                    const int dx = b->x0 + (ox * k + (2 * i + 1) * k / (2 * nx)) / 100;
                     if (dx <= b->x1) hits += ink_at(c, dx, dy);
                 }
             }
-            if (hits >= 4) { set_bit(bits, ox0 + ox, oy0 + oy); any = 1; }
+            if (hits >= need) { set_bit(bits, ox0 + ox, oy0 + oy); any = 1; }
         }
     }
     return any;
@@ -356,6 +363,21 @@ int cdg_render_oled(const cdg_t *c, cdg_view *v, uint8_t *bits)
         last++;
         k = k2;
     }
+    /* and the sung line taller, in the room that is left; lines past the next one make way for it */
+    int tall = rows_for(&b[cur], k);
+    {
+        const int plain = tall;
+        int want = plain * TALL_MAX > TALL_ROWS ? TALL_ROWS : plain * TALL_MAX;
+        if (want < plain) want = plain;
+        for (;;) {
+            int room = CDG_OLED_H - TOP_ROWS - UL_ROWS;
+            for (int i = cur + 1; i <= last; i++) room -= rows_for(&b[i], k) + LINE_GAP;
+            if (room < want && last > cur + 1) { last--; continue; }
+            tall = room < want ? room : want;
+            break;
+        }
+        if (tall < plain) tall = plain;
+    }
     v->cur = cur;
     v->lines = last - cur + 1;
     v->zoom = k;
@@ -364,8 +386,9 @@ int cdg_render_oled(const cdg_t *c, cdg_view *v, uint8_t *bits)
     for (int i = cur; i <= last; i++) {
         const int w = ((b[i].x1 - b[i].x0 + 1) * 100 + k - 1) / k;
         const int ox0 = (CDG_OLED_W - w) / 2;
-        any |= draw_band(c, &b[i], k, ox0, oy, bits);
-        oy += rows_for(&b[i], k);
+        const int h = i == cur ? tall : rows_for(&b[i], k);
+        any |= draw_band(c, &b[i], k, h, ox0, oy, bits);
+        oy += h;
         if (i == cur) {
             if (wiping) {                                 /* how far it has been sung: an underline */
                 const int wx = c->wipe_x - CDG_VIS_X - c->h_off;

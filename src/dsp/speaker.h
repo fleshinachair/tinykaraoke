@@ -24,6 +24,10 @@
  *             hot (a held "ooh" does neither) counts as a warning, at most one
  *             every 20 s, so the UI can say "turn speaker mode on".
  *
+ * A low voice's "ee" or "oo" is nearly all 2nd harmonic, as lonely as a howl. So
+ * a tone at 2 or 3 times the tracked pitch (voice_hz) is the voice: a howl that
+ * low is tracked as the pitch itself.
+ *
  * It can't fix a mic held in front of the speaker: that loop is louder than
  * any of this can take out.
  */
@@ -50,6 +54,7 @@ typedef struct {
 typedef struct {
     float sr;
     int   on;
+    float voice_hz;             /* the sung pitch, set by the caller before each block (0 = none tracked) */
 
     /* gate */
     float gate_env, gate_g;

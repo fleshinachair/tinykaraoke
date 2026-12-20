@@ -26,6 +26,16 @@ What TinyKaraoke can do so far, oldest first, and then ideas for later. The idea
   - Phone queue: guests scan a QR code and queue songs from their phones, with lyrics and voice controls; the host has a page of their own behind a PIN.
   - A lyrics page for a TV, with the singer's name, an in-key meter, the score, and who is next. It can be cast to a Chromecast, from the host page or the Move.
   - Fixed: the score and the pads' count-in no longer take the dashes some discs count a break down with for words to sing, and the preset pads show the preset's name again.
+- **0.4.0** (2026-12-20)
+  - Duels: two singers share one mic and take the verses in turn, each with their own score.
+  - The TV page counts down to the next line in an intro or a long break.
+  - Scoring on the notes for UltraStar and most MIDI karaoke songs, at Easy, Medium or Hard, with note bars on the TV page.
+  - Speaker mode turns itself on when the sound comes out of loudspeakers.
+  - The Move's right arrow skips to the next singer, and the line being sung is taller on its screen.
+  - The guests' QR code on the TV page.
+  - An animated background on the TV page that moves with the music (aurora or bokeh, or off), chosen on the host's page.
+  - A small progress bar and the time left under the title on the TV page.
+  - The TV page plays a tiny hidden video while casting, to keep a Chromecast's screensaver off (not yet tried on every Chromecast).
 
 ## Ideas
 
@@ -33,10 +43,7 @@ What TinyKaraoke can do so far, oldest first, and then ideas for later. The idea
 - **Screen reader:** speak what the Move's screen shows.
 - **Other audio next to a `.cdg`:** `.ogg`, `.flac` and `.wav`. The decoders are already in.
 - **LRC lyrics:** an `.lrc` file next to any song, shown line by line.
-- **Score on the melody:** UltraStar songs and many MIDI files carry the tune, so the score could tell a right note from a wrong one, with easy, medium and hard.
-- **Pitch bars:** the song's notes scroll past with your voice drawn against them, as a guide line on the screen, pads or TV.
 - **Line bonus, stars and a live rating:** more to play for than one number at the end, along the lines of [Vocaluxe](https://github.com/Vocaluxe/Vocaluxe).
-- **Pass-the-mic duel:** two players swap on each line or verse of one song, each with their own score.
 - **Duets:** the two parts in UltraStar duet files. Two singers at once needs a second mic input, which needs an experiment first.
 - **Medley and shuffle:** song snippets one after another, or random songs as background music.
 - **Guide vocals:** on or off, for songs with a separate vocal track, and muting the melody in MIDI songs.

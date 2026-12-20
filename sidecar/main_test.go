@@ -239,6 +239,8 @@ func (p *phone) want(code int, method, path, body string) string {
 
 type seen struct {
 	Connected, Host, Lock bool
+	Bg                    string
+	VizRev                int `json:"viz_rev"`
 	Queue                 []viewItem
 	Params                map[string]any
 	Now                   struct{ Who string }
@@ -343,6 +345,21 @@ func TestControls(t *testing.T) {
 	if s := newServer(r.s.cfg, r.dir, r.s.savePath); s.saved.Lock {
 		t.Fatal("forgot that the host opened them")
 	}
+
+	// the TV's background: the host's to choose, bokeh until then, and kept
+	if p.state().Bg != "bokeh" {
+		t.Fatalf("the default background: %q", p.state().Bg)
+	}
+	p.want(403, "POST", "/api/bg", `{"mode":"off"}`)
+	host.want(400, "POST", "/api/bg", `{"mode":"fireworks"}`)
+	host.want(200, "POST", "/api/bg", `{"mode":"aurora"}`)
+	if p.state().Bg != "aurora" {
+		t.Fatalf("the background didn't change: %q", p.state().Bg)
+	}
+	if s := newServer(r.s.cfg, r.dir, r.s.savePath); s.saved.Bg != "aurora" {
+		t.Fatalf("forgot the background: %q", s.saved.Bg)
+	}
+	host.want(200, "POST", "/api/bg", `{"mode":"bokeh"}`)
 }
 
 func TestQueueComesBack(t *testing.T) {
@@ -495,8 +512,25 @@ func TestEvents(t *testing.T) {
 	next("pos", `"pos_ms":1234`)
 	d.say(msg{"ev": "track_ended", "gen": 1})
 	next("ended", "{}")
-	d.say(msg{"ev": "words", "gen": 1, "lines": [][]any{{0, 10, [][]any{{0, 10, "la"}}}}})
-	until(t, "words", func() bool { _, b := p.do("GET", "/api/lyrics", ""); return strings.Contains(b, `"la"`) })
+	d.say(msg{"ev": "words", "gen": 1, "lines": [][]any{{0, 10, [][]any{{0, 10, "la"}}}}, "notes": [][]int{{0, 10, 4, 1}}})
+	until(t, "words", func() bool {
+		_, b := p.do("GET", "/api/lyrics", "")
+		return strings.Contains(b, `"la"`) && strings.Contains(b, `"notes":[[0,10,4,1]]`)
+	})
+	// the song's loudness profile, for the TV's background
+	d.say(msg{"ev": "viz", "gen": 1, "hz": 25, "d": "AQID"})
+	until(t, "viz", func() bool {
+		_, b := p.do("GET", "/api/viz", "")
+		return strings.Contains(b, `"d":"AQID"`) && strings.Contains(b, `"hz":25`) && strings.Contains(b, `"gen":1`)
+	})
+	if p.state().VizRev == 0 {
+		t.Fatal("a new profile doesn't show in the state")
+	}
+	d.say(msg{"ev": "viz", "gen": 2})
+	until(t, "viz cleared", func() bool {
+		_, b := p.do("GET", "/api/viz", "")
+		return strings.Contains(b, `"d":""`) && strings.Contains(b, `"gen":2`)
+	})
 	d.say("not an object")
 	d.c.Write([]byte("\n{\"ev\":\"state\",\"gen\":\"x\"}\n{\n"))
 	d.say(msg{"ev": "pos", "gen": 2, "pos_ms": 99, "playing": 0})
@@ -628,4 +662,33 @@ func TestSocket(t *testing.T) {
 	if _, err := os.Lstat(p); err == nil {
 		t.Fatal("the socket file is still there")
 	}
+}
+
+// Two singers who pass the mic are one name to the module, and two in the table.
+func TestDuel(t *testing.T) {
+	for _, x := range [][3]string{{"Ann", "", "Ann"}, {" Ann ", "  Zoe", "Ann vs Zoe"}, {"", "Zoe", ""}, {"A vs B", "C", "A & B vs C"},
+		{strings.Repeat("x", 40), strings.Repeat("y", 40), strings.Repeat("x", 31) + " vs " + strings.Repeat("y", 31)}} {
+		if got := singers(x[0], x[1]); got != x[2] {
+			t.Errorf("singers(%q, %q) = %q", x[0], x[1], got)
+		}
+	}
+	r := start(t, tempDir(t))
+	d := dial(t, r.sock, "s1", "A")
+	p := r.phone()
+	if code, b := p.do("POST", "/api/queue", `{"song":"id-A","singer":"Ann","rival":"Zoe"}`); code != 200 {
+		t.Fatal(code, b)
+	}
+	until(t, "the two in the queue", func() bool { _, b := p.do("GET", "/api/state", ""); return strings.Contains(b, `"who":"Ann vs Zoe"`) })
+	say := func(id, a, b int) {
+		d.say(msg{"ev": "state", "gen": 1, "next_in": -1, "best": -1, "name": "A", "who": "Ann vs Zoe", "turns": []int{20000, 45000}, "breaks": [][2]int{{0, 9000}}, "queue": []queued{},
+			"score": msg{"id": id, "score": max(a, b), "a": a, "b": b, "who": "Ann vs Zoe"}})
+	}
+	say(0, -1, -1)
+	say(1, 64, 81)
+	say(2, 90, -1)
+	until(t, "each in the table, less who didn't sing", func() bool {
+		_, b := p.do("GET", "/api/state", "")
+		return strings.Contains(b, `"turns":[20000,45000]`) && strings.Contains(b, `"breaks":[[0,9000]]`) &&
+			strings.Contains(b, `"tops":[{"who":"Ann","name":"A","score":90},{"who":"Zoe","name":"A","score":81},{"who":"Ann","name":"A","score":64}]`)
+	})
 }

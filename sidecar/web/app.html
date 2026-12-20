@@ -29,6 +29,7 @@
   <div class="row">
     <label class="switch"><input id="h_lock" type="checkbox"> Lock controls to host</label>
     <button id="h_cast" type="button">Cast lyrics to TV</button>
+    <label class="switch">TV background <select id="h_bg"><option value="bokeh">Bokeh</option><option value="aurora">Aurora</option><option value="off">Off</option></select></label>
     <button id="h_rescan" type="button">Rescan library</button>
     <button id="h_out" type="button">Sign out</button>
   </div>
@@ -75,6 +76,9 @@
     <h2 id="a_song"></h2>
     <label for="a_who">Who's singing?</label>
     <input id="a_who" maxlength="31" autocomplete="nickname" placeholder="Your name">
+    <label for="a_rival">Singing against someone?</label>
+    <input id="a_rival" maxlength="31" autocomplete="off" placeholder="Their name (optional)">
+    <p class="hint">You pass the mic every verse, and each get a score.</p>
     <div class="row">
       <button type="button" id="a_cancel">Cancel</button>
       <button type="submit" class="strong">Add to queue</button>

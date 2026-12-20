@@ -71,6 +71,7 @@ function drawSongs() {
 function pick(s) {
   picked = s;
   $("a_song").textContent = s.name;
+  $("a_rival").value = "";
   try { $("a_who").value = hostPage ? "" : localStorage.getItem("singer") || ""; } catch (e) { /* private browsing */ }
   $("add").showModal();
   if (!$("a_who").value) $("a_who").focus();
@@ -81,7 +82,7 @@ $("add").addEventListener("submit", function (e) {
   if (!who) { $("a_who").focus(); return; }
   if (!hostPage) try { localStorage.setItem("singer", who); } catch (x) { /* private browsing */ }
   $("add").close();
-  act("POST", "/api/queue", { song: picked.id, singer: who }, "Added: " + picked.name);
+  act("POST", "/api/queue", { song: picked.id, singer: who, rival: $("a_rival").value.trim() }, "Added: " + picked.name);
 });
 $("a_cancel").addEventListener("click", function () { $("add").close(); });
 $("search").addEventListener("input", drawSongs);
@@ -113,7 +114,8 @@ $("q_clear").addEventListener("click", function () { if (confirm("Take every son
 // ---------------------------------------------------------------- now playing
 function drawNow() {
   var n = st.now, on = st.connected && n.name, sc = st.score;
-  var scored = sc && sc.id && sc.score >= 0 ? "Scored " + sc.score + (sc["new"] ? ", a new best" : "") : "Finished";
+  var duel = sc && sc.id && duelOf(sc.who);
+  var scored = duel ? duel[0] + " " + duelPts(sc.a) + ", " + duel[1] + " " + duelPts(sc.b) : sc && sc.id && sc.score >= 0 ? "Scored " + sc.score + (sc["new"] ? ", a new best" : "") : "Finished";
   $("n_label").textContent = !on ? "Nothing playing" : n.loading ? "Loading" : n.ended ? scored : n.playing ? "Now playing" : "Paused";
   $("n_title").textContent = on ? n.name : st.queue.length ? (st.host ? "Press Play to start" : "Waiting for the host to press Play") : "Pick the first song";
   $("n_who").textContent = on ? n.who : "";
@@ -144,6 +146,7 @@ var CONTROLS = [
   { key: "tune", label: "Pitch tune", min: 0, max: 100 },
   { key: "formant", label: "Formant", min: -100, max: 100, text: function (v) { return v ? signed(v, "%") : "Natural"; } },
   { key: "harmony", kind: "pads", label: "Harmony" },
+  { key: "level", kind: "pads", label: "Note scoring (songs with the tune in the file)", names: ["Easy", "Medium", "Hard"] },
   { key: "blend", kind: "switch", label: "Auto blend" },
   { key: "autokey", kind: "switch", label: "Auto key" },
   { key: "echosync", kind: "switch", label: "Echo in time" },
@@ -177,7 +180,7 @@ function buildControls() {
     if (c.kind === "pads") {
       d.appendChild(el("h3", "", c.label));
       var g = el("div", "pads " + c.key);
-      c.btn = ((c.key === "preset" ? st.presets : st.harmonies) || []).map(function (name) {
+      c.btn = (c.names || (c.key === "preset" ? st.presets : st.harmonies) || []).map(function (name) {
         var b = button(name, "", function () { param(c.key, name); c.set(name); });
         g.appendChild(b);
         return b;
@@ -220,6 +223,7 @@ $("h_skip").addEventListener("click", function () { control("skip"); });
 $("h_restart").addEventListener("click", function () { control("restart"); });
 $("h_stop").addEventListener("click", function () { control("stop"); });
 $("h_rescan").addEventListener("click", function () { act("POST", "/api/rescan", {}, "Looking for new songs"); });
+$("h_bg").addEventListener("change", function () { act("POST", "/api/bg", { mode: $("h_bg").value }); });
 $("h_lock").addEventListener("change", function () { act("POST", "/api/lock", { on: $("h_lock").checked }); });
 // the lyrics on a TV: find the Chromecasts, pick one; the same button stops it again
 function findTVs() {
@@ -274,6 +278,7 @@ function onState(s) {
   $("hostbar").hidden = !(hostPage && s.host);
   $("signin").hidden = !(hostPage && !s.host);
   $("h_lock").checked = s.lock;
+  if (s.bg && document.activeElement !== $("h_bg")) $("h_bg").value = s.bg;
   if (s.songs_rev !== songsRev) { songsRev = s.songs_rev; loadSongs(); }
   if (!was || was.host !== s.host || JSON.stringify(was.queue) !== JSON.stringify(s.queue)) drawQueue();
   drawNow();

@@ -105,7 +105,7 @@
   .switches { display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:8px; margin-top:18px; align-items:end; }
   .switches label { display:block; font-size:11px; letter-spacing:.1em; text-transform:uppercase; color:var(--dim); margin-bottom:4px; }
   .switches select, .switches button { width:100%; min-height:38px; padding:6px 8px; line-height:1.25; }
-  #speaker.on, #blend.on, #autokey.on, #echosync.on { background:var(--cyan); border-color:var(--cyan); color:#04161c; font-weight:700; }
+  #speaker.on, #spkauto.on, #blend.on, #autokey.on, #echosync.on { background:var(--cyan); border-color:var(--cyan); color:#04161c; font-weight:700; }
   #mute.on { background:var(--pink); border-color:var(--pink); color:#1c0410; font-weight:700; }
   .hint { color:var(--dim); font-size:12px; margin:12px 0 0; }
   details { color:var(--dim); font-size:12px; margin-top:12px; }
@@ -238,8 +238,11 @@
         <select id="vkey"><option>C</option><option>C#</option><option>D</option><option>D#</option><option>E</option><option>F</option><option>F#</option><option>G</option><option>G#</option><option>A</option><option>A#</option><option>B</option></select></div>
       <div><label for="vscale">Scale</label>
         <select id="vscale"><option>Chromatic</option><option>Major</option><option>Minor</option><option>Pentatonic</option><option>Dorian</option></select></div>
+      <div><label for="level" title="How far off a note still counts. For songs whose file has the tune: UltraStar, and most MIDI karaoke.">Note scoring</label>
+        <select id="level"><option>Easy</option><option selected>Medium</option><option>Hard</option></select></div>
       <div><button id="mute" type="button" aria-pressed="false">Mute mic</button></div>
       <div><button id="speaker" type="button" aria-pressed="false" title="For a mic and loudspeakers: stops howling (feedback). Leave off with headphones.">Speaker mode</button></div>
+      <div><button id="spkauto" type="button" aria-pressed="true" title="Turns speaker mode on once the mic hears the song, or feedback, coming from loudspeakers.">Auto speaker mode</button></div>
       <div><button id="blend" type="button" aria-pressed="true" title="Keeps your voice at the right level in the song, and makes room for the words.">Auto blend</button></div>
       <div><button id="autokey" type="button" aria-pressed="true" title="Sets the tuning key and scale from the song's own key, and follows its key changes.">Auto key</button></div>
       <div><button id="echosync" type="button" aria-pressed="true" title="Sets the echo times to note lengths at the song's tempo, near the preset's own.">Echo in time</button></div>
@@ -300,14 +303,14 @@
 var R = window.schwungRemote;
 var P = "overtake_dsp:";
 var KNOBS = { key: [-6, 6], echo: [0, 100], reverb: [0, 100], polish: [0, 100], tune: [0, 100], mic_gain: [-12, 24], mix: [0, 100], formant: [-100, 100] };
-var SELECTS = ["harmony", "vkey", "vscale"];
+var SELECTS = ["harmony", "vkey", "vscale", "level"];
 var PRESETS = ["Clean Studio", "Classic Pub K", "Arena Ballad", "Pop Polish", "90s Hard Tune", "Octave Duet", "Vocoder", "Monster/Chipmunk"];
 var $ = function (id) { return document.getElementById(id); };
 
 var howlSeen = null;                   /* the feedback warnings counted so far: a new one shows the banner */
 var echosyncOn = true;
 var scoreSeen = null;                  /* the last score id seen: a new one shows the card */
-var song = -1, playing = false, pos = 0, posAt = 0, dur = 0, muted = false, speakerOn = false, blendOn = true, autokeyOn = true;
+var song = -1, playing = false, pos = 0, posAt = 0, dur = 0, muted = false, speakerOn = false, spkAuto = true, blendOn = true, autokeyOn = true;
 var keysText = "";                    /* each song's key, one letter: a-x (C, Db, ... Bbm, Bm), "-" none, "?" not yet */
 var KEY_NAMES = ["C", "D♭", "D", "E♭", "E", "F", "F♯", "G", "A♭", "A", "B♭", "B",
                  "Cm", "C♯m", "Dm", "E♭m", "Em", "Fm", "F♯m", "Gm", "G♯m", "Am", "B♭m", "Bm"];
@@ -576,6 +579,36 @@ var SONGS_DIR = "/data/UserData/schwung/modules/overtake/tinykaraoke/songs";
 var MAX_FILE = 64 * 1024 * 1024;      /* the largest file the DSP will load */
 var importing = false;
 
+/* Are there lyrics in a MIDI file's bytes? The Move lists no other (midikar.c: Lyric events, or Text events that aren't
+ * "@" information). Anything this can't read counts as yes: the Move decides. */
+function midiHasWords(b) {
+  var p = 14, end, st, k, n;
+  function num(i) { return b[i] * 16777216 + (b[i + 1] << 16 | b[i + 2] << 8 | b[i + 3]); }
+  function vary() { var v = 0, c; do { c = b[p++]; v = v * 128 + (c & 127); } while (c > 127); return v; }
+  if (b.length < 22 || b[0] !== 77 || b[1] !== 84 || b[2] !== 104 || b[3] !== 100) return true;      /* "MThd" */
+  for (p = 8 + num(4); p + 8 <= b.length; p = end) {
+    end = Math.min(b.length, p + 8 + num(p + 4));
+    if (b[p] !== 77 || b[p + 1] !== 84 || b[p + 2] !== 114 || b[p + 3] !== 107) { p += 8; continue; }   /* not "MTrk" */
+    for (p += 8, st = 0; p < end;) {
+      vary();
+      if (b[p] > 127) st = b[p++];
+      if (st === 255) {
+        k = b[p++]; n = vary();
+        if (n && (k === 5 || (k === 1 && b[p] !== 64))) return true;
+        p += n;
+      } else if (st === 240 || st === 247) { n = vary(); p += n; }
+      else if (st < 128) return true;
+      else p += st >= 192 && st < 224 ? 1 : 2;
+    }
+  }
+  return false;
+}
+function noWords(song) {
+  var f = song.files[0];
+  if (song.files.length !== 1 || !/\.(kar|midi?)$/i.test(f.name) || !f.arrayBuffer) return Promise.resolve(false);
+  return f.arrayBuffer().then(function (a) { return !midiHasWords(new Uint8Array(a)); }, function () { return false; });
+}
+
 /* Which of the chosen files to send: every .zip and MIDI karaoke file (.kar, .mid, .midi), each .mp3 + .cdg that
  * share a name, and a .sf2 soundfont (saved as soundfont.sf2, which is the name the module looks for). */
 function plan(files) {
@@ -613,7 +646,7 @@ function upload(file, as) {
 
 function importFiles(files) {
   if (importing || !files.length) return Promise.resolve();
-  var todo = plan(files), done = 0, fonts = 0, notes = todo.skipped.slice();
+  var todo = plan(files), done = 0, fonts = 0, notes = todo.skipped.slice(), bare = [];
   var log = $("import_log");
   importing = true;
   $("import").disabled = true;
@@ -621,15 +654,19 @@ function importFiles(files) {
   todo.songs.forEach(function (song, n) {
     chain = chain.then(function () {
       log.textContent = "Importing " + (n + 1) + " of " + todo.songs.length + ": " + song.title;
-      return song.files.reduce(function (p, f) { return p.then(function () { return upload(f, song.as); }); }, Promise.resolve())
-        .then(function () { if (song.as) fonts++; else done++; }, function (e) { notes.push(song.title + ": upload failed (" + e.message + ")"); });
+      return noWords(song).then(function (none) {
+        if (none) { bare.push(song.files[0].name); return; }
+        return song.files.reduce(function (p, f) { return p.then(function () { return upload(f, song.as); }); }, Promise.resolve())
+          .then(function () { if (song.as) fonts++; else done++; }, function (e) { notes.push(song.title + ": upload failed (" + e.message + ")"); });
+      });
     });
   });
   return chain.then(function () {
     importing = false;
     $("import").disabled = false;
     var said = [];
-    if (done || !fonts) said.push("Imported " + done + (done === 1 ? " song." : " songs."));
+    if (bare.length) notes.unshift("Ignored " + (bare.length === 1 ? "1 MIDI file" : bare.length + " MIDI files") + " with no lyrics: " + bare.join(", "));
+    if (done || (!fonts && !notes.length)) said.push("Imported " + done + (done === 1 ? " song." : " songs."));
     if (fonts) said.push("Soundfont saved as soundfont.sf2.");
     log.textContent = said.concat(notes).join("\n");
     if (done) send("rescan", "1");
@@ -766,11 +803,14 @@ function toggleFullscreen() {
 function scoreWord(n) { return n >= 90 ? "Superstar!" : n >= 75 ? "Great singing!" : n >= 60 ? "Nice one!" : "Keep at it!"; }
 function showScore(s) {
   var sc = Number(s.score), tu = Number(s.scoreTune), wo = Number(s.scoreWords), best = Number(s.scoreBest), isNew = s.scoreNew === "1";
-  $("sc_word").textContent = scoreWord(sc);
+  var two = s.scoreWho && s.scoreWho.indexOf(" vs ") > 0 ? s.scoreWho.split(" vs ") : null, a = Number(s.scoreA), b = Number(s.scoreB);
+  function pts(n) { return n >= 0 ? " " + n : " didn't sing"; }
+  $("sc_word").textContent = !two ? scoreWord(sc) : a === b ? "A draw!" : two[a > b ? 0 : 1] + " wins!";
   $("sc_num").textContent = String(sc);
-  $("sc_parts").textContent = "In tune " + tu + "%" + (wo >= 0 ? " · Words " + wo + "%" : "");
+  $("sc_parts").textContent = (Number(s.scoreNotes) >= 0 ? "Notes, " + s.scoreLevel + " · " : "") + "In tune " + tu + "%" + (wo >= 0 ? " · Words " + wo + "%" : "");
   $("sc_best").textContent = isNew ? (best >= 0 ? "New best! (was " + best + ")" : "Your first score for this song") : "Best " + best;
   $("sc_best").className = isNew ? "new" : "";
+  if (two) { $("sc_parts").textContent = two[0] + pts(a) + " · " + two[1] + pts(b); $("sc_best").textContent = ""; }
   $("scorecard").hidden = false;
 }
 
@@ -795,8 +835,14 @@ function onParams(params) {
     speakerOn = s.speaker === "1";
     var nn = Number(s.notches || 0);
     $("speaker").className = speakerOn ? "on" : "";
-    $("speaker").textContent = speakerOn ? "Speaker mode" + (nn ? " · " + nn + " howl" + (nn === 1 ? "" : "s") + " tamed" : " on") : "Speaker mode";
+    var sw = ["", " · heard loudspeakers", " · heard feedback"][Number(s.spkWhy || 0)] || "";
+    $("speaker").textContent = speakerOn ? "Speaker mode" + sw + (nn ? " · " + nn + " howl" + (nn === 1 ? "" : "s") + " tamed" : sw ? "" : " on") : "Speaker mode";
     $("speaker").setAttribute("aria-pressed", String(speakerOn));
+  }
+  if (s.spkauto !== undefined) {
+    spkAuto = s.spkauto === "1";
+    $("spkauto").className = spkAuto ? "on" : "";
+    $("spkauto").setAttribute("aria-pressed", String(spkAuto));
   }
   if (s.howl !== undefined) {
     var hw = Number(s.howl);
@@ -910,6 +956,7 @@ $("q_clear").addEventListener("click", function () { send("queue_clear", "1"); }
 $("rescan").addEventListener("click", function () { send("rescan", "1"); });
 $("mute").addEventListener("click", function () { send("mic_mute", muted ? "0" : "1"); });
 $("speaker").addEventListener("click", function () { send("speaker", speakerOn ? "0" : "1"); });
+$("spkauto").addEventListener("click", function () { send("spkauto", spkAuto ? "0" : "1"); });
 $("howl_btn").addEventListener("click", function () { $("howl").hidden = true; send("speaker", "1"); });
 $("blend").addEventListener("click", function () { send("blend", blendOn ? "0" : "1"); });
 $("autokey").addEventListener("click", function () { send("autokey", autokeyOn ? "0" : "1"); });

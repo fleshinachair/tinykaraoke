@@ -2,7 +2,7 @@
 
 **A karaoke machine in your Ableton Move.** Load MP3+G, UltraStar or MIDI karaoke songs, sing into the Move's mic or line input, and shape your voice with the knobs (polish, pitch tune, harmony, formant, echo and reverb) and eight presets on the pads, built on the vocal engine from TinyVoice.
 
-TinyKaraoke is an overtake module for [Schwung](https://github.com/charlesvestal/schwung). **v0.3.0 is an early development build**: songs (MP3+G, and newer and rougher UltraStar and MIDI karaoke), playback, the vocal chain, key shift, a browser remote, a song queue guests join from their phones, lyrics on a TV, and lyrics on the Move's screen work. Ideas for what could come next are in the [roadmap](ROADMAP.md).
+TinyKaraoke is an overtake module for [Schwung](https://github.com/charlesvestal/schwung). **v0.4.0 is an early development build**: songs (MP3+G, and newer and rougher UltraStar and MIDI karaoke), playback, the vocal chain, key shift, a browser remote, a song queue guests join from their phones, lyrics on a TV, and lyrics on the Move's screen work. Ideas for what could come next are in the [roadmap](ROADMAP.md).
 
 <p align="center"><img src="docs/img/remote.png" alt="The browser remote: lyrics, transport, live meters, vocal presets and knobs, queue and song book" width="420"></p>
 
@@ -19,10 +19,11 @@ TinyKaraoke is an overtake module for [Schwung](https://github.com/charlesvestal
 | Change my voice | **Bottom row of pads**: the 8 presets. **Knobs 2-7**: polish, pitch tune, harmony, formant, echo, reverb | [Controls](#controls), [Vocoder](#vocoder) |
 | Balance voice and music | **Knob 8** (Auto blend does most of it) | [Auto blend](#auto-blend) |
 | Move the song up or down | **Knob 1**, six semitones either way | [Track key](#track-key) |
-| Sing through loudspeakers | **Shift + Back** (speaker mode) | [Speaker mode](#speaker-mode) |
+| Sing through loudspeakers | Automatic, or **Shift + Back** (speaker mode) | [Speaker mode](#speaker-mode) |
 | See how I'm doing | The **pads**: tuner, lyrics count-in, mic level | [Pads](#pads), [Score](#score) |
 | Let guests queue songs from their phones | **Menu** until the QR code shows; they scan it | [Phone queue](#phone-queue) |
 | Put the lyrics on a TV | Click the **jog** on the QR code screen and pick a Chromecast, or open the address it shows with `/lyrics` on any screen | [Phone queue](#phone-queue) |
+| Sing against a friend with one mic | Enter both names on your phone, or press the **left arrow** on the Move | [Duel](#duel) |
 | Use a browser instead | `http://move.local:7700`: songs, queue, meters, all the controls | [Browser remote](#browser-remote), [Queue](#queue) |
 | Have it follow the song | Automatic: key, chords and tempo | [Auto key](#auto-key), [Echo in time](#echo-in-time) |
 
@@ -35,7 +36,7 @@ TinyKaraoke is an overtake module for [Schwung](https://github.com/charlesvestal
    ```
 3. **Add songs:** open `http://move.local:7700`, **Remote UI**, **Tool** tab, and use **Import songs / soundfont** (or drop files on the song book). More ways are in [Songs](#songs). MIDI karaoke (`.kar`) also needs a General MIDI soundfont named `soundfont.sf2` in the songs folder.
 4. **Start it:** on the Move, choose **TinyKaraoke** in Schwung's overtake section. Turn the jog wheel to pick a song, click it to play, and sing. Knobs 1-8 shape your voice (see [Controls](#controls)).
-5. **Singing through loudspeakers?** Press **Shift + Back** for [speaker mode](#speaker-mode) first, or the mic will whistle (TinyKaraoke warns you if it does).
+5. **Singing through loudspeakers?** [Speaker mode](#speaker-mode) stops the mic whistling. It turns itself on when it notices; press **Shift + Back** to have it on from the start.
 6. **To leave:** Shift + Volume + Jog click.
 
 ## Songs
@@ -45,11 +46,11 @@ TinyKaraoke plays standard **MP3+G** files:
 - a `.zip` holding one `.mp3` and one `.cdg`, or
 - an `.mp3` and a `.cdg` with the same name, side by side,
 
-and **MIDI karaoke** (`.kar`, or a `.mid` that has lyrics; loose or in a `.zip`) and **UltraStar** songs (both new, and rough still, see below): a `.txt` chart and the audio it names (`.mp3`, `.ogg`, `.wav` or `.flac`) in one folder, or both inside a `.zip`. The free [UltraStar-Deluxe songs](https://github.com/UltraStar-Deluxe/songs) (Creative Commons) and [Performous](https://performous.org/songs) packs come that way. The lyrics are drawn from the chart's syllables, so the screen, the count-in and the pads work as for MP3+G. The easiest way in is **one `.zip` per song**: `python tools/zip_ustar.py <song folders or a whole pack> <output folder>` makes a small zip for each chart (the chart and its audio only, named "Artist - Title"), and those import from the browser remote or Schwung Manager like any MP3+G zip. The scores still judge key and words, not the chart's notes. Not supported yet: `RELATIVE` charts and duets (the first singer's part plays).
+and **MIDI karaoke** (`.kar`, or a `.mid` that has lyrics; loose or in a `.zip`) and **UltraStar** songs (both new, and rough still, see below): a `.txt` chart and the audio it names (`.mp3`, `.ogg`, `.wav` or `.flac`) in one folder, or both inside a `.zip`. The free [UltraStar-Deluxe songs](https://github.com/UltraStar-Deluxe/songs) (Creative Commons) and [Performous](https://performous.org/songs) packs come that way. The lyrics are drawn from the chart's syllables, so the screen, the count-in and the pads work as for MP3+G. The easiest way in is **one `.zip` per song**: `python tools/zip_ustar.py <song folders or a whole pack> <output folder>` makes a small zip for each chart (the chart and its audio only, named "Artist - Title"), and those import from the browser remote or Schwung Manager like any MP3+G zip. They are [scored on the chart's notes](#score). Not supported yet: `RELATIVE` charts and duets (the first singer's part plays).
 
 **MIDI karaoke** needs a **General MIDI soundfont** to turn the notes into sound: put a `.sf2` file named `soundfont.sf2` in TinyKaraoke's songs folder (it's kept when you update). Without one the Move says "No soundfont.sf2". None is bundled: [GeneralUser GS](https://www.schristiancollins.com/generaluser) (about 32 MB; its licence allows use in software, though its author says he can't be sure of every sample's origin) works well, and any General MIDI `.sf2` will do. The file's lyric events are drawn like any other song's, and the key finder, key shift and the vocal chain work as usual. The song is played from the soundfont as it loads, so a long song takes a few seconds to be ready, and the soundfont uses memory (roughly twice its size) while a MIDI song is open. The sound is only as good as the soundfont. Lyric markers vary between files (`/` starts a line, `\` a paragraph; `@T` lines give title and artist), so tell me about any file that shows odd lines or timing.
 
-Import them from the browser remote (below), upload them in Schwung Manager (`http://move.local:7700`, **Modules → TinyKaraoke → Assets**), or copy them into `/data/UserData/schwung/modules/overtake/tinykaraoke/songs/` or `/data/UserData/UserLibrary/Karaoke/`. Sub-folders are fine. Press **Shift + Menu** on the Move to rescan. Updating TinyKaraoke keeps your songs; uninstalling it deletes the `songs/` folder inside it.
+Import them from the browser remote (below), upload them in Schwung Manager (`http://move.local:7700`, **Modules → TinyKaraoke → Assets**), or copy them into `/data/UserData/schwung/modules/overtake/tinykaraoke/songs/` or `/data/UserData/UserLibrary/Karaoke/`. Sub-folders are fine. A MIDI file without lyrics in it (an instrumental) isn't a karaoke song, and is left out. MIDI songs are listed by the title and artist inside the file when there are any, else by the file's name. Press **Shift + Menu** on the Move to rescan. Updating TinyKaraoke keeps your songs; uninstalling it deletes the `songs/` folder inside it.
 
 Any sample rate works (songs are converted to the Move's 44.1 kHz as they load).
 
@@ -76,10 +77,10 @@ Guests pick songs on their own phones, on the same Wi-Fi as the Move. Nothing to
 
 - **Guests** search the songs, add one with their name, see what's playing and who's next, and can take their own songs off again. It's the same queue as the remote's, so the Move and the remote show the singers' names too.
 - **Lyrics** follow along on the phone. UltraStar and MIDI songs scroll line by line; MP3+G lyrics are pictures, so they show as the disc draws them.
-- **On a TV or tablet,** open `/lyrics`: the lyrics full screen, with the singer's name, a meter that fills up the more of the last few seconds was sung in the song's key, the score as it builds up, and who is next with which song. When a song ends, the score card shows how much was in tune, how many of the words were sung, the song's best, and the five best scores since the Move was switched on. The meter says "In key" when TinyKaraoke knows the song's key, and "In tune" (any of the twelve notes) when it doesn't; it doesn't know the melody.
+- **On a TV or tablet,** open `/lyrics`: the lyrics full screen, with the singer's name, a meter that fills up the more of the last few seconds was sung in the song's key, the score as it builds up, and who is next with which song. In an intro or a break of 8 seconds or more it counts down to the next line ("Sing in 12"), and so does the foot of the Move's screen. When a song ends, the score card shows how much was in tune, how many of the words were sung, the song's best, and the five best scores since the Move was switched on. The meter says "In key" when TinyKaraoke knows the song's key, and "In tune" (any of the twelve notes) when it doesn't; it doesn't know the melody. For songs whose file has the tune (UltraStar, and most MIDI karaoke) there are **note bars** instead: each line's notes fill in as you hit them, what you sang instead is drawn in pink, golden notes count double, and a good line gets a Good, Great or Perfect. A QR code in the corner lets anyone join from the sofa, and fills the screen while nothing is playing.
 - **Controls** show the voice settings and the song's key, in step with the Move's knobs. Guests can only look until the host unticks **Lock controls to host**. Mic gain, mute and speaker mode stay with the host either way, since they can make the room howl.
 - **The host** opens `/host` and signs in with the PIN (hold **Shift** on the Join screen for the host page's own QR code and the PIN, or look in the remote's Tool tab): play, pause, skip, reorder, remove, rescan, and the lock. Nobody has to: everything can be run from the Move, where Play starts the queue.
-- **Cast the lyrics to a TV** (a Chromecast or Google TV on the same network) from the Move: click the jog wheel on the Join screen, turn to a TV and click; click again to stop. Or from the host's page, with **Cast lyrics to TV**. The TV opens it with [DashCast](https://github.com/madmod/dashcast), a public Cast app that isn't ours, so the TV needs internet access, and it sees the Move's local address. Casting is new and has only been tried against a stand-in TV. The sound still comes from the Move.
+- **Cast the lyrics to a TV** (a Chromecast or Google TV on the same network) from the Move: click the jog wheel on the Join screen, turn to a TV and click; click again to stop. Or from the host's page, with **Cast lyrics to TV**. The TV opens it with [DashCast](https://github.com/madmod/dashcast), a public Cast app that isn't ours, so the TV needs internet access, and it sees the Move's local address. Casting is new and has only been tried against a stand-in TV. The sound still comes from the Move. Under the title a small bar shows how far through the song it is, with the time left. Behind the lyrics a soft background moves with the music: drifting glows (**Aurora**) or floating lights (**Bokeh**); it starts as Bokeh, and the host picks one or **Off** next to the cast button. The Move measures each song's bass, middle and top once, after it has loaded, so the TV only draws and the Move does no extra work while somebody sings; a TV too slow for it gets a lighter picture, then a plain one.
 - Close TinyKaraoke and the queue is put back when you open it again, until the Move is switched off.
 
 It runs as a [background service](https://github.com/charlesvestal/schwung/blob/main/docs/MODULES.md), which needs **Schwung 1.10 or newer**. If there is no Join screen, open TinyKaraoke's page in Schwung Manager and press **Enable** under Background service (an update from an older version leaves it off until you do). The port (8088) and the PIN are in `queue.json` in TinyKaraoke's folder; restart the service after changing them. Anyone on your Wi-Fi can reach the guest page while the service runs.
@@ -92,8 +93,10 @@ If a Schwung slot is also using the mic (for example Line In with effects), you 
 
 | Control | Does |
 |---|---|
-| Jog wheel | Turn: browse songs (one at a time, the title as big as fits, the song's key beside its number; disc codes like `VSPH04-611` are left off). Click: load the song (it plays) / play-pause |
+| Jog wheel | Turn: the song list, by artist (disc codes like `VSPH04-611` are left off, and "The" doesn't count); the song's key is at the top. **Shift + turn**: to the next letter. **Menu** in the list: one song at a time, its title as big as fits. Click: load the song (it plays) / play-pause |
 | Play | Play / pause. **Shift + Play**: stop and rewind |
+| Left arrow | Start a [duel](#duel) on the loaded song; while one plays, twice ends it |
+| Right arrow | Skip to the next singer, if someone doesn't want to finish. While a song plays it asks, and a second press skips; with nobody waiting it stops the song |
 | Back | Close the song list. **Shift + Back**: speaker mode on / off |
 | Menu | Lyrics (full screen) / song info / the [phone queue](#phone-queue)'s QR code. **Shift + Menu**: rescan the song folders |
 | Knob 1 **Track Key** | Moves the backing track −6 … +6 semitones, same tempo (see **Track key**) |
@@ -140,6 +143,8 @@ While a song plays, the four rows of pads are, from the bottom:
 
 With the song list open (turn the jog, or **Shift + any pad**) the 32 pads are songs, from the top left: tap one to pick it (it shows on the screen), tap it again to play it. White is the one picked, green the one playing; more than 32 songs page with the jog.
 
+Songs are in order of artist and title everywhere: on the Move, the pads, the browser remote and the phones.
+
 ## Auto blend
 
 On unless you turn it off (the **Auto blend** button in the browser remote). It keeps your voice sitting in the song:
@@ -177,20 +182,38 @@ Sing a song to the end (or stop it at least 60% of the way through) and the Move
 - **In tune:** how much of what you sang sat on a note of the song's key: within 20 cents counts in full, 50 cents or more counts nothing (the same reading as the tuner pads, before any pitch correction).
 - **Words:** how much of the time the words were colouring in you were singing. Instrumental breaks don't count, nor do the dashes some discs count them down with.
 - **Score:** 60% In tune and 40% Words (In tune alone if the song has no lyrics to follow).
+- **Songs with the tune in the file** (UltraStar, and MIDI karaoke when one of its instruments plays the melody) are scored on the **notes** instead: how much of each one you held, in any octave, and following the song if you change its key. A golden note counts double, a rapped one only needs a voice, and a freestyle one isn't scored. In tune and Words are still shown.
+- **Easy, Medium or Hard** sets how far off a note still counts: about two semitones, one, or a quarter tone. Set it in the browser remote, or under Controls on the phone pages. Each level keeps its own best.
 
-Each song's best score is kept in `scores.txt` in TinyKaraoke's folder, and the card says when you beat it. You need to have sung for 10 seconds or more to get a score. MP3+G has no melody in it, and the score doesn't read the notes of UltraStar or MIDI songs yet, so it can't tell a right note from a wrong note that is still in the key.
+Each song's best score is kept in `scores.txt` in TinyKaraoke's folder, and the card says when you beat it. You need to have sung for 10 seconds or more to get a score. MP3+G has no melody in it, so there the score can't tell a right note from a wrong note that is still in the key.
+
+## Duel
+
+Two singers, one microphone: you take the verses in turn, and each get your own score.
+
+- **From a phone:** add a song with your name, and the other singer's under **Singing against someone?**
+- **On the Move:** press the **left arrow** with a song loaded. Without names it's Player 1 against Player 2. Starting or ending one clears the scores so far.
+
+TinyKaraoke finds the verses from the words and swaps where the song leaves time to hand the mic over, about every 20 seconds of singing. The TV page counts down to each swap and shows both names and scores, with the lines that scroll by in their singer's colour. On the Move the count is at the foot of the screen. At the end the better score wins; a duel doesn't count as a song's best, since nobody sang all of it.
 
 ## Speaker mode
 
-For singing through loudspeakers instead of headphones. Turn it on with **Shift + Back** or the **Speaker mode** button in the browser remote. Like a karaoke machine's feedback guard, it:
+For singing through loudspeakers instead of headphones. It turns itself on:
+
+- when the mic hears the song coming back from loudspeakers (the Move's own, or ones in its output socket), about 10 seconds into the music. Headphones don't set it off;
+- as soon as it hears feedback (one steady tone, with no harmonics, that is growing or already very loud; a held "ooh" isn't).
+
+The Move says so when it happens. **Shift + Back**, or **Speaker mode** in the browser remote, turns it on or off by hand, and then it stays as you set it until something is plugged into or pulled out of the output socket. **Auto speaker mode** in the browser remote turns the automatic part off.
+
+Like a karaoke machine's feedback guard, it:
 
 - turns the mic down 18 dB between phrases, so the room can't build up a ring;
-- listens for feedback (one steady tone with no harmonics, unlike a voice) and puts a narrow notch on it, deeper if it keeps ringing; up to 8 notches, each released after 2 quiet minutes;
+- listens for feedback (one steady tone with no harmonics, and not one of the note you are singing) and puts a narrow notch on it, deeper if it keeps ringing; up to 8 notches, each released after 2 quiet minutes;
 - shifts the voice up 3 Hz, so a room resonance can't build in place;
 - raises the low cut to 150 Hz, halves the compressor's make-up gain, and trims reverb and echo repeats;
 - keeps your voice audible without turning it up: the track is lowered under you (see [Auto blend](#auto-blend)), because the mic also hears the track from the speakers.
 
-With speaker mode **off** it still listens, without changing the sound. If it hears feedback (one steady tone, with no harmonics, that is growing or already very loud) it shows **Feedback? Shift + Back turns on speaker mode** on the Move, blinks the mic-meter pad row red, and puts a banner with a **Turn on speaker mode** button in the browser remote. At most one warning every 20 seconds; a held "ooh" doesn't trigger it, and with speaker mode on it never shows.
+With **Auto speaker mode** off it only warns you about feedback: it shows **Feedback? Shift + Back turns on speaker mode** on the Move, blinks the mic-meter pad row red, and puts a banner with a **Turn on speaker mode** button in the browser remote. At most one warning every 20 seconds.
 
 Placement still matters most: speakers in front of you and facing away, mic held close. Nothing can stop the Move's built-in mic howling next to its own speakers; use a wired mic.
 

@@ -40,11 +40,16 @@
         {
           "title": "Jog and buttons",
           "lines": [
-            "Jog: browse songs",
+            "Jog: song list",
+            " (Shift: by letter,",
+            " Menu: big titles)",
             "Jog click: play the",
             " song, or pause",
             "Play: play / pause",
             "Shift+Play: stop",
+            "Right arrow (twice):",
+            " next singer",
+            "Left arrow: duel",
             "Back: close the list",
             "Shift+Back: speaker",
             " mode on / off",
@@ -96,8 +101,10 @@
       "lines": [
         "For singing through",
         "loudspeakers.",
+        "It turns itself on",
+        "when it hears them.",
         "Shift+Back turns it",
-        "on or off.",
+        "on or off by hand.",
         "",
         "It gates the mic",
         "between phrases,",
@@ -105,9 +112,8 @@
         "and shifts the voice",
         "up 3 Hz.",
         "",
-        "If feedback is heard",
-        "with it off, you get",
-        "a Feedback? message."
+        "Headphones don't set",
+        "it off."
       ]
     },
     {
@@ -152,7 +158,10 @@
         "At the end of a song",
         "you get a score out",
         "of 100: in tune and",
-        "words. Any button",
+        "words, or the notes",
+        "if the file has the",
+        "tune (UltraStar, most",
+        "MIDI). Any button",
         "closes it.",
         "",
         "Queue songs from the",
@@ -160,6 +169,24 @@
         "starts 10 s after one",
         "ends. Play starts it",
         "at once."
+      ]
+    },
+    {
+      "title": "Duel",
+      "lines": [
+        "Two singers, one mic:",
+        "take the verses in",
+        "turn, each with a",
+        "score.",
+        "",
+        "Left arrow: start one",
+        "on this song. Or add",
+        "both names from a",
+        "phone.",
+        "",
+        "The foot of the",
+        "screen counts down to",
+        "each swap."
       ]
     },
     {

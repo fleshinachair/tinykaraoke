@@ -9,9 +9,13 @@ assert.equal(mine.slice(mine.indexOf("function Cdg()")).trim(),
              page.slice(page.indexOf("function Cdg() {"), page.indexOf("var cdg = new Cdg()")).trim(),
              "sidecar/web/cdg.js has to be a copy of web_ui.html's CD+G player");
 
+const ui = read("src/ui/ui.js"), qr = read("sidecar/web/qr.js");
+assert.equal(qr.slice(qr.indexOf("/* A QR code"), qr.indexOf("// drawQR")).trim(), ui.slice(ui.indexOf("/* A QR code"), ui.indexOf("let qrFor")).trim(),
+             "sidecar/web/qr.js has to have a copy of ui.js's qrCode");
+
 const ctx = {};
 vm.createContext(ctx);
-vm.runInContext(read("sidecar/web/lyrics.js") + "\nthis.Playhead = Playhead; this.lineAt = lineAt; this.KeyGauge = KeyGauge;", ctx);
+vm.runInContext(read("sidecar/web/lyrics.js") + read("sidecar/web/notes.js").replace(/"use strict";/, "") + "\nthis.NoteLane = NoteLane; this.Playhead = Playhead; this.lineAt = lineAt; this.KeyGauge = KeyGauge; this.duelOf = duelOf; this.duelAt = duelAt; this.breakAt = breakAt; this.clearBackdrop = clearBackdrop; this.clockText = clockText;", ctx);
 const near = (a, b, why) => assert.ok(Math.abs(a - b) < 1, `${why}: ${a}, want ${b}`);
 
 // the playhead runs between reports, and never jumps for a small difference
@@ -70,5 +74,98 @@ assert.equal(ctx.lineAt([], 5), -1);
         for (let i = 0; i < 300; i++) good.g.move(null, keyed, good.t += 1000 / 60);
         assert.equal(good.g.level, held, "a pause changes nothing");
     }
+}
+// the note lane: what the reports say is drawn where it was sung
+{
+    const lines = [[1000, 3000, []], [4000, 6000, []], [9000, 9500, []]];
+    const notes = [[1000, 2000, 0, 0], [2000, 3000, 4, 1], [4000, 5000, 7, 0], [5000, 6000, 7, 2]];
+    const run = (sung, from, to) => {                    // sung(t): [MIDI pitch, hit]; a report every 90 ms, only when it changed
+        const l = new ctx.NoteLane(notes, lines);
+        const said = [];
+        let was = "", now = "", since = 0, next = 0, last = null;
+        for (let t = from; t < to; t += 16) {
+            const [p, h] = sung(t - 60), k = p + "/" + h;
+            if (k !== now) { now = k; since = t; }
+            if (t >= next && k !== was) { l.live({ sung: p, hit: h, since }); was = k; next = t + 90; }
+            l.at(t);
+            if (l.said && l.said !== last) said.push((last = l.said).text);
+        }
+        return { l, said };
+    };
+    const right = t => { const n = notes.find(n => t >= n[0] && t < n[1]); return n ? [48 + n[2], n[3] === 2 ? 0 : 1] : [0, 0]; };
+    const a = run(right, 0, 8000);
+    assert.equal(a.l.segs.length, 2, "a line without notes is left out");
+    assert.ok(a.l.segs[0].hi - a.l.segs[0].lo >= 12 && a.l.segs[0].lo < 0 && a.l.segs[0].hi > 4, "room around the notes");
+    for (const n of a.l.segs.flatMap(g => g.notes).filter(n => n.kind !== 2)) near(n.hit / 100, (n.t1 - n.t0) / 100, "note at " + n.t0 + " sung whole");
+    assert.equal(a.l.segs.flatMap(g => g.off).length, 0, "nothing beside the notes: " + JSON.stringify(a.l.segs.map(g => g.off)));
+    assert.deepEqual(a.said, ["Perfect!", "Perfect!"], "praise for each line, the last one too");
+    const b = run(t => t < 2000 ? [50, 0] : right(t), 0, 4500);       // the first note two semitones sharp, the golden one right
+    near(b.l.segs[0].off[0][2], 2, "drawn where it was sung");
+    assert.deepEqual(b.said, ["Good"], "a third of the line's weight missed: " + b.l.share(b.l.segs[0]));
+    const c = run(right, 2400, 4500);
+    assert.deepEqual(c.said, [], "no praise for a line joined late");
+    a.l.at(0);                                                          // the song again
+    assert.ok(a.l.segs.every(g => !g.off.length && g.notes.every(n => !n.hits.length)), "from the top: unsung");
+}
+// --- a duel: the two names, and whose turn it is
+{
+    assert.deepEqual([...ctx.duelOf("Ann vs Zoe")], ["Ann", "Zoe"]);
+    for (const w of ["Ann", "", undefined, " vs Zoe", "Ann vs "]) assert.equal(ctx.duelOf(w), null, "one singer: " + w);
+    const at = ms => { const d = ctx.duelAt([20000, 45000], ms); return [d.side, d.next, d.since]; };
+    assert.deepEqual(at(0), [0, 20000, -1e9]);
+    assert.deepEqual(at(20000), [1, 45000, 20000]);
+    assert.deepEqual(at(60000), [0, -1, 45000], "the last turn");
+    assert.equal(ctx.duelAt([], 5).side, 0, "not known yet: the first singer");
+}
+// --- a long gap in the singing: counted from a second in (the intro from the top) to the next line
+{
+    const B = [[0, 12000], [80300, 114400]], at = ms => ctx.breakAt(B, ms);
+    assert.equal(at(0), B[0]);
+    assert.equal(at(12000), null, "singing");
+    assert.equal(at(80500), null, "the last word still rings");
+    assert.equal(at(81300), B[1]);
+    assert.equal(at(114399), B[1]);
+    assert.equal(at(114400), null);
+    assert.equal(ctx.breakAt([], 5), null);
+}
+// --- the time left on the TV: m:ss, rounded up
+assert.deepEqual([0, 1, 999, 1000, 1001, 59000, 60000, 125300, 3599000, 3600000, 4000000, -5].map(ctx.clockText),
+    ["0:00", "0:01", "0:01", "0:01", "0:02", "0:59", "1:00", "2:06", "59:59", "1:00:00", "1:06:40", "0:00"]);
+// --- a disc's plain backdrop goes clear for the TV's background; a picture behind the words stays
+{
+    const mk = fill => { const u = new Uint32Array(1000); fill(u); return { data: new Uint8ClampedArray(u.buffer) }; };
+    const text = mk(u => { u.fill(0xff000000); for (let i = 100; i < 160; i++) u[i] = 0xffffffff; });
+    assert.equal(ctx.clearBackdrop(text), true);
+    const u = new Uint32Array(text.data.buffer);
+    assert.equal(u[0], 0, "the backdrop is clear");
+    assert.equal(u[120], 0xffffffff, "the words are not");
+    const pic = mk(u => { for (let i = 0; i < 1000; i++) u[i] = i < 300 ? 0xff000000 : 0xff000000 + 1 + (i % 7); });
+    assert.equal(ctx.clearBackdrop(pic), false, "a picture is left whole");
+    assert.equal(new Uint32Array(pic.data.buffer)[0], 0xff000000);
+}
+// --- the ambient background's loudness profile: decoded, and looked up by the playhead
+{
+    const amb = {};
+    vm.createContext(amb);
+    amb.atob = atob;
+    vm.runInContext(read("sidecar/web/ambient.js") + "\nthis.vizDecode = vizDecode; this.vizAt = vizAt;", amb);
+    // 100 readings (4 s): bass 0, 255 or 128 by the second; middle 100; top rising
+    const raw = new Uint8Array(300);
+    for (let i = 0; i < 100; i++) { raw[3 * i] = i < 25 ? 0 : i < 50 ? 255 : 128; raw[3 * i + 1] = 100; raw[3 * i + 2] = i * 2; }
+    const v = amb.vizDecode({ hz: 25, d: Buffer.from(raw).toString("base64") });
+    assert.equal(v.n, 100);
+    assert.equal(amb.vizDecode(null), null);
+    assert.equal(amb.vizDecode({ hz: 25, d: "" }), null, "no profile (yet)");
+    const at = ms => Array.from(amb.vizAt(v, ms));
+    assert.ok(Math.abs(at(500)[0]) < 1e-9 && Math.abs(at(500)[1] - 100 / 255) < 1e-9, "bass quiet, middle steady");
+    assert.ok(Math.abs(at(1500)[0] - 1) < 1e-9, "bass loud at 1.5 s");
+    assert.ok(Math.abs(at(980)[0] - 0.5) < 1e-9, "half way between two readings");
+    assert.ok(at(1080)[3] > 0.5, "a kick: the bass just came up");
+    assert.equal(at(1900)[3], 0, "held loud: not a kick");
+    assert.equal(at(2000)[3], 0, "bass dropping isn't a kick");
+    assert.deepEqual(at(-5), [0, 0, 0, 0], "before the start");
+    assert.deepEqual(at(60000), [0, 0, 0, 0], "past the end");
+    assert.deepEqual(Array.from(amb.vizAt(null, 500)), [0, 0, 0, 0], "nothing measured");
+    assert.ok(Math.abs(at(3950)[2] - 198.5 / 255) < 0.01, "the top rising to the end");
 }
 console.log("phone pages: ok");

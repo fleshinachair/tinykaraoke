@@ -30,6 +30,7 @@ typedef struct {
     int         n_ev;
     uint32_t    dur_ms;         /* the last note's end, plus a tail for the reverb */
     ustar_song *lyrics;         /* NULL if the file has none */
+    char        names[64][64];  /* the names of tracks without notes: often the title and the credits */
 } mk_song;
 
 /* 1 if the bytes start like a Standard MIDI File. */
@@ -38,5 +39,9 @@ int      mk_is_midi(const uint8_t *buf, size_t len);
  * (lyrics == NULL): the caller decides. */
 mk_song *mk_parse(const uint8_t *buf, size_t len, char *err, int errlen);
 void     mk_free(mk_song *m);
+/* The lyrics' title and artist put right: a template's placeholders ("song title") and credits ("Kar by ...") are no
+ * names, "Artist - Title" on one line is both, and without a title the track name the file name starts with is one
+ * ("Hello Goodbye" for hello_goodbye_gr_kar). Either may still be empty. stem: the file's name, no folder or ending. */
+void     mk_name(mk_song *m, const char *stem);
 
 #endif

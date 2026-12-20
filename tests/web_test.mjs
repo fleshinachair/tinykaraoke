@@ -170,6 +170,9 @@ assert.deepEqual(sent, [["overtake_dsp:delete_song", "1|B | Two"]]);
     assert.equal(el("sc_best").textContent, "Best 87");
     press(el("play"));
     assert.equal(el("scorecard").hidden, true, "Play hides it");
+    onParams({ "overtake_dsp:scoreId": "6", "overtake_dsp:score": "81", "overtake_dsp:scoreA": "64", "overtake_dsp:scoreB": "81", "overtake_dsp:scoreWho": "Ann vs Zoe" });
+    assert.equal(el("sc_word").textContent + "|" + el("sc_parts").textContent, "Zoe wins!|Ann 64 \u00b7 Zoe 81", "a duel's two scores");
+    onParams({ "overtake_dsp:scoreWho": "" });
 }
 // echo in time: the switch shows the song's tempo
 {
@@ -282,5 +285,30 @@ assert.deepEqual(sent, [["overtake_dsp:delete_song", "1|B | Two"]]);
     assert.equal(els.howl.hidden, true, "and it goes");
     onParams({ "overtake_dsp:speaker": "1", "overtake_dsp:howl": "5" });
     assert.equal(els.howl.hidden, true, "no banner with speaker mode on");
+}
+{   // speaker mode turning itself on: the button says why; the switch for it
+    onParams({ "overtake_dsp:speaker": "1", "overtake_dsp:spkauto": "1", "overtake_dsp:spkWhy": "1", "overtake_dsp:notches": "0" });
+    assert.equal(els.speaker.textContent, "Speaker mode · heard loudspeakers");
+    assert.equal(els.spkauto.className, "on");
+    sent.length = 0;
+    els.spkauto.handlers.click();
+    assert.deepEqual(sent, [["overtake_dsp:spkauto", "0"]]);
+    onParams({ "overtake_dsp:speaker": "1", "overtake_dsp:spkauto": "0", "overtake_dsp:spkWhy": "0" });
+    assert.equal(els.speaker.textContent, "Speaker mode on");
+    assert.equal(els.spkauto.className, "");
+}
+// a MIDI file without lyrics isn't sent, and the page says why
+{
+    const bytes = p => new Uint8Array(fs.readFileSync(new URL("fixtures/midi/" + p, import.meta.url)));
+    const kar = bytes("Twinkle Test.kar"), mid = bytes("Twinkle Lyric.mid"), bare = mid.slice(), info = kar.slice();
+    for (let i = 0; i + 1 < bare.length; i++) if (bare[i] === 255 && bare[i + 1] === 5) bare[i + 1] = 6;       // lyrics turned into markers
+    for (let i = 0; i + 3 < info.length; i++) if (info[i] === 255 && info[i + 1] === 1 && info[i + 2] > 0) info[i + 3] = 64;   // only "@" information
+    const file = (name, b) => ({ name, size: b.length, arrayBuffer: () => Promise.resolve(b.buffer) });
+    await drop([file("plain.mid", bare), file("song.mid", mid), file("a.kar", info), file("b.kar", kar), file("odd.mid", new Uint8Array(40))]);
+    assert.deepEqual(names(), ["song.mid", "b.kar", "odd.mid"], "only those with words go up, and one it can't read");
+    assert.equal(els.import_log.textContent, "Imported 3 songs.\nIgnored 2 MIDI files with no lyrics: plain.mid, a.kar");
+    await drop([file("plain.mid", bare)]);
+    assert.equal(els.import_log.textContent, "Ignored 1 MIDI file with no lyrics: plain.mid");
+    assert.deepEqual([names(), sent], [[], []], "nothing sent, no rescan");
 }
 console.log("web_ui.html: ok");

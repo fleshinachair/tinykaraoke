@@ -25,6 +25,7 @@
 #include <stdatomic.h>
 #include <stdint.h>
 
+#include "duel.h"
 #include "keyfind.h"
 #include "library.h"
 #include "link.h"
@@ -43,6 +44,7 @@
 #define KAR_METER_MS    100            /* and rewritten this often */
 #define KAR_METER_BYTES 96
 
+#define KAR_BESTS (1 + KN_LEVELS)      /* best scores kept: a song without notes, then one a level */
 typedef struct kar_song {
     int16_t *pcm;                      /* stereo interleaved, 44.1 kHz */
     uint32_t cap;                      /* frames allocated */
@@ -63,7 +65,14 @@ typedef struct kar_song {
     chord_seg *chords;                 /* and its chords (n_chords, may be 0): also valid once key_ready */
     int  n_chords;
     _Atomic int key_ready;
-    int  best;                         /* its best score (-1 none): set by the worker before publishing, then RT's */
+    kar_note *notes;                   /* the tune, when the file has it (notes.h) */
+    int  n_notes;
+    uint32_t turns[DUEL_TURNS];        /* where a duel passes the mic, ms: valid once turns_ready (the worker's) */
+    int  n_turns;
+    uint32_t breaks[KAR_BREAKS][2];    /* and the long gaps in the singing, ms (from, to): valid with the turns */
+    int  n_breaks;
+    _Atomic int turns_ready;
+    int  best[KAR_BESTS];              /* its best scores (-1 none): set by the worker before publishing, then RT's */
 } kar_song;
 
 typedef struct {
@@ -113,11 +122,14 @@ int  kar_worker_step(kar_t *k);
 
 /* The phone queue (link.h): its commands are run in kar_render, so they cost the audio thread what a
  * set_param does. get "join": "url|pin" to show on the Move ("|" while the sidecar isn't there);
- * "singers": who is singing now, then each queued song's, one a line. */
+ * "singers": who is singing now, then each queued song's, one a line.
+ * "duel" (1, 0, toggle): the loaded song's singer against another, taking its verses in turn (duel.h). */
 lk_link *kar_debug_link(kar_t *k);      /* tests: feed it and read it without a socket */
 
 /* tests: replaced songs / libraries still waiting for the audio thread to move on */
 int  kar_debug_retired(const kar_t *k);
+struct bleed_s;
+const struct bleed_s *kar_debug_bleed(const kar_t *k);     /* tests: what the loudspeaker listener measured */
 
 /* The pads' count-in (exposed for tests): n sung stretches [a[i], b[i]] in CD+G
  * packets, each more than KAR_CUE_GAP after the one before (the first counts
@@ -128,6 +140,9 @@ int  kar_debug_retired(const kar_t *k);
 #define KAR_CUE_LEAD  1200            /* 4 s */
 #define KAR_CUE_STEP  150             /* 0.5 s a pad */
 int  kar_cue_count(const uint32_t *a, const uint32_t *b, int n, uint32_t t);
+/* The gaps of at least KAR_BREAK_MS before a sung stretch (the intro too), ms: from, to. title: the
+ * first stretch is a title card. Returns how many. */
+int  kar_breaks(const uint32_t *a, const uint32_t *b, int n, int title, uint32_t (*out)[2]);
 
 /* Echo in time (exposed for tests): the note length (a beat x 1/8, 3/16, 1/4, 3/8, 1/2, 3/4, 1,
  * 3/2 or 2) nearest to ms, within 20-1400 ms; ms itself if bpm is 0. */
@@ -138,7 +153,12 @@ float kar_echo_sync(float ms, float bpm);
  * SCORE_SHARP_C counts whole, SCORE_OFF_C or more counts nothing); and seconds of words being
  * coloured in, and of those, sung. In tune = the share in tune, Words = the share sung, Score =
  * SCORE_TUNE_W x In tune + the rest x Words (only In tune if the song has no words to follow).
- * Fewer than min_s seconds sung (SCORE_MIN_S, or a quarter of a short song): no score (-1). */
+ * Fewer than min_s seconds sung (SCORE_MIN_S, or a quarter of a short song): no score (-1).
+ *
+ * A song whose file has the tune (UltraStar, most MIDI karaoke) is scored on its notes instead: the
+ * share of them sung, at the level's margin (param "level": Easy, Medium, Hard; notes.h), any octave.
+ * Bests are kept apart: one for a song without notes, and one for each level with. */
+#define SCORE_LAG_MS  60u             /* a note is heard, sung and measured this much behind the playhead */
 #define SCORE_SHARP_C 20.0f
 #define SCORE_OFF_C   50.0f
 #define SCORE_TUNE_W  0.6f

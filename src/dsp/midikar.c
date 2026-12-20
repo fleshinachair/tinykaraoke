@@ -20,7 +20,8 @@ typedef struct {
     tempo *t;   size_t nt, ct;
     txt   *x;   size_t nx, cx;
     char  *pool; size_t np, cp;                 /* text bytes */
-    char   names[64][32];                       /* track names (first 64 tracks) */
+    char   names[64][64];                       /* track names (first 64 tracks) */
+    char   sounds[64];                          /* ... and whether they play notes */
     uint32_t seq;
 } acc;
 
@@ -99,7 +100,7 @@ static int read_track(acc *a, const uint8_t *b, size_t n, int track)
             } else if (type == 0x05 || type == 0x01) {
                 if (!add_x(a, tick, track, type, b + i, len)) return 0;
             } else if (type == 0x03 && track < 64 && !a->names[track][0]) {
-                const uint32_t m = len < 31 ? len : 31;
+                const uint32_t m = len < 63 ? len : 63;
                 memcpy(a->names[track], b + i, m);
                 a->names[track][m] = '\0';
             }
@@ -116,7 +117,7 @@ static int read_track(acc *a, const uint8_t *b, size_t n, int track)
             const int d1 = b[i] & 0x7F, d2 = need == 2 ? b[i + 1] & 0x7F : 0;
             i += (size_t)need;
             int ok = 1;
-            if (hi == 0x90) ok = add_r(a, tick, d2 ? MK_NOTE_ON : MK_NOTE_OFF, ch, d1, d2);
+            if (hi == 0x90) { if (d2 && track < 64) a->sounds[track] = 1; ok = add_r(a, tick, d2 ? MK_NOTE_ON : MK_NOTE_OFF, ch, d1, d2); }
             else if (hi == 0x80) ok = add_r(a, tick, MK_NOTE_OFF, ch, d1, d2);
             else if (hi == 0xC0) ok = add_r(a, tick, MK_PROGRAM, ch, d1, 0);
             else if (hi == 0xB0) ok = add_r(a, tick, MK_CONTROL, ch, d1, d2);
@@ -191,6 +192,80 @@ static int ieq(const char *a, const char *b)
 
 typedef struct { uint32_t tick; uint32_t off; int brk; } syl;     /* a syllable; brk: a new line starts before it */
 
+static int low(char c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
+
+/* what karaoke templates come with, left as it was */
+static int placeholder(const char *s)
+{
+    static const char *const w[] = { "song title", "title", "song name", "artist", "artist name", "copyright" };
+    while (*s == ' ') s++;
+    size_t n = strlen(s);
+    while (n && s[n - 1] == ' ') n--;
+    for (size_t i = 0; i < sizeof(w) / sizeof(w[0]); i++) {
+        size_t k = 0;
+        while (k < n && w[i][k] && low(s[k]) == w[i][k]) k++;
+        if (k == n && !w[i][k]) return 1;
+    }
+    return 0;
+}
+
+/* who made the file, not who sings */
+static int credit(const char *s)
+{
+    static const char *const w[] = { "kar by", "kar file", "karaoke", "midi", "sequence", "arrange", "copyright", "(c)", "words ", "words &", "music by",
+                                     "lyrics", "written by", "generated", "made ", "by ", "www.", "http" };
+    for (size_t i = 0; i < sizeof(w) / sizeof(w[0]); i++) {
+        size_t k = 0;
+        while (w[i][k] && low(s[k]) == w[i][k]) k++;
+        if (!w[i][k]) return 1;
+    }
+    return 0;
+}
+
+/* how many letters and digits of name there are, if stem starts with them all; else 0 */
+static int starts(const char *stem, const char *name)
+{
+    int n = 0;
+    for (;; name++) {
+        const int c = low(*name);
+        if (!c) return n;
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))) continue;
+        while (*stem && !((low(*stem) >= 'a' && low(*stem) <= 'z') || (*stem >= '0' && *stem <= '9'))) stem++;
+        if (low(*stem) != c) return 0;
+        stem++;
+        n++;
+    }
+}
+
+void mk_name(mk_song *m, const char *stem)
+{
+    if (!m || !m->lyrics) return;
+    char *title = m->lyrics->hdr.title, *artist = m->lyrics->hdr.artist;
+    const size_t cap = sizeof(m->lyrics->hdr.title);
+    if (placeholder(title)) title[0] = '\0';
+    if (placeholder(artist) || credit(artist)) artist[0] = '\0';
+    char *dash = strstr(title, " - ");
+    if (!artist[0] && dash && dash > title) {
+        *dash = '\0';
+        snprintf(artist, sizeof(m->lyrics->hdr.artist), "%s", title);
+        memmove(title, dash + 3, strlen(dash + 3) + 1);
+    }
+    if (title[0] || !stem) return;
+    int best = 0, words = 0;
+    for (int i = 0; i < 64; i++) {
+        const char *s = m->names[i];
+        const int n = starts(stem, s);
+        int sp = 0;
+        for (const char *p = s; *p; p++) sp += *p == ' ';
+        if (n < 3 || ieq(s, "words") || ieq(s, "lyrics") || n < best || (n == best && sp <= words)) continue;
+        best = n;
+        words = sp;
+        char *u = ustar_utf8((const uint8_t *)s, strlen(s));
+        if (u) snprintf(title, cap, "%s", u);
+        free(u);
+    }
+}
+
 static ustar_song *make_lyrics(acc *a, const seg *sg, size_t ns, char *title, size_t tcap, char *artist, size_t acap)
 {
     /* Lyric events (type 5) if any; else the Text events (type 1) of the "Words" track, else of the track with most of them.
@@ -248,6 +323,7 @@ static ustar_song *make_lyrics(acc *a, const seg *sg, size_t ns, char *title, si
         }
         clean[cn] = '\0';
         free(u);
+        if (!n && cn && placeholder(clean)) { brk = 1; continue; }
         if (lead) brk = 1;
         if (!cn) { if (lead || trail) brk = 1; continue; }
         sy[n].tick = t->tick;
@@ -340,6 +416,11 @@ mk_song *mk_parse(const uint8_t *buf, size_t len, char *err, int errlen)
                 m->n_ev = (int)a->nr;
                 m->dur_ms = last_end + 2500;
                 char title[96] = "", artist[96] = "";
+                for (int k = 0; k < 64; k++) if (!a->sounds[k]) {
+                    size_t e = strlen(a->names[k]);
+                    while (e && a->names[k][e - 1] == ' ') a->names[k][--e] = '\0';
+                    memcpy(m->names[k], a->names[k], sizeof(m->names[k]));
+                }
                 m->lyrics = make_lyrics(a, sg, ns, title, sizeof(title), artist, sizeof(artist));
                 if (m->lyrics && m->lyrics->notes[m->lyrics->n_notes - 1].t1 + 500 > m->dur_ms)
                     m->dur_ms = m->lyrics->notes[m->lyrics->n_notes - 1].t1 + 500;

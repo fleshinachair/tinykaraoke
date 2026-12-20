@@ -12,6 +12,7 @@ import (
 	"net"
 	"os"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -42,8 +43,12 @@ type score struct {
 	Score int    `json:"score"`
 	Tune  int    `json:"tune"`
 	Words int    `json:"words"`
+	Notes int    `json:"notes"` // -1: the song's file has no tune to score
+	Level string `json:"level"` // how far off a note still counted
 	Best  int    `json:"best"`
 	New   int    `json:"new"`
+	A     int    `json:"a"` // a duel's two scores, -1 none
+	B     int    `json:"b"`
 	Who   string `json:"who"`
 }
 
@@ -64,6 +69,8 @@ type dspState struct {
 	Msg       string         `json:"msg"`
 	Params    map[string]any `json:"params"`
 	Score     score          `json:"score"`
+	Turns     []int64        `json:"turns"` // a duel: when the mic changes hands, ms
+	Breaks    [][2]int64     `json:"breaks"` // the long gaps in the singing, ms: from, to
 	Queue     []queued       `json:"queue"`
 }
 
@@ -77,6 +84,10 @@ type dspEvent struct {
 	Songs [][2]string `json:"songs"`
 	// words
 	Lines json.RawMessage `json:"lines"`
+	Notes json.RawMessage `json:"notes"`
+	// viz: the song's loudness, 3 bytes (bass, middle, top) Hz times a second, base64; none yet when D is empty
+	Hz int    `json:"hz"`
+	D  string `json:"d"`
 	// pos
 	PosMs   int64 `json:"pos_ms"`
 	Playing int   `json:"playing"`
@@ -216,8 +227,12 @@ func (s *server) onLine(c net.Conn, line []byte) {
 		}
 	case "words":
 		s.words = e.Lines
+		s.notes = e.Notes
 		s.wordsGen = e.Gen
 		s.wordsRev++
+	case "viz":
+		s.vizGen, s.vizHz, s.viz = e.Gen, e.Hz, e.D
+		s.vizRev++
 	case "state":
 		s.setState(st)
 	case "pos":
@@ -272,7 +287,12 @@ func (s *server) setState(st dspState) {
 	}
 	if sc := st.Score; sc.ID != s.scoreSeen {
 		if s.scoreSeen >= 0 && sc.ID > 0 && sc.Score >= 0 && sc.Who != "" {
-			s.addTop(top{sc.Who, st.Name, sc.Score})
+			if a, b, duel := strings.Cut(sc.Who, vs); duel {
+				s.addTop(top{a, st.Name, sc.A})
+				s.addTop(top{b, st.Name, sc.B})
+			} else {
+				s.addTop(top{sc.Who, st.Name, sc.Score})
+			}
 		}
 		s.scoreSeen = sc.ID // the first one after connecting is from before
 	}
@@ -293,6 +313,9 @@ type top struct {
 const maxTops = 5
 
 func (s *server) addTop(t top) {
+	if t.Score < 0 {
+		return // somebody in a duel who didn't sing
+	}
 	l := append(slices.Clone(s.saved.Tops), t)
 	slices.SortStableFunc(l, func(a, b top) int { return b.Score - a.Score })
 	s.saved.Tops = l[:min(len(l), maxTops)]

@@ -16,9 +16,10 @@
  *            queue_clear, load {song,who}, play, pause, skip, stop, restart, seek {ms}, rescan,
  *            param {key,val}, join {url,pin}, live {on},
  *            tv {n,val} (a TV found: its place and name), cast {n,val} (LK_CAST_*, with a name or what went wrong)
- * FROM US    hello {session,presets,harmonies} / library {songs:[[id,name],..]} / words {gen,lines} /
- *            state {...} on any change / pos {gen,pos_ms,playing} every second, and on play, pause and a seek /
- *            live {cents,on,keyed,score,tune,words} ten times a second at most, between live {on:1} and {on:0} /
+ * FROM US    hello {session,presets,harmonies} / library {songs:[[id,name],..]} / words {gen,lines,notes} /
+ *            state {...} on any change (breaks: [[from,to],..] ms, the long gaps in the singing; a duel has turns: [ms,..], and score a and b) / pos {gen,pos_ms,playing} every second, and on play, pause and a seek /
+ *            live {cents,on,keyed,score,tune,words,notes,sung,hit,since,a,b} ten times a second at most, between live {on:1} and {on:0} /
+ *            viz {gen,hz,d}: the song's loudness, 3 bytes (bass, middle, top) 25 times a second, base64; no d = none (yet) /
  *            cast {do,n}: find, start (the nth TV of the last list) or stop, from the Move's screen /
  *            track_ended {gen,song,who} / ack {seq,ok,id}
  */
@@ -28,11 +29,12 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "duel.h"
 #include "library.h"
 
 #define LK_SOCKET  "/tmp/tinykaraoke.sock"    /* or $TINYKARAOKE_SOCK */
-#define LK_WHO     32                         /* a singer's name, bytes with the NUL */
-#define LK_VAL     48
+#define LK_WHO     DUEL_WHO                   /* a singer's name, bytes with the NUL; "Ann vs Zoe" is a duel (duel.h) */
+#define LK_VAL     72
 #define LK_RING    64
 #define LK_QUEUE   32
 #define LK_LINE    1024                       /* longest line to us; a longer one is thrown away */
@@ -62,8 +64,14 @@ typedef struct {
     uint64_t song;
     const char *preset, *harmony;
     int      key, polish, tune, formant, echo, reverb, mix, mic_mute, mic_gain, speaker, blend, autokey, echosync;
-    int      score_id, score, score_tune, score_words, score_best, score_new;
-    int      best;                   /* this song's best so far, -1 none */
+    const char *level, *score_level;  /* how far off a note still counts */
+    int      score_id, score, score_tune, score_words, score_notes, score_best, score_new;
+    int      score_a, score_b;       /* a duel's two (-1: no duel, or that one didn't sing) */
+    int      turns_n;                /* a duel: when the mic changes hands, ms (duel_turns) */
+    uint32_t turns[DUEL_TURNS];
+    int      breaks_n;               /* long gaps in the singing, ms: from, to (kar_breaks) */
+    uint32_t breaks[KAR_BREAKS][2];
+    int      best;                   /* this song's best so far (at this level, if it has notes), -1 none */
     char     name[KAR_NAME_MAX], msg[96], who[LK_WHO], score_who[LK_WHO];
     struct { uint64_t song; uint32_t id; char who[LK_WHO]; } q[LK_QUEUE];
 } lk_snap;
@@ -72,7 +80,11 @@ typedef struct {
 typedef struct {
     int on, cents;               /* a note is being sung; how far it is from the nearest one that fits, -127..127 */
     int keyed;                   /* ... in the song's key; 0: of all twelve, the key isn't known */
-    int score, tune, words;      /* so far, 0-100; -1 not yet */
+    int score, tune, words, notes;   /* so far, 0-100; -1 not yet, or the song has none (a duel: of whoever's turn it is) */
+    int a, b;                    /* a duel: both scores so far, -1 not yet */
+    float sung;                  /* MIDI number, as if the song played in its own key; 0 nothing */
+    int hit;                     /* ... and it is the note asked for */
+    uint32_t since_ms;           /* where in the song that began */
 } lk_livev;
 
 typedef struct lk_link lk_link;
@@ -93,7 +105,10 @@ void lk_publish(lk_link *l, const lk_snap *s);
 
 /* worker */
 void lk_set_library(lk_link *l, const kar_library *lib);
-void lk_set_words(lk_link *l, uint32_t gen, char *json);   /* takes json (malloc'd; NULL: the lyrics are pictures) */
+/* takes both (malloc'd): the words (NULL: the lyrics are pictures) and the tune (NULL: not known) */
+void lk_set_words(lk_link *l, uint32_t gen, char *words, char *notes);
+/* the song's loudness profile (viz_json, malloc'd; NULL: not ready, or none), sent as {ev:viz,gen,hz,d} */
+void lk_set_viz(lk_link *l, uint32_t gen, char *body);
 
 /* link thread (and the tests, which have no thread) */
 void lk_feed(lk_link *l, const char *line);

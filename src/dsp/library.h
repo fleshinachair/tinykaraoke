@@ -17,6 +17,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "notes.h"
+
 #define KAR_NAME_MAX   128
 #define KAR_PATH_MAX   400
 #define KAR_SCAN_DEPTH 3
@@ -39,6 +41,7 @@ typedef struct {
 
 typedef struct {
     int        count;
+    int        skipped_midi;         /* MIDI files without lyrics */
     int        skipped_mp3;          /* loose .mp3 files with neither a .cdg nor an UltraStar chart */
     kar_entry *e;
     char      *list;                 /* names as JSON-string content joined by an escaped newline, built at scan time */
@@ -46,7 +49,13 @@ typedef struct {
     _Atomic signed char *keys;       /* each song's key, filled in by the worker as it finds them (RT reads) */
 } kar_library;
 
-/* Scan the given folders (missing ones are skipped). Returns a new library, sorted by name. */
+/* What a song is sorted by: its name without a disc code ("VSPH01-101 - ", only when an artist and a title follow it,
+ * so "UB40 - Kingston Town" keeps its own) and without a leading "The ". Points into name. */
+const char *kar_sort_name(const char *name);
+/* The first song of the next (dir > 0) letter after song i, or of i's own letter, then the one before (dir < 0).
+ * i itself at either end. A binary search: fine on the audio thread. */
+int kar_letter_jump(const kar_library *lib, int i, int dir);
+/* Scan the given folders (missing ones are skipped). Returns a new library, sorted by kar_sort_name. */
 kar_library *kar_library_scan(const char *const *dirs, int ndirs);
 void         kar_library_free(kar_library *lib);
 
@@ -55,10 +64,15 @@ void         kar_library_free(kar_library *lib);
 int kar_song_files(const kar_entry *e, uint8_t **mp3, size_t *mp3_len,
                    uint8_t **cdg, size_t *cdg_len, char *err, int errlen);
 
-/* The same, and the lyrics' words with their times when the song has them as text (UltraStar, MIDI karaoke):
- * malloc'd JSON, [[t0,t1,[[t0,t1,"syl"],..]],..] in ms, a line each. NULL for a .cdg's pictures. */
+/* What a song has when its lyrics are text (UltraStar, MIDI karaoke), malloc'd; nothing for a .cdg's pictures. */
+typedef struct {
+    char     *words;            /* JSON, [[t0,t1,[[t0,t1,"syl"],..]],..] in ms, a line each */
+    kar_note *notes;            /* the tune (notes.h); NULL if a MIDI file's can't be told */
+    int       n_notes;
+} kar_extra;
+/* The same, and those (x may be NULL; left empty when it fails) */
 int kar_song_files_words(const kar_entry *e, uint8_t **mp3, size_t *mp3_len, uint8_t **cdg, size_t *cdg_len,
-                         char **words, char *err, int errlen);
+                         kar_extra *x, char *err, int errlen);
 
 /* Escape s as the inside of a JSON string. Returns the length written (always terminated),
  * or -1 if cap is too small. No allocation: safe on the audio thread. */

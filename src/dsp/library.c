@@ -50,7 +50,7 @@ int kar_read_file(const char *path, uint8_t **data, size_t *len, size_t max)
 /* ------------------------------------------------------------------ scan */
 typedef struct {
     kar_entry *e;
-    int n, cap, skipped;
+    int n, cap, skipped, skipped_midi;
 } scan_t;
 
 static kar_entry *push_entry(scan_t *s)
@@ -145,12 +145,15 @@ static void scan_midi(scan_t *s, const char *path, const char *file, off_t size)
         if (e) {
             e->kind = KAR_KIND_MIDI;
             e->bytes = (uint32_t)size;
+            char stem[KAR_NAME_MAX];
+            stem_of(file, stem, sizeof(stem));
+            mk_name(m, stem);
             const ustar_hdr *h = &m->lyrics->hdr;
             if (h->artist[0] && h->title[0]) snprintf(e->name, sizeof(e->name), "%s - %s", h->artist, h->title);
-            else stem_of(file, e->name, sizeof(e->name));
+            else snprintf(e->name, sizeof(e->name), "%s", h->title[0] ? h->title : stem);
             snprintf(e->path, sizeof(e->path), "%s", path);
         }
-    }
+    } else s->skipped_midi++;
     mk_free(m);
 }
 
@@ -228,10 +231,57 @@ static void scan_dir(scan_t *s, const char *dir, int depth)
     free(claimed);
 }
 
+static int up(char c) { return c >= 'A' && c <= 'Z'; }
+static int dig(char c) { return c >= '0' && c <= '9'; }
+
+const char *kar_sort_name(const char *name)
+{
+    /* the disc code, as ui.js's splitName has it: two capitals or more, a number somewhere, then " - " */
+    const char *p = name;
+    while (up(*p)) p++;
+    if (p - name >= 2) {
+        int num = 0;
+        for (; up(*p) || dig(*p); p++) num |= dig(*p);
+        if (*p && strchr("-_. ", *p) && dig(p[1])) for (p++, num = 1; up(*p) || dig(*p); p++) {}
+        while (*p == ' ') p++;
+        if (num && p[0] == '-' && p[1] == ' ') {
+            for (p++; *p == ' '; p++) {}
+            if (strstr(p, " - ")) name = p;
+        }
+    }
+    if ((name[0] | 32) == 't' && (name[1] | 32) == 'h' && (name[2] | 32) == 'e' && name[3] == ' ' && name[4]) name += 4;
+    return name;
+}
+
+/* 0 before a, 1-26 the letter, 27 after z (other alphabets): rises with the sort */
+static int letter(const kar_entry *e)
+{
+    const int c = tolower((unsigned char)kar_sort_name(e->name)[0]);
+    return c < 'a' ? 0 : c > 'z' ? 27 : c - 'a' + 1;
+}
+
+/* the first song whose letter is l or later */
+static int letter_at(const kar_library *lib, int l)
+{
+    int lo = 0, hi = lib->count;
+    while (lo < hi) { const int m = (lo + hi) / 2; if (letter(&lib->e[m]) < l) lo = m + 1; else hi = m; }
+    return lo;
+}
+
+int kar_letter_jump(const kar_library *lib, int i, int dir)
+{
+    if (i < 0 || i >= lib->count) return i;
+    const int l = letter(&lib->e[i]);
+    if (dir > 0) { const int n = letter_at(lib, l + 1); return n < lib->count ? n : i; }
+    const int own = letter_at(lib, l);
+    return own < i || !own ? own : letter_at(lib, letter(&lib->e[own - 1]));
+}
+
 static int cmp_entry(const void *a, const void *b)
 {
     const kar_entry *x = a, *y = b;
-    int c = kar_strcasecmp(x->name, y->name);
+    int c = kar_strcasecmp(kar_sort_name(x->name), kar_sort_name(y->name));
+    if (!c) c = kar_strcasecmp(x->name, y->name);
     return c ? c : strcmp(x->path, y->path);
 }
 
@@ -275,6 +325,7 @@ kar_library *kar_library_scan(const char *const *dirs, int ndirs)
     if (!lib) { free(s.e); return NULL; }
     lib->count = s.n;
     lib->skipped_mp3 = s.skipped;
+    lib->skipped_midi = s.skipped_midi;
     lib->e = s.e;
     lib->keys = malloc((size_t)(s.n ? s.n : 1) * sizeof(*lib->keys));
     if (!lib->keys) { free(s.e); free(lib); return NULL; }
@@ -322,13 +373,13 @@ static int zip_extract(mz_zip_archive *z, int idx, uint8_t **out, size_t *len)
 /* The CD+G for an UltraStar chart (and what's wrong with it, if it can't be used). */
 static char *words_json(const ustar_song *u);
 
-static int ustar_cdg_of(const uint8_t *txt, size_t txt_len, uint8_t **cdg, size_t *cdg_len, char **words, char *err, int errlen)
+static int ustar_cdg_of(const uint8_t *txt, size_t txt_len, uint8_t **cdg, size_t *cdg_len, kar_extra *x, char *err, int errlen)
 {
     char why[80] = "";
     ustar_song *u = ustar_parse(txt, txt_len, why, sizeof(why));
     if (!u) { set_err(err, errlen, why[0] ? why : "can't read the chart"); return -1; }
     *cdg = ustar_make_cdg(u, cdg_len);
-    if (*cdg && words) *words = words_json(u);
+    if (*cdg && x) { x->words = words_json(u); x->notes = kn_from_ustar(u, &x->n_notes); }
     ustar_free(u);
     if (!*cdg) { set_err(err, errlen, "can't make lyrics from the chart"); return -1; }
     return 0;
@@ -343,7 +394,7 @@ static const char *base_of(const char *path)
 
 /* An UltraStar chart inside the .zip: 1 and the audio and CD+G, 0 if the zip holds no chart, -1 with err. */
 static int zip_ustar(mz_zip_archive *z, uint8_t **audio, size_t *audio_len, uint8_t **cdg, size_t *cdg_len,
-                     char **words, char *err, int errlen)
+                     kar_extra *x, char *err, int errlen)
 {
     const int n = (int)mz_zip_reader_get_num_files(z);
     for (int i = 0; i < n; i++) {
@@ -382,7 +433,7 @@ static int zip_ustar(mz_zip_archive *z, uint8_t **audio, size_t *audio_len, uint
                 }
         }
         if (ai < 0) { free(txt); set_err(err, errlen, "the chart's audio isn't in the .zip"); return -1; }
-        const int rc = ustar_cdg_of(txt, txt_len, cdg, cdg_len, words, err, errlen);
+        const int rc = ustar_cdg_of(txt, txt_len, cdg, cdg_len, x, err, errlen);
         free(txt);
         if (rc != 0) return -1;
         if (zip_extract(z, ai, audio, audio_len) != 0) {
@@ -397,21 +448,28 @@ static int zip_ustar(mz_zip_archive *z, uint8_t **audio, size_t *audio_len, uint
 }
 
 /* The CD+G of a MIDI file's lyrics; the file itself is the "audio". */
-static int midi_cdg_of(const uint8_t *buf, size_t len, uint8_t **cdg, size_t *cdg_len, char **words, char *err, int errlen)
+static int midi_cdg_of(const char *path, const uint8_t *buf, size_t len, uint8_t **cdg, size_t *cdg_len, kar_extra *x, char *err, int errlen)
 {
     char why[80] = "";
     mk_song *m = mk_parse(buf, len, why, sizeof(why));
     if (!m) { set_err(err, errlen, why[0] ? why : "can't read the MIDI file"); return -1; }
     if (!m->lyrics) { mk_free(m); set_err(err, errlen, "no lyrics in the MIDI file"); return -1; }
+    {   /* the title card says what the song list does */
+        const char *f = strrchr(path, '/');
+        char stem[KAR_NAME_MAX];
+        stem_of(f ? f + 1 : path, stem, sizeof(stem));
+        mk_name(m, stem);
+        if (!m->lyrics->hdr.title[0]) snprintf(m->lyrics->hdr.title, sizeof(m->lyrics->hdr.title), "%.95s", stem);
+    }
     *cdg = ustar_make_cdg(m->lyrics, cdg_len);
-    if (*cdg && words) *words = words_json(m->lyrics);
+    if (*cdg && x) { x->words = words_json(m->lyrics); x->notes = kn_from_midi(m, &x->n_notes); }
     mk_free(m);
     if (!*cdg) { set_err(err, errlen, "can't make lyrics from the MIDI file"); return -1; }
     return 0;
 }
 
-static int zip_midi(mz_zip_archive *z, uint8_t **audio, size_t *audio_len, uint8_t **cdg, size_t *cdg_len,
-                    char **words, char *err, int errlen)
+static int zip_midi(const char *path, mz_zip_archive *z, uint8_t **audio, size_t *audio_len, uint8_t **cdg, size_t *cdg_len,
+                    kar_extra *x, char *err, int errlen)
 {
     const int n = (int)mz_zip_reader_get_num_files(z);
     for (int i = 0; i < n; i++) {
@@ -424,7 +482,7 @@ static int zip_midi(mz_zip_archive *z, uint8_t **audio, size_t *audio_len, uint8
         mz_zip_archive_file_stat fs;
         if (!mz_zip_reader_file_stat(z, (mz_uint)i, &fs) || fs.m_uncomp_size > MK_MAX_FILE) continue;
         if (zip_extract(z, i, audio, audio_len) != 0) continue;
-        if (midi_cdg_of(*audio, *audio_len, cdg, cdg_len, words, err, errlen) == 0) return 1;
+        if (midi_cdg_of(path, *audio, *audio_len, cdg, cdg_len, x, err, errlen) == 0) return 1;
         free(*audio);
         *audio = NULL;
     }
@@ -432,7 +490,7 @@ static int zip_midi(mz_zip_archive *z, uint8_t **audio, size_t *audio_len, uint8
 }
 
 static int song_zip(const kar_entry *e, uint8_t **mp3, size_t *mp3_len,
-                    uint8_t **cdg, size_t *cdg_len, char **words, char *err, int errlen)
+                    uint8_t **cdg, size_t *cdg_len, kar_extra *x, char *err, int errlen)
 {
     uint8_t *zbuf;
     size_t zlen;
@@ -442,7 +500,7 @@ static int song_zip(const kar_entry *e, uint8_t **mp3, size_t *mp3_len,
     if (!mz_zip_reader_init_mem(&z, zbuf, zlen, 0)) { free(zbuf); set_err(err, errlen, "not a valid .zip"); return -1; }
     {
         *mp3 = *cdg = NULL;
-        const int us = zip_ustar(&z, mp3, mp3_len, cdg, cdg_len, words, err, errlen);
+        const int us = zip_ustar(&z, mp3, mp3_len, cdg, cdg_len, x, err, errlen);
         if (us != 0) {
             mz_zip_reader_end(&z);
             free(zbuf);
@@ -450,7 +508,7 @@ static int song_zip(const kar_entry *e, uint8_t **mp3, size_t *mp3_len,
         }
     }
     {
-        const int mi = zip_midi(&z, mp3, mp3_len, cdg, cdg_len, words, err, errlen);
+        const int mi = zip_midi(e->path, &z, mp3, mp3_len, cdg, cdg_len, x, err, errlen);
         if (mi > 0) {
             mz_zip_reader_end(&z);
             free(zbuf);
@@ -521,20 +579,20 @@ static char *words_json(const ustar_song *u)
 }
 
 static int song_files(const kar_entry *e, uint8_t **mp3, size_t *mp3_len, uint8_t **cdg, size_t *cdg_len,
-                      char **words, char *err, int errlen)
+                      kar_extra *x, char *err, int errlen)
 {    *mp3 = *cdg = NULL;
     *mp3_len = *cdg_len = 0;
-    if (e->kind == KAR_KIND_ZIP) return song_zip(e, mp3, mp3_len, cdg, cdg_len, words, err, errlen);
+    if (e->kind == KAR_KIND_ZIP) return song_zip(e, mp3, mp3_len, cdg, cdg_len, x, err, errlen);
     if (e->kind == KAR_KIND_MIDI) {
         if (kar_read_file(e->path, mp3, mp3_len, MK_MAX_FILE) != 0) { set_err(err, errlen, "can't read the MIDI file"); return -1; }
-        if (midi_cdg_of(*mp3, *mp3_len, cdg, cdg_len, words, err, errlen) != 0) { free(*mp3); *mp3 = NULL; return -1; }
+        if (midi_cdg_of(e->path, *mp3, *mp3_len, cdg, cdg_len, x, err, errlen) != 0) { free(*mp3); *mp3 = NULL; return -1; }
         return 0;
     }
     if (e->kind == KAR_KIND_USTAR) {
         uint8_t *txt;
         size_t txt_len;
         if (kar_read_file(e->path, &txt, &txt_len, USTAR_MAX_FILE) != 0) { set_err(err, errlen, "can't read the chart"); return -1; }
-        const int rc = ustar_cdg_of(txt, txt_len, cdg, cdg_len, words, err, errlen);
+        const int rc = ustar_cdg_of(txt, txt_len, cdg, cdg_len, x, err, errlen);
         free(txt);
         if (rc != 0) return -1;
         if (kar_read_file(e->cdg_path, mp3, mp3_len, KAR_MAX_FILE) != 0) {
@@ -556,11 +614,11 @@ static int song_files(const kar_entry *e, uint8_t **mp3, size_t *mp3_len, uint8_
 }
 
 int kar_song_files_words(const kar_entry *e, uint8_t **mp3, size_t *mp3_len, uint8_t **cdg, size_t *cdg_len,
-                         char **words, char *err, int errlen)
+                         kar_extra *x, char *err, int errlen)
 {
-    if (words) *words = NULL;
-    const int rc = song_files(e, mp3, mp3_len, cdg, cdg_len, words, err, errlen);
-    if (rc != 0 && words) { free(*words); *words = NULL; }
+    if (x) memset(x, 0, sizeof(*x));
+    const int rc = song_files(e, mp3, mp3_len, cdg, cdg_len, x, err, errlen);
+    if (rc != 0 && x) { free(x->words); free(x->notes); memset(x, 0, sizeof(*x)); }
     return rc;
 }
 
