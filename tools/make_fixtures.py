@@ -26,6 +26,7 @@ import numpy as np
 import soundfile as sf
 
 OUT = os.path.join(os.path.dirname(__file__), "..", "tests", "fixtures", "songs")
+LOUT = os.path.join(os.path.dirname(__file__), "..", "tests", "fixtures", "lrc")
 UOUT = os.path.join(os.path.dirname(__file__), "..", "tests", "fixtures", "ustar")
 
 
@@ -34,6 +35,28 @@ def chart(title, audio_tag):
     return "\n".join([
         "#TITLE:" + title, "#ARTIST:Fixture", audio_tag, "#BPM:120", "#GAP:200",
         ": 0 4 0 Tiny", ": 4 4 2 Song", "- 12", ": 12 4 4 Test", ": 16 6 5 chart", "E", ""])
+
+
+def lrc_fixtures():
+    """tests/fixtures/lrc/: audio with timed lyrics beside it, from the other fixtures' sound (run after them)"""
+    os.makedirs(LOUT, exist_ok=True)
+    def read(*p):
+        with open(os.path.join(*p), "rb") as f:
+            return f.read()
+    def put(name, data):
+        with open(os.path.join(LOUT, name), "wb") as f:
+            f.write(data)
+    ogg, flac, wav = read(UOUT, "Ogg Song", "audio.ogg"), read(UOUT, "Flac Song", "audio.flac"), read(UOUT, "Wav Song", "audio.wav")
+    cdg = read(OUT, "Loose Test - Pair.CDG")
+    lrc = b"[00:00.50]one two\n[00:01.50]three four\n[00:03.00]\n"
+    put("Fixture - Ogg Words.ogg", ogg); put("Fixture - Ogg Words.lrc", lrc)
+    put("Fixture - Flac Disc.flac", flac); put("Fixture - Flac Disc.cdg", cdg)
+    for ext, data in (("wav", wav), ("ogg", ogg), ("cdg", cdg), ("lrc", lrc)):      # one song, and its .cdg goes first
+        put("Fixture - Both." + ext, data)
+    put("No Times.ogg", ogg); put("No Times.lrc", b"one two\nthree four\n")           # not a song
+    with zipfile.ZipFile(os.path.join(LOUT, "Fixture - Zipped Wav.zip"), "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("song.wav", wav)
+        z.writestr("song.lrc", lrc)
 
 
 def ustar_fixtures():
@@ -186,6 +209,7 @@ def main():
     print("wrote", os.path.normpath(OUT))
     ustar_fixtures()
     midi_fixtures()
+    lrc_fixtures()
 
 
 if __name__ == "__main__":

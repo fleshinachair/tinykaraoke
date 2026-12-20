@@ -49,6 +49,17 @@ KeyGauge.prototype.move = function (cents, keyed, t) {   // cents: null while no
   this.good = this.level >= (this.good ? 0.5 : 0.65);   // no flicker at the edge
 };
 
+// cheerOf: how much light a line (0-100, as the Move judged it) is worth: none under "Great!", all of it for a perfect one
+function praise(q) { return q >= 90 ? "Perfect!" : q >= 75 ? "Great!" : q >= 50 ? "Good" : ""; }
+function cheerOf(q) { return q >= 90 ? 1 : q >= 75 ? 0.6 : 0; }
+
+// setStars: five stars in el, filled up to `tenths` (0-50); drawn, not typed: not every TV's font has a star
+function setStars(el, tenths) {
+  for (var i = el.childNodes.length; i < 5; i++) el.appendChild(document.createElement("span")).appendChild(document.createElement("i"));
+  for (i = 0; i < 5; i++) el.childNodes[i].firstChild.style.transform = "scaleX(" + Math.max(0, Math.min(1, tenths / 10 - i)).toFixed(2) + ")";
+  el.setAttribute("aria-label", Math.floor(tenths / 10) + " of 5 stars");
+}
+
 // clockText: a length of time as m:ss (h:mm:ss from an hour), rounded up so "0:00" only comes at the very end
 function clockText(ms) {
   var s = Math.max(0, Math.ceil(ms / 1000)), h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, r = s % 60;
@@ -95,7 +106,6 @@ function LyricView(box) {
   this.cdg = null;
   this.cdgData = null;
   this.line = -2;
-  this.visible = true;
   this.note = document.createElement("p");
   this.note.className = "ly_note";
   this.roll = document.createElement("div");
@@ -108,7 +118,7 @@ function LyricView(box) {
   box.append(this.roll, this.canvas, this.note);
   this.show("", "The lyrics show here when a song is loaded.");
   (function frame(t) {
-    if (self.visible && !document.hidden) self.draw(t === undefined ? performance.now() : t);
+    if (!document.hidden) self.draw(t === undefined ? performance.now() : t);
     requestAnimationFrame(frame);
   })();
 }

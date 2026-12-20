@@ -134,6 +134,7 @@
   #scorecard[hidden] { display:none; }
   #sc_word { font-size:12px; letter-spacing:.24em; text-transform:uppercase; color:var(--pink); }
   #sc_num { font-size:56px; font-weight:800; line-height:1.1; text-shadow:0 0 22px var(--pink-soft); }
+  #sc_stars { color:#ffcb3d; font-size:24px; line-height:1.2; letter-spacing:.1em; }
   #sc_parts { color:var(--cyan); font:13px/1.4 ui-monospace, Consolas, monospace; }
   #sc_best { color:var(--dim); font-size:13px; margin:2px 0 10px; }
   #sc_best.new { color:var(--ink); font-weight:700; }
@@ -179,6 +180,7 @@
       <div id="scorecard" role="status" hidden>
         <div id="sc_word"></div>
         <div id="sc_num"></div>
+        <div id="sc_stars" role="img"></div>
         <div id="sc_parts"></div>
         <div id="sc_best"></div>
         <button id="sc_close" type="button">Close</button>
@@ -288,11 +290,11 @@
     <div class="tools">
       <input id="search" type="search" placeholder="Search songs" aria-label="Search songs">
       <button id="import" type="button">Import songs / soundfont</button>
-      <input id="files" type="file" multiple accept=".zip,.mp3,.cdg,.kar,.mid,.midi,.sf2" hidden>
+      <input id="files" type="file" multiple accept=".zip,.mp3,.ogg,.flac,.wav,.cdg,.lrc,.kar,.mid,.midi,.sf2" hidden>
     </div>
     <p id="import_log" role="status"></p>
     <ul id="songs"></ul>
-    <p class="hint">Import or drop .zip files (MP3+G, or UltraStar: one song each), .mp3 and .cdg files with the same name together, or MIDI karaoke .kar / .mid files. A .sf2 soundfont is saved as soundfont.sf2 (replacing the current one) for the MIDI songs.</p>
+    <p class="hint">Import or drop .zip files (MP3+G, or UltraStar: one song each), an audio file (.mp3, .ogg, .flac, .wav) and its .cdg or timed .lrc with the same name together, or MIDI karaoke .kar / .mid files. A .sf2 soundfont is saved as soundfont.sf2 (replacing the current one) for the MIDI songs.</p>
   </section>
 </main>
 
@@ -609,14 +611,14 @@ function noWords(song) {
   return f.arrayBuffer().then(function (a) { return !midiHasWords(new Uint8Array(a)); }, function () { return false; });
 }
 
-/* Which of the chosen files to send: every .zip and MIDI karaoke file (.kar, .mid, .midi), each .mp3 + .cdg that
+/* Which of the chosen files to send: every .zip and MIDI karaoke file (.kar, .mid, .midi), each audio file and the .cdg (or .lrc) that
  * share a name, and a .sf2 soundfont (saved as soundfont.sf2, which is the name the module looks for). */
 function plan(files) {
   var send_ = [], skipped = [], pairs = {};
   files.forEach(function (f) {
-    var m = /^(.*)\.(zip|mp3|cdg|kar|mid|midi|sf2)$/i.exec(f.name);
+    var m = /^(.*)\.(zip|mp3|ogg|flac|wav|cdg|lrc|kar|mid|midi|sf2)$/i.exec(f.name);
     if (f.name.charAt(0) === ".") return;
-    if (!m) { skipped.push(f.name + ": not a song file (.zip, .mp3 + .cdg, .kar, .mid or .sf2)"); return; }
+    if (!m) { skipped.push(f.name + ": not a song file (.zip, audio + .cdg or .lrc, .kar, .mid or .sf2)"); return; }
     if (f.size > MAX_FILE) { skipped.push(f.name + ": larger than 64 MB"); return; }
     var ext = m[2].toLowerCase();
     if (ext === "zip" || ext === "kar" || ext === "mid" || ext === "midi") { send_.push({ title: m[1], files: [f] }); return; }
@@ -627,8 +629,9 @@ function plan(files) {
   });
   Object.keys(pairs).forEach(function (k) {
     var p = pairs[k];
-    if (p.mp3 && p.cdg) send_.push({ title: p.title, files: [p.mp3, p.cdg] });
-    else skipped.push((p.mp3 || p.cdg).name + ": needs its " + (p.mp3 ? ".cdg" : ".mp3") + " (same name, picked together)");
+    var audio = p.mp3 || p.ogg || p.flac || p.wav, words = p.cdg || p.lrc;      /* the order the Move picks in */
+    if (audio && words) send_.push({ title: p.title, files: [audio, words] });
+    else skipped.push((audio || words).name + ": needs its " + (audio ? ".cdg or .lrc" : "audio file") + " (same name, picked together)");
   });
   return { songs: send_, skipped: skipped };
 }
@@ -807,7 +810,10 @@ function showScore(s) {
   function pts(n) { return n >= 0 ? " " + n : " didn't sing"; }
   $("sc_word").textContent = !two ? scoreWord(sc) : a === b ? "A draw!" : two[a > b ? 0 : 1] + " wins!";
   $("sc_num").textContent = String(sc);
-  $("sc_parts").textContent = (Number(s.scoreNotes) >= 0 ? "Notes, " + s.scoreLevel + " · " : "") + "In tune " + tu + "%" + (wo >= 0 ? " · Words " + wo + "%" : "");
+  var stars = Number(s.scoreStars) || 0, bonus = Number(s.scoreBonus) || 0;
+  $("sc_stars").textContent = "\u2605\u2605\u2605\u2605\u2605".slice(0, stars) + "\u2606\u2606\u2606\u2606\u2606".slice(stars);
+  $("sc_stars").setAttribute("aria-label", stars + " of 5 stars");
+  $("sc_parts").textContent = (Number(s.scoreNotes) >= 0 ? "Notes, " + s.scoreLevel + " · " : "") + "In tune " + tu + "%" + (wo >= 0 ? " · Words " + wo + "%" : "") + (bonus > 0 ? " · Line bonus +" + bonus : "");
   $("sc_best").textContent = isNew ? (best >= 0 ? "New best! (was " + best + ")" : "Your first score for this song") : "Best " + best;
   $("sc_best").className = isNew ? "new" : "";
   if (two) { $("sc_parts").textContent = two[0] + pts(a) + " · " + two[1] + pts(b); $("sc_best").textContent = ""; }

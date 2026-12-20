@@ -18,7 +18,7 @@
  *            tv {n,val} (a TV found: its place and name), cast {n,val} (LK_CAST_*, with a name or what went wrong)
  * FROM US    hello {session,presets,harmonies} / library {songs:[[id,name],..]} / words {gen,lines,notes} /
  *            state {...} on any change (breaks: [[from,to],..] ms, the long gaps in the singing; a duel has turns: [ms,..], and score a and b) / pos {gen,pos_ms,playing} every second, and on play, pause and a seek /
- *            live {cents,on,keyed,score,tune,words,notes,sung,hit,since,a,b} ten times a second at most, between live {on:1} and {on:0} /
+ *            live {cents,on,keyed,score,tune,words,notes,sung,hit,since,a,b,line,q,run,stars} ten times a second at most, between live {on:1} and {on:0} /
  *            viz {gen,hz,d}: the song's loudness, 3 bytes (bass, middle, top) 25 times a second, base64; no d = none (yet) /
  *            cast {do,n}: find, start (the nth TV of the last list), code (n is the four digits an Apple TV shows) or stop, from the Move's screen /
  *            track_ended {gen,song,who} / ack {seq,ok,id}
@@ -68,6 +68,7 @@ typedef struct {
     const char *level, *score_level;  /* how far off a note still counts */
     int      score_id, score, score_tune, score_words, score_notes, score_best, score_new;
     int      score_a, score_b;       /* a duel's two (-1: no duel, or that one didn't sing) */
+    int      score_bonus, score_stars;   /* the points in score for good lines; 0-5 */
     int      turns_n;                /* a duel: when the mic changes hands, ms (duel_turns) */
     uint32_t turns[DUEL_TURNS];
     int      breaks_n;               /* long gaps in the singing, ms: from, to (kar_breaks) */
@@ -86,6 +87,8 @@ typedef struct {
     float sung;                  /* MIDI number, as if the song played in its own key; 0 nothing */
     int hit;                     /* ... and it is the note asked for */
     uint32_t since_ms;           /* where in the song that began */
+    int line, q, run;            /* the line last judged: a count of them (16 bits), 0-100, and the good ones in a row */
+    int stars;                   /* tenths, 0-50: filling as the song goes by */
 } lk_livev;
 
 typedef struct lk_link lk_link;

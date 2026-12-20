@@ -45,6 +45,7 @@ typedef struct {
     uint32_t *line_first;       /* n_lines + 1 entries: first note of each line, then n_notes */
     char     *pool;             /* the syllables, UTF-8, NUL-terminated one after another */
     int      duet;              /* the second singer's part was left out */
+    int      whole;             /* the words' times are guesses: only the lines' are known (lrc.h) */
 } ustar_song;
 
 /* 1 if the text looks like an UltraStar file; fills h (first KB of the header is enough). */

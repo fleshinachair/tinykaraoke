@@ -38,14 +38,16 @@ What TinyKaraoke can do so far, oldest first, and then ideas for later. The idea
   - The TV page plays a tiny hidden video while casting, to keep a Chromecast's screensaver off (not yet tried on every Chromecast).
 - **0.5.0** (2026-12-20)
   - Lyrics on an Apple TV over AirPlay, from the host's page or the Move, with nothing else to install. Experimental: not yet tried on a real Apple TV.
+- **0.6.0** (2026-12-20)
+  - Stars that fill as you sing, and a bonus for good lines in a row.
+  - The TV's background lights up after a line sung well, and a new swirling one to choose.
+  - The phones' Lyrics tab shows what the TV shows, without the QR code.
+  - Songs with timed lyrics (`.lrc`), and `.ogg`, `.flac` or `.wav` audio next to a `.cdg` or `.lrc`.
 
 ## Ideas
 
 - **Schwung catalog:** install from Schwung's own module list ([pull request open](https://github.com/charlesvestal/schwung/pull/763)).
 - **Screen reader:** speak what the Move's screen shows.
-- **Other audio next to a `.cdg`:** `.ogg`, `.flac` and `.wav`. The decoders are already in.
-- **LRC lyrics:** an `.lrc` file next to any song, shown line by line.
-- **Line bonus, stars and a live rating:** more to play for than one number at the end, along the lines of [Vocaluxe](https://github.com/Vocaluxe/Vocaluxe).
 - **Duets:** the two parts in UltraStar duet files. Two singers at once needs a second mic input, which needs an experiment first.
 - **Medley and shuffle:** song snippets one after another, or random songs as background music.
 - **Guide vocals:** on or off, for songs with a separate vocal track, and muting the melody in MIDI songs.

@@ -359,6 +359,10 @@ func TestControls(t *testing.T) {
 	if s := newServer(r.s.cfg, r.dir, r.s.savePath); s.saved.Bg != "aurora" {
 		t.Fatalf("forgot the background: %q", s.saved.Bg)
 	}
+	host.want(200, "POST", "/api/bg", `{"mode":"swirl"}`)
+	if p.state().Bg != "swirl" {
+		t.Fatal("no swirl")
+	}
 	host.want(200, "POST", "/api/bg", `{"mode":"bokeh"}`)
 }
 
@@ -469,6 +473,21 @@ func TestOtherSites(t *testing.T) {
 	} {
 		if got := try(c.host, c.origin, c.ctype); got != c.code {
 			t.Errorf("%+v: %d", c, got)
+		}
+	}
+}
+
+// The phones' Lyrics tab shows the TV's page in a frame: our own pages may, others may not.
+func TestLyricsInFrame(t *testing.T) {
+	r := start(t, tempDir(t))
+	for _, p := range []string{"/", "/lyrics?phone=1"} {
+		a, err := http.Get(r.web.URL + p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.Body.Close()
+		if csp := a.Header.Get("Content-Security-Policy"); a.StatusCode != 200 || !strings.Contains(csp, "frame-ancestors 'self';") || a.Header.Get("X-Frame-Options") != "" {
+			t.Errorf("%s: %d, %q", p, a.StatusCode, csp)
 		}
 	}
 }
@@ -595,7 +614,7 @@ func TestTops(t *testing.T) {
 	d := dial(t, r.sock, "s1", "A")
 	p := r.phone()
 	scored := func(id, n int, who string) {
-		d.say(msg{"ev": "state", "gen": 1, "next_in": -1, "best": -1, "name": "A", "queue": []queued{}, "score": msg{"id": id, "score": n, "who": who}})
+		d.say(msg{"ev": "state", "gen": 1, "next_in": -1, "best": -1, "name": "A", "queue": []queued{}, "score": msg{"id": id, "score": n, "bonus": 3, "stars": 4, "who": who}})
 	}
 	tops := func() string {
 		var v struct{ Tops []top }
@@ -624,6 +643,9 @@ func TestTops(t *testing.T) {
 	d.params["echo"] = 33
 	scored(7, 70, "Lee")
 	scored(7, 70, "Lee")
+	if _, b := p.do("GET", "/api/state", ""); !strings.Contains(b, `"bonus":3,"stars":4`) {
+		t.Fatal("the stars and the bonus don't reach the pages: " + b)
+	}
 	time.Sleep(50 * time.Millisecond)
 	if !at().Equal(was) {
 		t.Fatal("written for nothing")

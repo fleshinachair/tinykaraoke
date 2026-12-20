@@ -176,7 +176,7 @@ function pollScore() {
     const raw = s.split("|"), f = raw.map(Number);
     if (f.length < 6) return;
     if (scoreSeen !== null && f[0] !== scoreSeen && f[1] >= 0) {
-        scoreCard = { score: f[1], tune: f[2], words: f[3], best: f[4], isNew: f[5] === 1, level: f[6] >= 0 ? raw[7] : "",
+        scoreCard = { score: f[1], tune: f[2], words: f[3], best: f[4], isNew: f[5] === 1, stars: f[12] || 0, level: f[6] >= 0 ? raw[7] : "",
             duel: (raw[10] || "").includes(" vs ") ? { a: f[8], b: f[9], names: raw[10].split(" vs ").map(plain) } : null };
         scoreAt = tickN;
         browsing = false;
@@ -910,14 +910,31 @@ function drawOverlay() {
 
 function scoreWord(n) { return n >= 90 ? "Superstar!" : n >= 75 ? "Great singing!" : n >= 60 ? "Nice one!" : "Keep at it!"; }
 
+/* a star, 11 x 11: full, or just its middle dot */
+const STAR = [0x020, 0x020, 0x070, 0x070, 0x7ff, 0x3fe, 0x1fc, 0x0f8, 0x1dc, 0x18c, 0x306];
+function drawStar(x, y, on) {
+    if (!on) { fill_rect(x + 4, y + 5, 3, 3, 1); return; }
+    STAR.forEach((row, j) => {
+        for (let i = 0; i < 11; i++) {
+            if (!(row >> (10 - i) & 1)) continue;
+            let n = 1;
+            while (i + n < 11 && row >> (10 - i - n) & 1) n++;
+            fill_rect(x + i, y + j, n, 1, 1);
+            i += n;
+        }
+    });
+}
+
 function drawScore() {
     const c = scoreCard, d = c.duel;
     const mid = t => Math.max(0, (W - text_width(t)) >> 1);
     const head = !d ? scoreWord(c.score) : d.a === d.b ? "A draw!" : clip(d.names[d.a > d.b ? 0 : 1], 90) + " wins!";
     print(mid(head), 1, head, 1);
-    const num = String(c.score);
-    if (useFont(BIG[0])) { print(mid(num), 13, num, 1); useFont(0); }
-    else print(mid(num), 20, num, 1);
+    const num = String(c.score), big = useFont(BIG[0]);
+    const x = Math.max(0, (W - text_width(num) - 69) >> 1), at = x + text_width(num) + 10;     /* the number, then five stars of 12 */
+    print(x, big ? 13 : 20, num, 1);
+    if (big) useFont(0);
+    for (let i = 0; i < 5; i++) drawStar(at + 12 * i, 18, i < c.stars);
     const parts = (c.level ? c.level + "  " : "") + "Tune " + c.tune + "%" + (c.words >= 0 && !c.level ? "  Words " + c.words + "%" : "");
     if (d) {
         const pts = n => n >= 0 ? " " + n : " -";

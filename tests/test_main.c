@@ -24,6 +24,7 @@
 #include "midisynth.h"
 #include "ustar.h"
 #include "ustar_cdg.h"
+#include "lrc.h"
 #include "limiter.h"
 #include "resample.h"
 #include "vocal.h"
@@ -2433,6 +2434,153 @@ static void test_duel(void)
     CHECK(ok, "no pauses at all: still %d swaps, in order", m);
 }
 
+/* a line judge fed as the engine does: 3 ms blocks, `good` seconds of each second of singing on the note */
+static int walk(kl_walk *w, const uint32_t (*ln)[2], int n, uint32_t from, uint32_t to, float good, const uint32_t *turn, kl_acc *acc, kl_sum *sum, int *q)
+{
+    int m = 0;
+    for (uint32_t t = from; t < to; t += 3) {
+        int in = 0;
+        const int side = turn && t >= *turn;
+        for (int i = 0; i < n; i++) in |= t >= ln[i][0] + 60 && t < ln[i][1] + 60;
+        if (in) { sum[side].all += 0.003f; sum[side].got += 0.003f * good; sum[side].voiced += 0.003f; sum[side].tune += 0.003f * good; sum[side].words += 0.003f; sum[side].sung += 0.003f; }
+        const int r = kl_feed(w, ln, n, t, side, sum, 1, 0.41f, acc);
+        if (r >= 0) q[m++] = r;
+    }
+    return m;
+}
+
+static void test_lines(void)
+{
+    printf("lines, bonus, stars\n");
+    static const uint32_t ln[5][2] = { { 1000, 3000 }, { 3000, 5000 }, { 9000, 11000 }, { 11200, 13000 }, { 13100, 15000 } };
+    kl_walk w = { 0 };
+    kl_acc a[2] = { { 0 } };
+    kl_sum s[2] = { { 0 } };
+    int q[8] = { 0 }, n = walk(&w, ln, 5, 0, 16000, 1.0f, NULL, a, s, q);
+    CHECK(n == 5 && q[0] == 100 && q[1] == 100 && q[4] == 100 && a[0].lines == 5 && a[0].run == 5 && fabsf(a[0].earned - 4.0f) < 1e-4f,
+          "five whole lines: %d judged, %d in a row, earned %.2f (want 1/3 + 2/3 + 3)", n, a[0].run, a[0].earned);
+    CHECK(fabsf(kl_length(ln, 5) - 9700.0f) < 0.5f && kl_progress(&w, ln, 5, 9700.0f) == 1.0f, "the song is sung");
+    n = walk(&w, ln, 5, 16000, 16100, 1.0f, NULL, a, s, q);
+    CHECK(n == 0, "nothing after the last");
+    memset(&w, 0, sizeof(w)); memset(a, 0, sizeof(a));
+    n = walk(&w, ln, 5, 0, 5500, 0.6f, NULL, a, s, q);
+    CHECK(n == 2 && abs(q[0] - 60) <= 1 && a[0].run == 0 && a[0].earned == 0.0f, "60%% of it: %d lines at %d, nothing earned", n, q[0]);
+    const float half = kl_progress(&w, ln, 5, 9700.0f);
+    CHECK(fabsf(half - 4000.0f / 9700.0f) < 0.01f, "two lines of five: %.2f through", half);
+    n = walk(&w, ln, 5, 9900, 16000, 0.9f, NULL, a, s, q);                  /* a jump into the third line */
+    CHECK(n == 2 && a[0].lines == 4 && a[0].run == 2, "a line joined partway isn't judged: %d were", n);
+    n = walk(&w, ln, 5, 0, 3500, 1.0f, NULL, a, s, q);                      /* back to the top */
+    CHECK(n == 1 && q[0] >= 99 && a[0].run == 3, "back to the top: judged afresh (%d)", n);
+    memset(&w, 0, sizeof(w)); memset(a, 0, sizeof(a));
+    const uint32_t turn = 6000;
+    n = walk(&w, ln, 5, 0, 16000, 1.0f, &turn, a, s, q);
+    CHECK(n == 5 && a[0].lines == 2 && a[1].lines == 3 && w.judged == 1, "a duel: each their own lines (%d, %d)", a[0].lines, a[1].lines);
+    /* without notes: by the key, and nobody singing is a line missed; no words coloured in, no line */
+    memset(&w, 0, sizeof(w)); memset(a, 0, sizeof(a)); memset(s, 0, sizeof(s));
+    static const uint32_t one[1][2] = { { 0, 4000 } };
+#define LINE(v, tn, wo, su) (memset(&w, 0, sizeof(w)), memset(s, 0, sizeof(s)), kl_feed(&w, one, 1, 150, 0, s, 0, 0.41f, a), \
+        s[0] = (kl_sum){ 0, 0, v, tn, wo, su }, w.last = 4390, kl_feed(&w, one, 1, 4400, 0, s, 0, 0.41f, a))
+    CHECK(LINE(4.0f, 3.9f, 4.0f, 4.0f) == 100 && LINE(4.0f, 1.64f, 4.0f, 4.0f) == 0 && LINE(0.0f, 0.0f, 4.0f, 0.0f) == 0 && LINE(0.0f, 0.0f, 0.0f, 0.0f) == -1,
+          "by the key: in tune, any old note, silence, no words");
+    CHECK(LINE(1.4f, 1.4f, 4.0f, 1.4f) == 50, "half the words that count: half a line (%d)", LINE(1.4f, 1.4f, 4.0f, 1.4f));
+#undef LINE
+    const kl_acc all = { 10, 10, 9.0f }, none = { 10, 0, 0.0f }, no = { 0, 0, 0.0f };
+    CHECK(kl_bonus(&all, 60) == 9 && kl_bonus(&all, 100) == 0 && kl_bonus(&none, 80) == 0 && kl_bonus(&no, 80) == 0 && kl_bonus(&all, -1) == 0, "the bonus: %d on 60", kl_bonus(&all, 60));
+    for (int p = 0; p <= 100; p++) if (p + kl_bonus(&all, p) > 100 || kl_bonus(&all, p) < 0) CHECK(0, "bonus past 100 at %d", p);
+    CHECK(kl_stars10(0) == 0 && kl_stars10(19.9f) == 9 && kl_stars10(20) == 10 && kl_stars10(59) == 29 && kl_stars10(60) == 30 && kl_stars10(75) == 40 && kl_stars10(89.9f) == 49 &&
+          kl_stars10(90) == 50 && kl_stars10(100) == 50, "stars at 20, 40, 60, 75 and 90");
+    /* a disc's scraps: short pieces close together are one line, a pause parts them */
+    static const uint32_t sa[7] = { 1000, 2000, 3000, 8000, 9000, 20000, 24100 }, sb[7] = { 1800, 2700, 5000, 8500, 12000, 24000, 28000 };
+    uint32_t out[7][2];
+    n = kl_merge(sa, sb, 7, out);
+    CHECK(n == 4 && out[0][0] == 1000 && out[0][1] == 5000 && out[1][0] == 8000 && out[1][1] == 12000 && out[2][1] == 24000, "seven scraps make four lines (%d: %u-%u, %u-%u)", n, out[0][0], out[0][1], out[1][0], out[1][1]);
+}
+
+static int lrc_says(const char *text, const char *stem, char *out, size_t cap)           /* "t0-t1 words/..." a line; its "whole" */
+{
+    char err[80] = "";
+    ustar_song *u = lrc_parse((const uint8_t *)text, strlen(text), stem, err, sizeof(err));
+    out[0] = '\0';
+    if (!u) { snprintf(out, cap, "! %s", err); return -1; }
+    size_t n = (size_t)snprintf(out, cap, "%s|%s", u->hdr.artist, u->hdr.title);
+    for (int l = 0; l < u->n_lines; l++) {
+        const uint32_t a = u->line_first[l], b = u->line_first[l + 1];
+        n += (size_t)snprintf(out + n, cap - n, "|%u-%u ", u->notes[a].t0, u->notes[b - 1].t1);
+        for (uint32_t i = a; i < b && n < cap; i++) n += (size_t)snprintf(out + n, cap - n, "%s%s", i > a ? "/" : "", ustar_text(u, &u->notes[i]));
+        for (uint32_t i = a + 1; i < b; i++) CHECK(u->notes[i].t0 >= u->notes[i - 1].t0 && u->notes[i].t1 > u->notes[i].t0, "words in order");
+    }
+    const int whole = u->whole;
+    ustar_free(u);
+    return whole;
+}
+
+static void test_lrc(void)
+{
+    printf("lrc\n");
+    char o[2048];
+    int w = lrc_says("\xEF\xBB\xBF[ar: The Band ]\r\n[ti:A Song]\r\n[al:x]\r\n\r\n[00:10.00]one two\r\n[00:12.00]three\r\n[00:14.00]\r\n[01:00.5]last one here\r\n", "file", o, sizeof(o));
+    CHECK(w == 1 && !strcmp(o, "The Band|A Song|10000-11840 one /two|12000-13840 three|60500-62105 last /one /here"), "lines, an empty one ending the one before: %s", o);
+    lrc_says("[00:05]b\n[00:01:50][00:09.250]a\n[00:05.00]translated\n[00:20.00]\xE2\x99\xAA\n[99:00.00] - \n", "Ann - Her Song", o, sizeof(o));
+    CHECK(!strcmp(o, "Ann|Her Song|1500-3060 a|5000-6560 b|9250-10810 a"), "repeats in order, no translations or note signs, named by the file: %s", o);
+    lrc_says("[offset:+500]\n[00:10.00]sooner\n[00:00.20]at once\n", "x", o, sizeof(o));
+    CHECK(has(o, "|0-1560 at /once|9500-"), "the offset brings words forward: %s", o);
+    w = lrc_says("[offset:-100]\n[00:30.00]<00:30.00>Word <00:30.40>by <00:31.00>word\n[00:33.00]", "x", o, sizeof(o));
+    CHECK(w == 0 && !strcmp(o, "|x|30100-31660 Word /by /word"), "words with their own times: %s", o);
+    lrc_says("[00:01.00]this is one very long line of words that could never fit across a little screen at all\n[00:09.00]x", "x", o, sizeof(o));
+    CHECK(has(o, "|1000-") && strchr(strchr(strchr(o, '|') + 1, '|') + 1, '|') && has(o, "-8360 "), "a long line is cut in two: %s", o);
+    CHECK(lrc_says("just words\n[ar:x]\n[12]\n[1:2:3:4]no\n", "x", o, sizeof(o)) == -1 && has(o, "no timed lines"), "no times: %s", o);
+    CHECK(lrc_says("[00:01.00]caf\xE9", "x", o, sizeof(o)) == 1 && has(o, "caf\xC3\xA9"), "Windows-1252: %s", o);
+    static char big[70000];                                                  /* junk of every kind: refused or read, never a crash */
+    unsigned r = 5;
+    for (int k = 0; k < 300; k++) {
+        size_t n = 0;
+        while (n + 16 < sizeof(big) / (k < 290 ? 100 : 1)) {
+            static const char *const bit[] = { "[00:01.00]", "[", "]", "<00:02.00>", "<", ">", "a ", "\n", ":", "9", "[offset:-99999999999]", "\xE2\x99", " ", "[00:00.00]", "word", "[99:59.999]" };
+            r = r * 1103515245u + 12345u;
+            const char *b = bit[r >> 16 & 15];
+            if (n + strlen(b) + 1 >= sizeof(big)) break;
+            memcpy(big + n, b, strlen(b));
+            n += strlen(b);
+        }
+        big[n] = '\0';
+        char err[80];
+        ustar_song *u = lrc_parse((const uint8_t *)big, n, "x", err, sizeof(err));
+        CHECK(!u || (u->n_notes > 0 && u->n_lines > 0 && u->line_first[u->n_lines] == (uint32_t)u->n_notes), "junk %d", k);
+        if (u && k % 50 == 0) { size_t l; free(ustar_make_cdg(u, &l)); }
+        ustar_free(u);
+    }
+
+    /* the library and the engine: an Ogg, a FLAC and a WAV with a .lrc or .cdg, loose and zipped */
+    const char *dirs[] = { "tests/fixtures/lrc" };
+    kar_library *lib = kar_library_scan(dirs, 1);
+    static const char *const want[] = { "Fixture - Both", "Fixture - Flac Disc", "Fixture - Ogg Words", "Fixture - Zipped Wav" };
+    CHECK(lib && lib->count == 4 && lib->skipped_mp3 == 1, "four songs (%d), one .lrc without times (%d)", lib ? lib->count : -1, lib ? lib->skipped_mp3 : -1);
+    for (int i = 0; lib && i < lib->count && i < 4; i++) {
+        uint8_t *a, *g;
+        size_t al, gl;
+        char err[80] = "";
+        kar_extra x;
+        CHECK(!strcmp(lib->e[i].name, want[i]), "song %d is '%s' (want '%s')", i, lib->e[i].name, want[i]);
+        const int rc = kar_song_files_words(&lib->e[i], &a, &al, &g, &gl, &x, err, sizeof(err));
+        CHECK(rc == 0 && al > 1000 && gl >= 300 * 24, "'%s' loads: %s", want[i], err);
+        if (rc) continue;
+        const int text = i >= 2;
+        CHECK(text ? x.n_lines == 2 && x.words && !strcmp(x.words, "[[500,1420,[[500,1420,\"one two\"]]],[1500,2880,[[1500,2880,\"three four\"]]]]") : !x.words, "'%s': its words: %s", want[i], x.words ? x.words : "pictures");
+        CHECK(!x.notes, "and no tune");
+        kar_extra_free(&x);
+        free(a);
+        free(g);
+    }
+    kar_library_free(lib);
+    mkdir_p("build/lrc");
+    kar_t *k = kar_create("build/lrc", "tests/fixtures/lrc", 0);
+    drain(k);
+    rt_set(k, "cue", "2");
+    drain(k);
+    CHECK(fabsf(status_f(k, 3) - 3.0f) < 0.1f, "the Ogg plays: %.2f s", status_f(k, 3));
+    kar_destroy(k);
+}
+
 static void test_notes(void)
 {
     printf("notes\n");
@@ -2515,9 +2663,13 @@ static void test_notes(void)
     CHECK(rt_get(k, "state", o, sizeof(o)) > 0 && has(o, "\"hasNotes\":\"1\"") && has(o, "\"level\":\"Medium\""), "state: it has notes");
     rt_set(k, "transport", "play");
     sing_tune(k, c, 12, 0.0, 0.0);
-    CHECK(notes_of(k, r, lv) == 0 && r[0] == 1 && r[6] >= 95 && r[1] == r[6] && r[4] == -1 && r[5] == 1 && !strcmp(lv, "Medium"),
+    CHECK(notes_of(k, r, lv) == 0 && r[0] == 1 && r[6] >= 95 && r[1] >= r[6] && r[1] <= 100 && r[4] == -1 && r[5] == 1 && !strcmp(lv, "Medium"),
           "sung right: notes %d, score %d, at %s", r[6], r[1], lv);
     printf("  sung right: notes %d\n", r[6]);
+    {
+        int bonus = -1, stars = -1;
+        CHECK(rt_get(k, "score", o, sizeof(o)) > 0 && sscanf(o, "%*d|%*d|%*d|%*d|%*d|%*d|%*d|%*[^|]|%*d|%*d||%d|%d", &bonus, &stars) == 2 && bonus == r[1] - r[6] && stars == 5, "five stars: %s", o);
+    }
     const int medium = r[1];
     drain(k);
     rt_set(k, "transport", "play");
@@ -3003,12 +3155,12 @@ static void test_link(void)
 
     /* the TV page's meter: only while asked for, at most ten a second, and nothing when nothing moves */
     {
-        const lk_livev v = { 1, -23, 1, 87, 91, -1, 78, 64, 100, 57.25f, 1, 61234 }, off = { 0, 55, 0, -1, -1, -1, -1, -1, -1, 0.0f, 0, 61300 };
+        const lk_livev v = { 1, -23, 1, 87, 91, -1, 78, 64, 100, 57.25f, 1, 61234, 12, 83, 4, 37 }, off = { 0, 55, 0, -1, -1, -1, -1, -1, -1, 0.0f, 0, 61300, 12, 83, 4, 37 };
         lk_link *l = kar_debug_link(k);
         lk_live(l, &v);
         CHECK(!lk_live_on(l) && link_says(k)[0] == '\0', "no meter unasked: %s", g_link_out);
         lk_feed(l, "{\"cmd\":\"live\",\"on\":1}");
-        CHECK(lk_live_on(l) && strcmp(link_says(k), "{\"ev\":\"live\",\"on\":1,\"cents\":-23,\"keyed\":1,\"score\":87,\"tune\":91,\"words\":-1,\"notes\":78,\"a\":64,\"b\":100,\"sung\":57.25,\"hit\":1,\"since\":61234}\n") == 0, "the meter: %s", g_link_out);
+        CHECK(lk_live_on(l) && strcmp(link_says(k), "{\"ev\":\"live\",\"on\":1,\"cents\":-23,\"keyed\":1,\"score\":87,\"tune\":91,\"words\":-1,\"notes\":78,\"a\":64,\"b\":100,\"sung\":57.25,\"hit\":1,\"since\":61234,\"line\":12,\"q\":83,\"run\":4,\"stars\":37}\n") == 0, "the meter: %s", g_link_out);
         g_link_ms += 100.0;
         CHECK(link_says(k)[0] == '\0', "the same again: %s", g_link_out);
         lk_live(l, &v);
@@ -3289,9 +3441,11 @@ int main(int argc, char **argv)
         test_queue();
         test_ustar();
         test_midi();
+        test_lrc();
     }
     GROUP("notes") {
         test_duel();
+        test_lines();
         test_notes();
         test_speaker_auto();
     }

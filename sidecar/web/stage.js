@@ -3,9 +3,11 @@
 "use strict";
 (function () {
   var $ = function (id) { return document.getElementById(id); };
+  var phone = /[?&]phone=/.test(location.search);     // on a phone that has joined already: no QR code
+  document.body.classList.toggle("phone", phone);
   var view = new LyricView($("lyricbox"));
   var st = null, seen = null, gen = -1, card = 0;   // the last score's id; the song whose score card is up
-  var live = null, gauge = new KeyGauge(), sang = -1e9, said = -1e9, lane = null, shown = "";
+  var live = null, gauge = new KeyGauge(), lines = null, run = 0, sang = -1e9, said = -1e9, lane = null, shown = "";
   view.onNotes = function (notes, lines) { lane = notes ? new NoteLane(notes, lines) : null; view.line = -2; drawLive(); };
 
   var amb = new Ambient($("st_bg")), vizRev = -1;
@@ -13,6 +15,15 @@
     fetch("/api/viz").then(function (r) { return r.json(); }).then(function (j) {
       amb.setProfile(st && j.gen === st.now.gen ? vizDecode(j) : null);
     }).catch(function () {});
+  }
+
+  // a line is over and the Move has judged it (q, 0-100): a good one lights up the background, and says so among the notes
+  function lineOver(l) {
+    var ms = view.head.now(performance.now());
+    run = l.run;
+    amb.cheer(cheerOf(l.q), duel ? duelAt(st.turns || [], ms - 600).side : -1);
+    if (lane) lane.say(praise(l.q) && praise(l.q) + (run >= 3 && l.q >= 75 ? " \u00d7" + run : ""), ms);
+    said = -1e9;
   }
 
   var duel = null, dsay = "";                        // the two singers' names, when they pass the mic; what the banner says
@@ -36,9 +47,10 @@
       $("k_who").textContent = !two ? c.who || "Your score" : c.a === c.b ? "A draw!" : two[c.a > c.b ? 0 : 1] + " wins!";
       $("k_who").setAttribute("data-side", !two || c.a === c.b ? "" : c.a > c.b ? 0 : 1);
       $("k_pts").textContent = c.score;
+      setStars($("k_stars"), 10 * (c.stars || 0));
       $("k_say").textContent = two ? two[0] + " " + duelPts(c.a) + "  \u00b7  " + two[1] + " " + duelPts(c.b) : c["new"] ? (c.best >= 0 ? "New best for this song! It was " + c.best : "The first score for this song" + (c.notes >= 0 ? " at " + c.level : ""))
         : "Best for this song: " + c.best;
-      $("k_stats").textContent = join([c.notes >= 0 ? "Scoring: " + c.level : ""].concat(two ? [] : [part(c.tune, "In tune"), part(c.words, "Words sung")]));
+      $("k_stats").textContent = join([c.notes >= 0 ? "Scoring: " + c.level : ""].concat(two ? [] : [part(c.tune, "In tune"), part(c.words, "Words sung")], c.bonus > 0 ? ["Line bonus +" + c.bonus] : []));
     }
     $("k_tops").hidden = mine ? tops.length < 2 : !tops.length;
     $("k_list").textContent = "";
@@ -95,7 +107,8 @@
     else if (sc >= 0) {
       $("st_score").hidden = false;
       $("st_pts").textContent = sc;
-      $("st_beat").textContent = st.now.best >= 0 ? (sc > st.now.best ? "beating the best, " : "best ") + st.now.best : "score so far";
+      setStars($("st_stars"), live.stars || 0);
+      $("st_beat").textContent = run >= 3 ? run + " good lines in a row!" : st.now.best >= 0 ? (sc > st.now.best ? "beating the best, " : "best ") + st.now.best : "score so far";
     }
     $("m_stats").textContent = live ? join([lane ? part(live.notes, "Notes") : "", part(live.tune, "In tune"), part(live.words, "Words")]) : "";
   }
@@ -125,7 +138,7 @@
       if (seen !== null && s.score.id !== seen && s.score.id) card = n.gen;
       seen = s.score.id;
       if (n.playing) card = 0;
-      if (n.gen !== gen) { gen = n.gen; gauge = new KeyGauge(); sang = said = -1e9; }    // a new singer starts afresh
+      if (n.gen !== gen) { gen = n.gen; gauge = new KeyGauge(); run = 0; sang = said = -1e9; }    // a new singer starts afresh
       if (!s.connected) live = null;
       var two = on && duelOf(n.who);
       if (String(two) !== String(duel)) {
@@ -141,7 +154,7 @@
       else if (q.length) $("st_next").append(row("when", n.next_in >= 0 ? "Next in " + n.next_in + " s" : "Next"), row("who", q[0].who), row("song", q[0].name),
         row("more", q.length > 1 ? "+ " + (q.length - 1) + " more" : ""));
       else $("st_next").textContent = "Nobody is waiting: pick a song!";
-      if (s.url !== shown) {
+      if (!phone && s.url !== shown) {
         shown = drawQR($("j_qr"), s.url) && drawQR($("i_qr"), s.url) ? s.url : "";
         $("j_url").textContent = $("i_url").textContent = shown.replace("http://", "");
       }
@@ -150,7 +163,14 @@
       view.state(s);
     },
     pos: function (p) { view.head.set(p, performance.now()); },
-    live: function (l) { live = l; if (lane) lane.live(l); drawLive(); }
+    live: function (l) {
+      var news = lines !== null && l.line !== lines;
+      live = l;
+      lines = l.line;
+      if (lane) lane.live(l);
+      if (news && st && st.now.playing) lineOver(l);
+      drawLive();
+    }
   });
   // A Chromecast starts its screensaver when it thinks nothing is playing, and a web page plays nothing. The cast
   // address has ?tv=, and there a 2 px video of a canvas, muted and looping on its own, is something playing (and a screen wake lock where the TV has one).

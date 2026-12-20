@@ -52,15 +52,16 @@ const (
 	bgOff    = "off"
 	bgAurora = "aurora"
 	bgBokeh  = "bokeh"
+	bgSwirl  = "swirl"
 )
 
-func validBg(m string) bool { return m == bgOff || m == bgAurora || m == bgBokeh }
+func validBg(m string) bool { return m == bgOff || m == bgAurora || m == bgBokeh || m == bgSwirl }
 
 type savedState struct {
 	Boot    string   `json:"boot"`    // the Move's, then: /tmp is on its disk, and last week's queue is nobody's
 	Session string   `json:"session"` // the module's, when the queue was as below
 	Lock    bool     `json:"lock"`    // only the host has the controls: so until a host says otherwise
-	Bg      string   `json:"bg"`      // the TV's background: off, aurora or bokeh
+	Bg      string   `json:"bg"`      // the TV's background: off, aurora, bokeh or swirl
 	Queue   []queued `json:"queue"`
 	Tops    []top    `json:"tops"`
 }
@@ -338,7 +339,7 @@ func (s *server) guard(next http.Handler) http.Handler {
 		h := w.Header()
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "no-referrer")
-		h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+		h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; frame-ancestors 'self'; base-uri 'none'; form-action 'self'")
 		next.ServeHTTP(w, r)
 	})
 }

@@ -1,6 +1,7 @@
 /* Copyright (c) 2026 Mathew Taylor — Licensed under GPL-3.0-only */
 #include "library.h"
 #include "miniz.h"
+#include "lrc.h"
 #include "midikar.h"
 #include "ustar.h"
 #include "ustar_cdg.h"
@@ -79,6 +80,37 @@ static int join(char *out, size_t cap, const char *dir, const char *name)
 {
     int n = snprintf(out, cap, "%s/%s", dir, name);
     return n > 0 && (size_t)n < cap;
+}
+
+static const char *const k_audio_ext[] = { ".mp3", ".ogg", ".flac", ".wav" };
+#define N_AUDIO_EXT 4
+/* which of them the file is, or -1 */
+static int audio_ext(const char *name)
+{
+    for (int x = 0; x < N_AUDIO_EXT; x++) if (kar_has_ext(name, k_audio_ext[x])) return x;
+    return -1;
+}
+
+/* the one of the n names called `stem` and ending in ext, or -1 */
+static int find_name(char **names, int n, const char *stem, const char *ext)
+{
+    char other[KAR_NAME_MAX * 2];
+    for (int j = 0; j < n; j++) {
+        if (!kar_has_ext(names[j], ext)) continue;
+        stem_of(names[j], other, sizeof(other));
+        if (kar_strcasecmp(stem, other) == 0) return j;
+    }
+    return -1;
+}
+
+static int lrc_ok(const char *path)
+{
+    uint8_t *b;
+    size_t n;
+    if (kar_read_file(path, &b, &n, LRC_MAX_FILE) != 0) return 0;
+    const int ok = lrc_is(b, n);
+    free(b);
+    return ok;
 }
 
 /* An UltraStar chart names[ti]: add it if its audio is in the folder. Returns the audio's index, or -1. */
@@ -184,10 +216,11 @@ static void scan_dir(scan_t *s, const char *dir, int depth)
     /* UltraStar charts first: the audio they name is theirs, not a loose .mp3 missing its .cdg */
     char *claimed = calloc((size_t)(nn ? nn : 1), 1);
     char path[KAR_PATH_MAX];
+    int charts = 0;
     for (int i = 0; i < nn && claimed; i++) {
         if (!kar_has_ext(names[i], ".txt")) continue;
         const int au = scan_ustar(s, dir, names, nn, i);
-        if (au >= 0) claimed[au] = 1;
+        if (au >= 0) { claimed[au] = 1; charts++; }
     }
     for (int i = 0; i < nn; i++) {
         const char *nm = names[i];
@@ -207,16 +240,20 @@ static void scan_dir(scan_t *s, const char *dir, int depth)
             snprintf(e->path, sizeof(e->path), "%s", path);
         } else if (kar_has_ext(nm, ".kar") || kar_has_ext(nm, ".mid") || kar_has_ext(nm, ".midi")) {
             scan_midi(s, path, nm, st.st_size);
-        } else if (kar_has_ext(nm, ".mp3")) {
-            char stem[KAR_NAME_MAX * 2], other[KAR_NAME_MAX * 2];
+        } else if (audio_ext(nm) >= 0) {
+            char stem[KAR_NAME_MAX * 2], lpath[KAR_PATH_MAX];
+            const int x = audio_ext(nm);
+            int twin = 0;                            /* the same song as an .mp3 too: that one is the song */
             stem_of(nm, stem, sizeof(stem));
-            int found = -1;
-            for (int j = 0; j < nn && found < 0; j++) {
-                if (!kar_has_ext(names[j], ".cdg")) continue;
-                stem_of(names[j], other, sizeof(other));
-                if (kar_strcasecmp(stem, other) == 0) found = j;
+            for (int y = 0; y < x && !twin; y++) twin = find_name(names, nn, stem, k_audio_ext[y]) >= 0;
+            if (twin) continue;
+            int found = find_name(names, nn, stem, ".cdg");
+            if (found < 0 && (!claimed || !claimed[i])) {
+                found = find_name(names, nn, stem, ".lrc");
+                if (found >= 0 && (!join(lpath, sizeof(lpath), dir, names[found]) || !lrc_ok(lpath))) found = -1;
             }
-            if (found < 0) { if (!claimed || !claimed[i]) s->skipped++; continue; }
+            /* beside a chart other audio is likely its instrumental or vocals */
+            if (found < 0) { if ((!claimed || !claimed[i]) && (!x || !charts)) s->skipped++; continue; }
             kar_entry *e = push_entry(s);
             if (!e) break;
             e->kind = KAR_KIND_LOOSE;
@@ -373,13 +410,48 @@ static int zip_extract(mz_zip_archive *z, int idx, uint8_t **out, size_t *len)
 /* The CD+G for an UltraStar chart (and what's wrong with it, if it can't be used). */
 static char *words_json(const ustar_song *u);
 
+static void take_words(kar_extra *x, const ustar_song *u)
+{
+    x->words = words_json(u);
+    x->lines = malloc((size_t)(u->n_lines ? u->n_lines : 1) * sizeof(*x->lines));
+    for (int l = 0; l < u->n_lines && x->lines; l++) {
+        const uint32_t a = u->line_first[l], b = u->line_first[l + 1];
+        if (b <= a) continue;
+        x->lines[x->n_lines][0] = u->notes[a].t0;
+        x->lines[x->n_lines++][1] = u->notes[b - 1].t1 > u->notes[a].t0 ? u->notes[b - 1].t1 : u->notes[a].t0;
+    }
+}
+
+void kar_extra_free(kar_extra *x)
+{
+    free(x->words);
+    free(x->notes);
+    free(x->lines);
+    memset(x, 0, sizeof(*x));
+}
+
+/* The CD+G for a .lrc; path: the song's, whose name says what the text doesn't. */
+static const char *base_of(const char *path);
+static int lrc_cdg_of(const char *path, const uint8_t *txt, size_t len, uint8_t **cdg, size_t *cdg_len, kar_extra *x, char *err, int errlen)
+{
+    char stem[KAR_NAME_MAX];
+    stem_of(base_of(path), stem, sizeof(stem));
+    ustar_song *u = lrc_parse(txt, len, stem, err, errlen);
+    if (!u) return -1;
+    *cdg = ustar_make_cdg(u, cdg_len);
+    if (*cdg && x) take_words(x, u);
+    ustar_free(u);
+    if (!*cdg) { set_err(err, errlen, "can't make lyrics from the .lrc"); return -1; }
+    return 0;
+}
+
 static int ustar_cdg_of(const uint8_t *txt, size_t txt_len, uint8_t **cdg, size_t *cdg_len, kar_extra *x, char *err, int errlen)
 {
     char why[80] = "";
     ustar_song *u = ustar_parse(txt, txt_len, why, sizeof(why));
     if (!u) { set_err(err, errlen, why[0] ? why : "can't read the chart"); return -1; }
     *cdg = ustar_make_cdg(u, cdg_len);
-    if (*cdg && x) { x->words = words_json(u); x->notes = kn_from_ustar(u, &x->n_notes); }
+    if (*cdg && x) { take_words(x, u); x->notes = kn_from_ustar(u, &x->n_notes); }
     ustar_free(u);
     if (!*cdg) { set_err(err, errlen, "can't make lyrics from the chart"); return -1; }
     return 0;
@@ -462,7 +534,7 @@ static int midi_cdg_of(const char *path, const uint8_t *buf, size_t len, uint8_t
         if (!m->lyrics->hdr.title[0]) snprintf(m->lyrics->hdr.title, sizeof(m->lyrics->hdr.title), "%.95s", stem);
     }
     *cdg = ustar_make_cdg(m->lyrics, cdg_len);
-    if (*cdg && x) { x->words = words_json(m->lyrics); x->notes = kn_from_midi(m, &x->n_notes); }
+    if (*cdg && x) { take_words(x, m->lyrics); x->notes = kn_from_midi(m, &x->n_notes); }
     mk_free(m);
     if (!*cdg) { set_err(err, errlen, "can't make lyrics from the MIDI file"); return -1; }
     return 0;
@@ -518,6 +590,7 @@ static int song_zip(const kar_entry *e, uint8_t **mp3, size_t *mp3_len,
     int n = (int)mz_zip_reader_get_num_files(&z);
     int i_mp3 = -1, i_cdg = -1;
     char stem_mp3[512] = "", stem_cdg[512];
+    int best = N_AUDIO_EXT, match = 0;
     for (int i = 0; i < n; i++) {
         char nm[512];
         if (mz_zip_reader_is_file_a_directory(&z, (mz_uint)i)) continue;
@@ -526,34 +599,44 @@ static int song_zip(const kar_entry *e, uint8_t **mp3, size_t *mp3_len,
         base = base ? base + 1 : nm;
         if (base[0] == '.') continue;                         /* __MACOSX/._song.mp3 and friends */
         if (strncmp(nm, "__MACOSX/", 9) == 0) continue;
-        if (i_mp3 < 0 && kar_has_ext(base, ".mp3")) { i_mp3 = i; stem_of(base, stem_mp3, sizeof(stem_mp3)); }
+        const int x = audio_ext(base);
+        if (x >= 0 && x < best) { best = x; i_mp3 = i; stem_of(base, stem_mp3, sizeof(stem_mp3)); }     /* an .mp3 before the others */
     }
+    int lrc = 0;
+    for (int pass = 0; pass < 2 && i_cdg < 0; pass++)         /* a .cdg before a .lrc */
     for (int i = 0; i < n; i++) {
         char nm[512];
         if (mz_zip_reader_is_file_a_directory(&z, (mz_uint)i)) continue;
         mz_zip_reader_get_filename(&z, (mz_uint)i, nm, sizeof(nm));
         const char *base = strrchr(nm, '/');
         base = base ? base + 1 : nm;
-        if (base[0] == '.' || strncmp(nm, "__MACOSX/", 9) == 0 || !kar_has_ext(base, ".cdg")) continue;
+        if (base[0] == '.' || strncmp(nm, "__MACOSX/", 9) == 0 || !kar_has_ext(base, pass ? ".lrc" : ".cdg")) continue;
         stem_of(base, stem_cdg, sizeof(stem_cdg));
-        if (i_cdg < 0 || kar_strcasecmp(stem_cdg, stem_mp3) == 0) i_cdg = i;   /* prefer the matching name */
+        const int same = kar_strcasecmp(stem_cdg, stem_mp3) == 0;
+        if (i_cdg < 0 || (same && !match)) { i_cdg = i; match = same; lrc = pass; }   /* prefer the matching name */
     }
     int rc = 0;
     *mp3 = *cdg = NULL;
-    if (i_mp3 < 0) { set_err(err, errlen, "no .mp3 in the .zip"); rc = -1; }
-    else if (i_cdg < 0) { set_err(err, errlen, "no .cdg in the .zip"); rc = -1; }
+    if (i_mp3 < 0) { set_err(err, errlen, "no audio in the .zip"); rc = -1; }
+    else if (i_cdg < 0) { set_err(err, errlen, "no .cdg or .lrc in the .zip"); rc = -1; }
     else if (zip_extract(&z, i_mp3, mp3, mp3_len) != 0 || zip_extract(&z, i_cdg, cdg, cdg_len) != 0) {
         set_err(err, errlen, "can't unpack the .zip");
         free(*mp3);
         *mp3 = NULL;
         rc = -1;
+    } else if (lrc) {
+        uint8_t *txt = *cdg;
+        *cdg = NULL;
+        rc = lrc_cdg_of(e->path, txt, *cdg_len, cdg, cdg_len, x, err, errlen);
+        free(txt);
+        if (rc != 0) { free(*mp3); *mp3 = NULL; }
     }
     mz_zip_reader_end(&z);
     free(zbuf);
     return rc;
 }
 
-/* the lyrics as text, for the phones: [[t0,t1,[[t0,t1,"syl"],..]],..] */
+/* the lyrics as text, for the phones: [[t0,t1,[[t0,t1,"syl"],..]],..] (a line whose words' times are guesses is one piece) */
 static char *words_json(const ustar_song *u)
 {
     size_t cap = 64, n = 0;
@@ -566,11 +649,12 @@ static char *words_json(const ustar_song *u)
         const int a = (int)u->line_first[l], b = (int)u->line_first[l + 1];
         if (b <= a) continue;
         n += (size_t)snprintf(o + n, cap - n, "%s[%u,%u,[", some++ ? "," : "", (unsigned)u->notes[a].t0, (unsigned)u->notes[b - 1].t1);
+        if (u->whole) n += (size_t)snprintf(o + n, cap - n, "[%u,%u,\"", (unsigned)u->notes[a].t0, (unsigned)u->notes[b - 1].t1);
         for (int i = a; i < b; i++) {
-            n += (size_t)snprintf(o + n, cap - n, "%s[%u,%u,\"", i > a ? "," : "", (unsigned)u->notes[i].t0, (unsigned)u->notes[i].t1);
+            if (!u->whole) n += (size_t)snprintf(o + n, cap - n, "%s[%u,%u,\"", i > a ? "," : "", (unsigned)u->notes[i].t0, (unsigned)u->notes[i].t1);
             const int w = kar_json_escape(o + n, (int)(cap - n), ustar_text(u, &u->notes[i]));
             if (w > 0) n += (size_t)w;
-            n += (size_t)snprintf(o + n, cap - n, "\"]");
+            if (!u->whole || i == b - 1) n += (size_t)snprintf(o + n, cap - n, "\"]");
         }
         n += (size_t)snprintf(o + n, cap - n, "]]");
     }
@@ -603,7 +687,16 @@ static int song_files(const kar_entry *e, uint8_t **mp3, size_t *mp3_len, uint8_
         }
         return 0;
     }
-    if (kar_read_file(e->path, mp3, mp3_len, KAR_MAX_FILE) != 0) { set_err(err, errlen, "can't read the .mp3"); return -1; }
+    if (kar_read_file(e->path, mp3, mp3_len, KAR_MAX_FILE) != 0) { set_err(err, errlen, "can't read the audio file"); return -1; }
+    if (kar_has_ext(e->cdg_path, ".lrc")) {
+        uint8_t *txt;
+        size_t n;
+        int rc = kar_read_file(e->cdg_path, &txt, &n, LRC_MAX_FILE);
+        if (rc != 0) set_err(err, errlen, "can't read the .lrc");
+        else { rc = lrc_cdg_of(e->path, txt, n, cdg, cdg_len, x, err, errlen); free(txt); }
+        if (rc != 0) { free(*mp3); *mp3 = NULL; }
+        return rc;
+    }
     if (kar_read_file(e->cdg_path, cdg, cdg_len, KAR_MAX_FILE) != 0) {
         free(*mp3);
         *mp3 = NULL;
@@ -618,7 +711,7 @@ int kar_song_files_words(const kar_entry *e, uint8_t **mp3, size_t *mp3_len, uin
 {
     if (x) memset(x, 0, sizeof(*x));
     const int rc = song_files(e, mp3, mp3_len, cdg, cdg_len, x, err, errlen);
-    if (rc != 0 && x) { free(x->words); free(x->notes); memset(x, 0, sizeof(*x)); }
+    if (rc != 0 && x) kar_extra_free(x);
     return rc;
 }
 

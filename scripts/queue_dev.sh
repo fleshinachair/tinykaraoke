@@ -19,7 +19,7 @@ case "$(uname -s)" in MINGW*|MSYS*) LIBS+=(-lws2_32); EXE=.exe ;; esac
 
 (cd "$ROOT/sidecar" && "$GO" build -o "$DEV/tinykaraoke-queue$EXE" .) & B1=$!
 "${ZIG:-zig}" cc -O2 -std=c11 -w -I"$ROOT/src/dsp" -I"$ROOT/src/tv" -I"$ROOT/src/third_party" \
-    "$ROOT"/src/dsp/{engine,vocal,limiter,resample,library,decoder,midikar,midisynth,ustar,ustar_cdg,notes,duel,cdg,speaker,bleed,blend,keyfind,shift,viz,link}.c \
+    "$ROOT"/src/dsp/{engine,vocal,limiter,resample,library,decoder,midikar,midisynth,ustar,ustar_cdg,notes,lines,lrc,duel,cdg,speaker,bleed,blend,keyfind,shift,viz,link}.c \
     "$ROOT"/src/tv/{cher,psola,verb,daft}.c "$ROOT"/src/third_party/{third_party,third_party_tsf}.c "$ROOT/tests/queue_host.c" \
     -o "$DEV/queue_host$EXE" "${LIBS[@]}" & B2=$!
 wait "$B1"; wait "$B2"

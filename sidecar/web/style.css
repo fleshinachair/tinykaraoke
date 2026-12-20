@@ -65,6 +65,13 @@ main > section { padding-top:14px; }
 #lyricbox canvas { position:absolute; top:0; left:0; width:100%; height:100%; object-fit:contain; }
 .ly_note { position:absolute; top:0; left:0; width:100%; height:100%; display:grid; place-items:center; padding:20px; color:var(--dim); text-align:center; }
 
+/* the Lyrics tab: the TV's page fills what the tabs and the host's buttons leave, and says itself who sings what */
+.on_lyrics #now { display:none; }
+.on_lyrics #hostbar { margin-top:14px; }
+#t_lyrics { scroll-margin-top:62px; }
+#t_lyrics iframe { display:block; width:100%; height:calc(100vh - 124px); height:calc(100dvh - 124px - env(safe-area-inset-bottom)); border:0; border-radius:16px; background:#0b0a10; }
+#t_lyrics .hint { display:flex; justify-content:space-between; gap:12px; }
+
 #controls { min-width:0; margin:0; padding:0; border:0; display:grid; gap:18px; }
 #controls:disabled { opacity:.5; }
 #c_locked { margin-bottom:14px; color:var(--cyan); }
@@ -96,7 +103,9 @@ dialog .row button { flex:1; }
 .stage #lyricbox { height:100%; border-radius:0; background:none; }
 /* the QR code floats in the corner (--qr: its room): the lyrics keep clear of it on both sides, so they stay centred */
 .stage { --qr:23vh; }
-.stage .ly_roll { padding:0 var(--qr); }
+.stage .phone { --qr:0px; }
+.stage .phone #st_join { display:none; }
+.stage .ly_roll { padding:0 max(16px, var(--qr)); }
 .stage .ly_roll p { font-size:clamp(28px, min(5.4vw, 9.6vh), 110px); line-height:1.15; padding:.2em 0; }
 .stage header { display:flex; gap:1em; align-items:center; justify-content:space-between; padding:.6em 1.2em; }
 #st_lane { flex:0 0 auto; width:100%; height:24vh; }
@@ -110,6 +119,12 @@ dialog .row button { flex:1; }
 #st_score { text-align:right; line-height:1; white-space:nowrap; }
 #st_pts { display:block; color:var(--pink); font-size:2.6em; font-variant-numeric:tabular-nums; }
 #st_beat { color:var(--dim); font-size:.85em; }
+/* stars cut out of boxes that fill from the left */
+.stars { display:inline-flex; gap:.15em; font-size:1.25em; }
+.stars span { display:block; width:1em; height:1em; background:#fff2; clip-path:polygon(50% 2%, 64% 35%, 99% 38%, 72% 61%, 81% 96%, 50% 77%, 19% 96%, 28% 61%, 1% 38%, 36% 35%); }
+.stars i { display:block; height:100%; background:#ffcb3d; transform-origin:left; transform:scaleX(0); transition:transform .6s; }
+#st_stars { display:flex; justify-content:flex-end; margin:.15em 0 .3em; }
+#k_stars { margin:.1em 0 .25em; font-size:3em; }
 /* a duel: cyan and amber, the one who has the mic lit */
 .stage { --b:#ffb63d; }
 #st_duel { flex:0 0 auto; display:flex; gap:.6em; }
@@ -161,7 +176,7 @@ dialog .row button { flex:1; }
 #k_list .who { font-weight:700; }
 #k_list .pts { color:var(--pink); font-weight:700; font-variant-numeric:tabular-nums; }
 #k_list .song { grid-column:1 / -1; color:var(--dim); font-size:.85em; overflow-wrap:anywhere; }
-@media (max-width:700px) { #st_card { flex-direction:column; gap:1.5em; } #k_pts { font-size:5em; } #k_who, #k_list li:nth-child(n+4) { display:none; } #m_stats, #st_join { display:none; } .stage { --qr:0px; } .stage .ly_roll { padding:0 16px; } #i_qr { width:60vw; height:60vw; } #st_lane { height:18vh; } }
+@media (max-width:700px) { #st_card { flex-direction:column; gap:1.5em; } #k_pts { font-size:5em; } #k_who, #k_list li:nth-child(n+4) { display:none; } #k_stars { font-size:2em; } #m_stats, #st_join { display:none; } .stage { --qr:0px; } .stage .ly_roll { padding:0 16px; } #i_qr { width:60vw; height:60vw; } #st_lane { height:18vh; } }
 @media (max-width:900px) { .stage header { flex-wrap:wrap; row-gap:.3em; } #st_id { flex:1 1 8em; } #st_pass { order:1; flex:1 0 100%; font-size:1.5em; } #st_duel:not([hidden]) { max-width:100%; } #st_duel b { max-width:6em; font-size:1em; } #st_duel i { font-size:1.2em; } }
 @media (min-width:701px) and (max-aspect-ratio:8/5) { .stage #lyricbox canvas { width:calc(100% - var(--qr)); } }      /* no room beside a disc's picture */
 @media (prefers-reduced-motion:reduce) { .ly_roll, .ly_roll p, #m_fill { transition:none; } }

@@ -51,6 +51,7 @@ struct lk_link {
     _Atomic int live_on;           /* link -> audio: the meter is wanted */
     _Atomic uint64_t live;         /* audio -> link: lk_livev packed, 0 = none yet */
     _Atomic uint64_t live2;        /* the rest of it: the pitch sung, hit or not, and since when */
+    _Atomic uint64_t live3;        /* and the lines */
     _Atomic uint32_t cast;         /* audio -> link: count << 18 | what << 14 | n */
     _Atomic uint32_t sseq;         /* odd: being written */
     lk_snap snap;
@@ -74,7 +75,7 @@ struct lk_link {
     uint64_t pos_sent;
     double pos_at;
     uint32_t cast_seen;
-    uint64_t live_sent, live2_sent;
+    uint64_t live_sent, live2_sent, live3_sent;
     double live_at;
     lk_snap cur;                   /* the last snapshot read */
     sbuf out;
@@ -295,7 +296,9 @@ void lk_live(lk_link *l, const lk_livev *v)
     /* the two may be a block apart when read: each makes sense alone */
     const int sung = (int)(v->sung * 16.0f + 0.5f);
     const uint64_t w2 = (uint64_t)(v->sung > 0.0f ? (sung > 2047 ? 2047 : sung) : 0) << 32 | (uint64_t)(v->hit != 0) << 43 | v->since_ms;
+    const uint64_t w3 = (uint64_t)(v->line & 0xffff) | pack8(v->q, 0, 100) << 16 | pack8(v->run, 0, 99) << 24 | pack8(v->stars, 0, 50) << 32;
     atomic_store_explicit(&l->live2, w2, memory_order_relaxed);
+    atomic_store_explicit(&l->live3, w3, memory_order_relaxed);
     atomic_store_explicit(&l->live, w, memory_order_relaxed);
 }
 
@@ -517,6 +520,8 @@ static void say_state(sbuf *b, const lk_snap *s)
     sb_kv(b, "new", s->score_new);
     sb_kv(b, "a", s->score_a);
     sb_kv(b, "b", s->score_b);
+    sb_kv(b, "bonus", s->score_bonus);
+    sb_kv(b, "stars", s->score_stars);
     sb_ks(b, "who", s->score_who);
     sb_str(b, "},\"turns\":[");
     for (int i = 0; i < s->turns_n && i < DUEL_TURNS; i++) {
@@ -542,7 +547,7 @@ static void say_state(sbuf *b, const lk_snap *s)
 const char *lk_collect(lk_link *l, double now, size_t *n)
 {
     sbuf *b = &l->out;
-    char t[256];
+    char t[320];
     if (l->fresh) {
         l->fresh = 0;
         sb_str(b, "{\"ev\":\"hello\",\"v\":1");
@@ -611,16 +616,20 @@ const char *lk_collect(lk_link *l, double now, size_t *n)
         sb_str(b, t);
     }
     const uint64_t lv = atomic_load_explicit(&l->live, memory_order_relaxed), lv2 = atomic_load_explicit(&l->live2, memory_order_relaxed);
+    const uint64_t lv3 = atomic_load_explicit(&l->live3, memory_order_relaxed);
     /* since when alone is no news */
-    if (lv && (lv != l->live_sent || (lv2 >> 32) != (l->live2_sent >> 32)) && now - l->live_at >= LIVE_MS && lk_live_on(l)) {
+    if (lv && (lv != l->live_sent || lv3 != l->live3_sent || (lv2 >> 32) != (l->live2_sent >> 32)) && now - l->live_at >= LIVE_MS && lk_live_on(l)) {
         snprintf(t, sizeof(t), "{\"ev\":\"live\",\"on\":%d,\"cents\":%d,\"keyed\":%d,\"score\":%d,\"tune\":%d,\"words\":%d,\"notes\":%d,"
-                 "\"a\":%d,\"b\":%d,\"sung\":%.2f,\"hit\":%d,\"since\":%u}\n",
+                 "\"a\":%d,\"b\":%d,\"sung\":%.2f,\"hit\":%d,\"since\":%u,"
+                 "\"line\":%d,\"q\":%d,\"run\":%d,\"stars\":%d}\n",
                  (int)(lv >> 1 & 1u), (int)(lv >> 8 & 255u) - 128, (int)(lv >> 2 & 1u), (int)(lv >> 16 & 255u) - 128,
                  (int)(lv >> 24 & 255u) - 128, (int)(lv >> 32 & 255u) - 128,
-                 (int)(lv >> 40 & 255u) - 128, (int)(lv >> 48 & 255u) - 128, (int)(lv >> 56 & 255u) - 128, (double)(lv2 >> 32 & 2047u) / 16.0, (int)(lv2 >> 43 & 1u), (unsigned)(lv2 & 0xffffffffu));
+                 (int)(lv >> 40 & 255u) - 128, (int)(lv >> 48 & 255u) - 128, (int)(lv >> 56 & 255u) - 128, (double)(lv2 >> 32 & 2047u) / 16.0, (int)(lv2 >> 43 & 1u), (unsigned)(lv2 & 0xffffffffu),
+                 (int)(lv3 & 0xffffu), lv3 ? (int)(lv3 >> 16 & 255u) - 128 : 0, lv3 ? (int)(lv3 >> 24 & 255u) - 128 : 0, lv3 ? (int)(lv3 >> 32 & 255u) - 128 : 0);
         sb_str(b, t);
         l->live_sent = lv;
         l->live2_sent = lv2;
+        l->live3_sent = lv3;
         l->live_at = now;
     }
     *n = b->n;

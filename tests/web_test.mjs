@@ -65,9 +65,16 @@ assert.equal(posts[0].url, "/modules/tinykaraoke/assets/upload");
 assert.equal(posts[0].o.headers["X-CSRF-Token"], "tok123");
 assert.equal(posts[0].o.body.d.path, "/data/UserData/schwung/modules/overtake/tinykaraoke/songs");
 const log = els.import_log.textContent;
-for (const part of ["Imported 2 songs.", "Lonely.mp3: needs its .cdg", "notes.txt: not a", "Huge.zip: larger than 64 MB", "constructor.mp3: needs"])
+for (const part of ["Imported 2 songs.", "Lonely.mp3: needs its .cdg or .lrc", "notes.txt: not a", "Huge.zip: larger than 64 MB", "constructor.mp3: needs"])
     assert.ok(log.includes(part), "log mentions " + part + ": " + log);
 assert.deepEqual(sent, [["overtake_dsp:rescan", "1"]], "rescans once after importing");
+
+// timed lyrics beside any audio; a .cdg before a .lrc, an .mp3 before the others
+posts.length = 0; sent.length = 0;
+await drop([file("Ann - A.ogg"), file("ann - a.LRC"), file("B.flac"), file("B.lrc"), file("B.cdg"), file("C.lrc")]);
+assert.deepEqual(names(), ["Ann - A.ogg", "ann - a.LRC", "B.flac", "B.cdg"], "audio and words in pairs: " + names());
+assert.ok(els.import_log.textContent.includes("C.lrc: needs its audio file"), els.import_log.textContent);
+sent.length = 0; posts.length = 0;
 
 // MIDI karaoke files go as they are, a soundfont is saved under the name the module looks for
 await drop([file("Twinkle.kar"), file("Tune.MID"), file("old.midi"), file("GeneralUser GS v2.sf2", 30 * 1024 * 1024)]);

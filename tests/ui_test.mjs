@@ -417,12 +417,15 @@ assert.equal(slots[3]["slot:muted"], "0", "next start restores a slot left muted
 {
     tick(12);
     assert.ok(!screen.some(t => t.startsWith("Tune ")), "an old score doesn't pop up: " + screen.join(" / "));
-    scoreReading = "4|87|91|80|72|1";
+    scoreReading = "4|87|91|80|72|1|-1|Medium|-1|-1||3|4";
+    rects.length = 0;
     status = "20|0|200.000|200.000|0|0|1|5|1|B - Two";
     tick(6);
     assert.ok(screen.includes("87") && screen.includes("Tune 91%  Words 80%") && screen.includes("New best! (was 72)") &&
               screen.includes("Great singing!"), "the score card: " + screen.join(" / "));
     assert.deepEqual(big, [["87", 20]], "the score big: " + JSON.stringify(big));
+    const stars = rects.filter(r => r[2] === 11 && r[3] === 1 && r[1] === 22).map(r => r[0]), dots = rects.filter(r => r[2] === 3 && r[3] === 3);
+    assert.ok(new Set(stars).size === 4 && new Set(dots.map(r => r[0])).size === 1 && Math.min(...dots.map(r => r[0])) > Math.max(...stars), "four stars and a dot: " + stars + " / " + dots);
     tick(120);
     const lit = Object.keys(leds).filter(n => n >= 68 && n < 100 && leds[n]).length;
     assert.equal(lit, 28, "the pads fill to 87% (28 of 32): " + lit);

@@ -49,6 +49,8 @@ type score struct {
 	New   int    `json:"new"`
 	A     int    `json:"a"` // a duel's two scores, -1 none
 	B     int    `json:"b"`
+	Bonus int    `json:"bonus"` // the points in it for good lines
+	Stars int    `json:"stars"` // 0-5
 	Who   string `json:"who"`
 }
 

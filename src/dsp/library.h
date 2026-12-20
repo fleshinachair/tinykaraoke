@@ -4,7 +4,8 @@
  * I/O and allocates.
  *
  * A song is an MP3+G .zip (an .mp3 and a .cdg inside), a loose .mp3 with a .cdg of the
- * same name beside it (extension case ignored), or an UltraStar .txt with the audio it names
+ * same name beside it (extension case ignored; the audio may be .ogg, .flac or .wav too, and the lyrics a
+ * timed .lrc: lrc.h), or an UltraStar .txt with the audio it names
  * (MP3, Ogg, WAV or FLAC) beside it, loose or in a .zip. UltraStar songs get their CD+G made
  * for them (ustar_cdg.c). A MIDI karaoke file (.kar, or a .mid with lyrics; loose or in a .zip) is a
  * song too: it is played through a soundfont (midisynth.h) and its lyrics drawn the same way.
@@ -30,8 +31,8 @@ enum { KAR_KIND_ZIP = 0, KAR_KIND_LOOSE = 1, KAR_KIND_USTAR = 2, KAR_KIND_MIDI =
 
 typedef struct {
     char    name[KAR_NAME_MAX];      /* file name without extension: usually "Artist - Title" */
-    char    path[KAR_PATH_MAX];      /* .zip, the .mp3 of a loose pair, or an UltraStar .txt */
-    char    cdg_path[KAR_PATH_MAX];  /* loose pairs: the .cdg; UltraStar: its audio file */
+    char    path[KAR_PATH_MAX];      /* .zip, the audio of a loose pair, or an UltraStar .txt */
+    char    cdg_path[KAR_PATH_MAX];  /* loose pairs: the .cdg or .lrc; UltraStar: its audio file */
     uint8_t kind;
     uint64_t id;                     /* path and size hashed: names the song to the phones, across rescans and restarts */
     uint32_t bytes;                  /* the .zip's (or the .mp3's; UltraStar: .txt + audio) size: a changed file is a new song */
@@ -42,7 +43,7 @@ typedef struct {
 typedef struct {
     int        count;
     int        skipped_midi;         /* MIDI files without lyrics */
-    int        skipped_mp3;          /* loose .mp3 files with neither a .cdg nor an UltraStar chart */
+    int        skipped_mp3;          /* loose audio files with neither a .cdg, a .lrc nor an UltraStar chart */
     kar_entry *e;
     char      *list;                 /* names as JSON-string content joined by an escaped newline, built at scan time */
     int        list_len;
@@ -64,12 +65,15 @@ void         kar_library_free(kar_library *lib);
 int kar_song_files(const kar_entry *e, uint8_t **mp3, size_t *mp3_len,
                    uint8_t **cdg, size_t *cdg_len, char *err, int errlen);
 
-/* What a song has when its lyrics are text (UltraStar, MIDI karaoke), malloc'd; nothing for a .cdg's pictures. */
+/* What a song has when its lyrics are text (UltraStar, MIDI karaoke, .lrc), malloc'd; nothing for a .cdg's pictures. */
 typedef struct {
     char     *words;            /* JSON, [[t0,t1,[[t0,t1,"syl"],..]],..] in ms, a line each */
     kar_note *notes;            /* the tune (notes.h); NULL if a MIDI file's can't be told */
     int       n_notes;
+    uint32_t (*lines)[2];       /* when each line is sung, ms: from, to */
+    int       n_lines;
 } kar_extra;
+void kar_extra_free(kar_extra *x);
 /* The same, and those (x may be NULL; left empty when it fails) */
 int kar_song_files_words(const kar_entry *e, uint8_t **mp3, size_t *mp3_len, uint8_t **cdg, size_t *cdg_len,
                          kar_extra *x, char *err, int errlen);

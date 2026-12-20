@@ -28,6 +28,7 @@
 #include "duel.h"
 #include "keyfind.h"
 #include "library.h"
+#include "lines.h"
 #include "link.h"
 #include "limiter.h"
 #include "vocal.h"
@@ -72,6 +73,10 @@ typedef struct kar_song {
     uint32_t breaks[KAR_BREAKS][2];    /* and the long gaps in the singing, ms (from, to): valid with the turns */
     int  n_breaks;
     _Atomic int turns_ready;
+    uint32_t lines[DUEL_LINES][2];     /* the sung lines, ms (from, to), each judged (lines.h): valid once lines_ready */
+    int  n_lines;
+    float lines_ms;                    /* their lengths added up */
+    _Atomic int lines_ready;
     int  best[KAR_BESTS];              /* its best scores (-1 none): set by the worker before publishing, then RT's */
 } kar_song;
 
@@ -153,6 +158,7 @@ float kar_echo_sync(float ms, float bpm);
  * SCORE_SHARP_C counts whole, SCORE_OFF_C or more counts nothing); and seconds of words being
  * coloured in, and of those, sung. In tune = the share in tune, Words = the share sung, Score =
  * SCORE_TUNE_W x In tune + the rest x Words (only In tune if the song has no words to follow).
+ * Lines sung well earn points on top (kl_bonus, lines.h), and the score is shown in stars too.
  * Fewer than min_s seconds sung (SCORE_MIN_S, or a quarter of a short song): no score (-1).
  *
  * A song whose file has the tune (UltraStar, most MIDI karaoke) is scored on its notes instead: the

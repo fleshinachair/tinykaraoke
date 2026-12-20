@@ -6,7 +6,7 @@ var $ = function (id) { return document.getElementById(id); };
 var SHOW = 200;                                       // songs drawn at once: search for the rest
 var hostPage = location.pathname === "/host";
 var st = null, songs = [], songsRev = -1, es = null, picked = null, toastTimer = null;
-var view = new LyricView($("lyricbox"));
+var head = new Playhead();
 
 function el(tag, cls, text) {
   var e = document.createElement(tag);
@@ -115,7 +115,7 @@ $("q_clear").addEventListener("click", function () { if (confirm("Take every son
 function drawNow() {
   var n = st.now, on = st.connected && n.name, sc = st.score;
   var duel = sc && sc.id && duelOf(sc.who);
-  var scored = duel ? duel[0] + " " + duelPts(sc.a) + ", " + duel[1] + " " + duelPts(sc.b) : sc && sc.id && sc.score >= 0 ? "Scored " + sc.score + (sc["new"] ? ", a new best" : "") : "Finished";
+  var scored = duel ? duel[0] + " " + duelPts(sc.a) + ", " + duel[1] + " " + duelPts(sc.b) : sc && sc.id && sc.score >= 0 ? "Scored " + sc.score + (sc.stars ? " (" + sc.stars + (sc.stars > 1 ? " stars)" : " star)") : "") + (sc["new"] ? ", a new best" : "") : "Finished";
   $("n_label").textContent = !on ? "Nothing playing" : n.loading ? "Loading" : n.ended ? scored : n.playing ? "Now playing" : "Paused";
   $("n_title").textContent = on ? n.name : st.queue.length ? (st.host ? "Press Play to start" : "Waiting for the host to press Play") : "Pick the first song";
   $("n_who").textContent = on ? n.who : "";
@@ -126,7 +126,7 @@ function drawNow() {
 }
 function drawTime() {
   if (!st) return;
-  var d = st.now.dur_ms, p = Math.min(d, view.head.now(performance.now()));
+  var d = st.now.dur_ms, p = Math.min(d, head.now(performance.now()));
   if (!st.connected || !st.now.name || !d) { $("n_time").textContent = ""; return; }
   $("n_time").textContent = mmss(p) + " / " + mmss(d);
   $("n_bar").firstElementChild.style.width = (100 * p / d).toFixed(1) + "%";
@@ -293,8 +293,17 @@ $("signin").addEventListener("submit", function (e) {
 function show(name) {
   document.querySelectorAll("nav button").forEach(function (b) { b.setAttribute("aria-selected", String(b.dataset.tab === name)); });
   ["songs", "queue", "lyrics", "controls"].forEach(function (t) { $("t_" + t).hidden = t !== name; });
-  view.visible = name === "lyrics";
-  view.line = -2;                                     // it was measured while hidden: place it again
+  document.body.classList.toggle("on_lyrics", name === "lyrics");
+  // the lyrics are the TV's page without its QR code; there only while they are looked at, as it has the Move send the singer's meter
+  var f = $("t_lyrics").querySelector("iframe");
+  if (name !== "lyrics") { if (f) f.remove(); return; }
+  if (f) return;
+  f = document.createElement("iframe");
+  f.title = "Lyrics";
+  f.allow = "fullscreen";
+  f.src = "/lyrics?phone=1";
+  $("t_lyrics").prepend(f);
+  $("t_lyrics").scrollIntoView();                     // past the host's buttons
 }
 document.querySelectorAll("nav button").forEach(function (b) { b.addEventListener("click", function () { show(b.dataset.tab); }); });
 
@@ -313,13 +322,12 @@ function onState(s) {
   drawNow();
   drawControls();
   drawCast();
-  view.state(s);
 }
 function open() {
   if (es) es.close();
   es = connect({
     state: onState,
-    pos: function (p) { view.head.set(p, performance.now()); drawTime(); },
+    pos: function (p) { head.set(p, performance.now()); drawTime(); },
     down: function () { offline("Lost the Move. Trying again\u2026"); songsRev = -1; }
   });
 }

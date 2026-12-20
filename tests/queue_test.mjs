@@ -15,7 +15,7 @@ assert.equal(qr.slice(qr.indexOf("/* A QR code"), qr.indexOf("// drawQR")).trim(
 
 const ctx = {};
 vm.createContext(ctx);
-vm.runInContext(read("sidecar/web/lyrics.js") + read("sidecar/web/notes.js").replace(/"use strict";/, "") + "\nthis.NoteLane = NoteLane; this.Playhead = Playhead; this.lineAt = lineAt; this.KeyGauge = KeyGauge; this.duelOf = duelOf; this.duelAt = duelAt; this.breakAt = breakAt; this.clearBackdrop = clearBackdrop; this.clockText = clockText;", ctx);
+vm.runInContext(read("sidecar/web/lyrics.js") + read("sidecar/web/notes.js").replace(/"use strict";/, "") + "\nthis.NoteLane = NoteLane; this.Playhead = Playhead; this.lineAt = lineAt; this.KeyGauge = KeyGauge; this.cheerOf = cheerOf; this.praise = praise; this.setStars = setStars; this.duelOf = duelOf; this.duelAt = duelAt; this.breakAt = breakAt; this.clearBackdrop = clearBackdrop; this.clockText = clockText;", ctx);
 const near = (a, b, why) => assert.ok(Math.abs(a - b) < 1, `${why}: ${a}, want ${b}`);
 
 // the playhead runs between reports, and never jumps for a small difference
@@ -81,16 +81,14 @@ assert.equal(ctx.lineAt([], 5), -1);
     const notes = [[1000, 2000, 0, 0], [2000, 3000, 4, 1], [4000, 5000, 7, 0], [5000, 6000, 7, 2]];
     const run = (sung, from, to) => {                    // sung(t): [MIDI pitch, hit]; a report every 90 ms, only when it changed
         const l = new ctx.NoteLane(notes, lines);
-        const said = [];
-        let was = "", now = "", since = 0, next = 0, last = null;
+        let was = "", now = "", since = 0, next = 0;
         for (let t = from; t < to; t += 16) {
             const [p, h] = sung(t - 60), k = p + "/" + h;
             if (k !== now) { now = k; since = t; }
             if (t >= next && k !== was) { l.live({ sung: p, hit: h, since }); was = k; next = t + 90; }
             l.at(t);
-            if (l.said && l.said !== last) said.push((last = l.said).text);
         }
-        return { l, said };
+        return { l };
     };
     const right = t => { const n = notes.find(n => t >= n[0] && t < n[1]); return n ? [48 + n[2], n[3] === 2 ? 0 : 1] : [0, 0]; };
     const a = run(right, 0, 8000);
@@ -98,14 +96,27 @@ assert.equal(ctx.lineAt([], 5), -1);
     assert.ok(a.l.segs[0].hi - a.l.segs[0].lo >= 12 && a.l.segs[0].lo < 0 && a.l.segs[0].hi > 4, "room around the notes");
     for (const n of a.l.segs.flatMap(g => g.notes).filter(n => n.kind !== 2)) near(n.hit / 100, (n.t1 - n.t0) / 100, "note at " + n.t0 + " sung whole");
     assert.equal(a.l.segs.flatMap(g => g.off).length, 0, "nothing beside the notes: " + JSON.stringify(a.l.segs.map(g => g.off)));
-    assert.deepEqual(a.said, ["Perfect!", "Perfect!"], "praise for each line, the last one too");
     const b = run(t => t < 2000 ? [50, 0] : right(t), 0, 4500);       // the first note two semitones sharp, the golden one right
     near(b.l.segs[0].off[0][2], 2, "drawn where it was sung");
-    assert.deepEqual(b.said, ["Good"], "a third of the line's weight missed: " + b.l.share(b.l.segs[0]));
-    const c = run(right, 2400, 4500);
-    assert.deepEqual(c.said, [], "no praise for a line joined late");
+    assert.deepEqual([0, 49, 50, 74, 75, 89, 90, 100].map(ctx.praise), ["", "", "Good", "Good", "Great!", "Great!", "Perfect!", "Perfect!"]);
+    assert.deepEqual([50, 74, 75, 90].map(ctx.cheerOf), [0, 0, 0.6, 1]);
+    b.l.say("", 4400); assert.equal(b.l.said, null);
+    b.l.say("Great!", 4400); b.l.at(4500); assert.equal(b.l.said.text, "Great!");
+    b.l.at(6100); assert.equal(b.l.said, null, "praise goes by itself");
     a.l.at(0);                                                          // the song again
     assert.ok(a.l.segs.every(g => !g.off.length && g.notes.every(n => !n.hits.length)), "from the top: unsung");
+}
+// --- the stars: whole ones, and how far the next is filled
+{
+    const mk = () => ({ childNodes: [], style: {}, attr: {}, get firstChild() { return this.childNodes[0]; }, appendChild(c) { this.childNodes.push(c); return c; }, setAttribute(k, v) { this.attr[k] = v; } });
+    ctx.document = { createElement: mk };
+    const el = mk(), fill = () => el.childNodes.map(c => c.firstChild.style.transform.slice(7, -1)).join(" ");
+    ctx.setStars(el, 37);
+    assert.equal(fill(), "1.00 1.00 1.00 0.70 0.00");
+    assert.equal(el.attr["aria-label"], "3 of 5 stars");
+    ctx.setStars(el, 50);
+    assert.equal(fill(), "1.00 1.00 1.00 1.00 1.00");
+    assert.equal(el.childNodes.length, 5, "made once");
 }
 // --- a duel: the two names, and whose turn it is
 {
@@ -148,7 +159,7 @@ assert.deepEqual([0, 1, 999, 1000, 1001, 59000, 60000, 125300, 3599000, 3600000,
     const amb = {};
     vm.createContext(amb);
     amb.atob = atob;
-    vm.runInContext(read("sidecar/web/ambient.js") + "\nthis.vizDecode = vizDecode; this.vizAt = vizAt;", amb);
+    vm.runInContext(read("sidecar/web/ambient.js") + "\nthis.vizDecode = vizDecode; this.vizAt = vizAt; this.waveAt = waveAt; this.Ambient = Ambient;", amb);
     // 100 readings (4 s): bass 0, 255 or 128 by the second; middle 100; top rising
     const raw = new Uint8Array(300);
     for (let i = 0; i < 100; i++) { raw[3 * i] = i < 25 ? 0 : i < 50 ? 255 : 128; raw[3 * i + 1] = 100; raw[3 * i + 2] = i * 2; }
@@ -166,6 +177,24 @@ assert.deepEqual([0, 1, 999, 1000, 1001, 59000, 60000, 125300, 3599000, 3600000,
     assert.deepEqual(at(-5), [0, 0, 0, 0], "before the start");
     assert.deepEqual(at(60000), [0, 0, 0, 0], "past the end");
     assert.deepEqual(Array.from(amb.vizAt(null, 500)), [0, 0, 0, 0], "nothing measured");
+    // a line sung well: the wave reaches the foot of the screen first, the top later, and is gone in 4 s; it only adds light, and little
+    assert.equal(amb.waveAt(0, 0), 0);
+    assert.ok(amb.waveAt(0.2, 0) > 0.99 && amb.waveAt(0.2, 0.5) === 0 && amb.waveAt(1, 1) > 0.99 && amb.waveAt(4, 1.4) < 0.01);
+    amb.performance = performance;
+    let most = 0, img = null;
+    amb.document = { createElement: () => ({ getContext: () => cx }) };
+    const cx = { fillRect() {}, clearRect() {}, createImageData: (w, h) => (img = { data: new Uint8ClampedArray(4 * w * h) }), putImageData() {}, drawImage() { let s = 0; for (const x of img.data) s += x; most = Math.max(most, (s / img.data.length - 64) / 64); }, createRadialGradient: () => ({ addColorStop(_, c) { most = Math.max(most, +c.split(",")[3].slice(0, -1)); } }) };
+    for (const mode of ["bokeh", "aurora", "swirl"]) {
+        const a = new amb.Ambient({ getContext: () => cx });
+        a.setMode(mode);
+        const peak = side => { if (side !== undefined) a.cheer(1, side); most = 0; const t0 = a.last; for (let t = 40; t <= 4200; t += 40) a.frame(t0 + t, 0, true, -1); return most; };
+        a.frame(1000, 0, true, -1);
+        const calm = peak(), gold = peak(-1);
+        assert.ok(gold > calm + 0.03 && gold < calm + 0.25, mode + ": " + calm + " -> " + gold);
+        assert.equal(a.wave, null, "over");
+        a.setMode("off"); a.cheer(1, -1);
+        assert.equal(a.wave, null, "no background, no wave kept for later");
+    }
     assert.ok(Math.abs(at(3950)[2] - 198.5 / 255) < 0.01, "the top rising to the end");
 }
 console.log("phone pages: ok");

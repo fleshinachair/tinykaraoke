@@ -20,10 +20,8 @@ function NoteLane(notes, lines) {
     segs.push({ 0: a[0][0], 1: a[a.length - 1][1], lo: lo - pad, hi: hi + pad,
                 notes: a.map(function (n) { return { t0: n[0], t1: n[1], row: n[2], kind: n[3], hits: [], hit: 0 }; }), off: [] });
   });
-  this.seg = -1;
   this.seen = null;       // where in the song the last piece ended
   this.now = null;        // the last report: sung (0 = nothing), hit
-  this.whole = false;     // the line on show was followed from its start
   this.said = null;       // { text, at }: praise for the last line
 }
 
@@ -37,7 +35,7 @@ NoteLane.prototype.live = function (l) {
 // run carries the last report on to t.
 NoteLane.prototype.run = function (t) {
   var a = this.seen;
-  if (a === null || t < a - 1000 || t > a + 3000) { this.seen = t; this.whole = false; this.clear(t); return; }   // a seek
+  if (a === null || t < a - 1000 || t > a + 3000) { this.seen = t; this.clear(t); return; }   // a seek
   if (t <= a) return;
   this.seen = t;
   var s = this.now, g;
@@ -67,32 +65,15 @@ function add(list, a, b, row) {
 NoteLane.prototype.clear = function (t) {
   this.segs.forEach(function (g) { if (g[1] > t) { g.off = []; g.notes.forEach(function (n) { n.hits = []; n.hit = 0; }); } });
 };
-// share of a line sung: each note up to whole, golden ones twice, freestyle left out; -1 if there is nothing to sing
-NoteLane.prototype.share = function (g) {
-  var got = 0, all = 0;
-  g.notes.forEach(function (n) {
-    var len = n.t1 - n.t0, w = n.kind === FREE ? 0 : n.kind === GOLDEN ? 2 * len : len;
-    all += w;
-    got += w * Math.min(1, n.hit / (WHOLE * len));
-  });
-  return all ? got / all : -1;
-};
-function praise(x) { return x >= 0.9 ? "Perfect!" : x >= 0.75 ? "Great!" : x >= 0.5 ? "Good" : ""; }
+// say: praise for the line just sung (the Move judges it), shown for a moment
+NoteLane.prototype.say = function (text, ms) { if (text) this.said = { text: text, at: ms }; };
 
 // at: brings it to ms (the music's time) and returns the line to show, or null
 NoteLane.prototype.at = function (ms) {
-  var i = lineAt(this.segs, ms), was = this.segs[this.seg], text;
+  var i = lineAt(this.segs, ms), n = this.segs.length;
   this.run(ms - LAG - LATE);
-  if (i !== this.seg) {
-    if (was && i === this.seg + 1 && this.whole && (text = praise(this.share(was)))) this.said = { text: text, at: ms };
-    this.whole = i >= 0 && ms <= this.segs[i][0] + 300;
-    this.seg = i;
-  } else if (was && i === this.segs.length - 1 && this.whole && ms > was[1] + LAG + LATE + 60) {      // the last line
-    if ((text = praise(this.share(was)))) this.said = { text: text, at: ms };
-    this.whole = false;
-  }
   if (this.said && (ms < this.said.at || ms > this.said.at + 1600)) this.said = null;
-  return i < 0 ? null : this.segs[i];
+  return i < 0 || i >= n ? null : this.segs[i];
 };
 
 NoteLane.prototype.draw = function (c, ms, playing) {

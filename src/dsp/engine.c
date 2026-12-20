@@ -48,6 +48,8 @@
 #define VIZ_PCM_STEP   (2 * KAR_SR)    /* frames of a loaded song measured per worker step */
 #define KEY_REST_MS    4               /* the worker rests this long after each step of the key scan */
 #define SCORE_FILE     "scores.txt"    /* best scores: bytes|score|path, later lines win */
+#define SCORE_LUCK_KEY 0.41f           /* a note picked blindly is this much in tune: in a major or minor key ... */
+#define SCORE_LUCK_ANY 0.70f           /* ... and with all twelve notes */
 #define SCORE_LIVE_S   5.0f            /* sung this long before the TV page shows a score in the making */
 #define WORDS_PKTS     (CDG_RATE * 2 / 5)  /* words are being sung while the wipe moved within 0.4 s (as SING_HOLD_S: stopping with the line is no miss) */
 #define CUE_BURST      (CDG_RATE * 3 / 4)   /* recolours further apart than this: a new line */
@@ -130,6 +132,9 @@ struct kar {
     int   echosync;                  /* echo times on the song's beat (Echo in time) */
     kar_score_acc sc[2];             /* the score so far, this play of the song; [1] is a duel's second singer */
     kn_acc kn[2];                    /* ... on the song's notes, when it has them */
+    kl_walk kw;                      /* ... and line by line (lines.h) */
+    kl_acc kl[2];
+    int   line_id, line_q, line_run; /* the line last judged: a count (for the TV page), 0-100, good ones in a row */
     int   duel, side;                /* two singers pass the mic (who is "A vs B"); whose turn it is */
     uint32_t duel_next;              /* when it passes, ms (0: not any more) */
     int   level;                     /* KN_*: how far off a note still counts */
@@ -141,6 +146,7 @@ struct kar {
     int   score_id;                  /* results given (0 none yet) */
     int   score, score_tune, score_words, score_notes, score_level, score_best, score_new;   /* the last result; best before it */
     int   score_a, score_b;          /* a duel's two (-1 none); score is then the better one */
+    int   score_bonus;               /* the points in it for good lines */
     uint32_t keys_seen;              /* keys_rev last seen (rev) */
     /* the queue: kept by file, so a rescan can't change which song is meant */
     char  q_path[KAR_QUEUE_MAX][KAR_PATH_MAX];
@@ -353,6 +359,9 @@ static void score_reset(kar_t *k)
 {
     memset(k->sc, 0, sizeof(k->sc));
     memset(k->kn, 0, sizeof(k->kn));
+    memset(k->kl, 0, sizeof(k->kl));
+    memset(&k->kw, 0, sizeof(k->kw));
+    k->line_run = 0;
     k->sc_level = k->level;
 }
 
@@ -541,12 +550,28 @@ void kar_score_result(const kar_score_acc *a, float min_s, int *score, int *tune
 /* where a score goes among the bests: 0 without notes, else its level's */
 static int best_slot(const kar_song *s, int level) { return s && s->n_notes ? 1 + level : 0; }
 
-/* the score so far: on the notes if the song has them */
+/* the score so far: on the notes if the song has them, and with the bonus for good lines */
 static void score_now(const kar_t *k, int side, float min_s, float min_notes, int *score, int *tune, int *words, int *notes)
 {
     kar_score_result(&k->sc[side], min_s, score, tune, words);
     *notes = k->cur && k->cur->n_notes && *score >= 0 ? kn_score(&k->kn[side], min_notes) : -1;
     if (k->cur && k->cur->n_notes) *score = *notes;
+    *score += kl_bonus(&k->kl[side], *score);
+}
+
+/* RT: the lines: one judged as it ends */
+static void score_lines(kar_t *k, const kar_song *s)
+{
+    if (!atomic_load_explicit(&s->lines_ready, memory_order_acquire)) return;
+    kl_sum sum[2];
+    for (int i = 0; i < 2; i++)
+        sum[i] = (kl_sum){ k->kn[i].got, k->kn[i].all, k->sc[i].voiced, k->sc[i].tune, k->sc[i].words, k->sc[i].words_sung };
+    const int q = kl_feed(&k->kw, (const uint32_t (*)[2])s->lines, s->n_lines, (uint32_t)((uint64_t)k->pos * 1000u / KAR_SR), k->side, sum, s->n_notes > 0,
+                          k->vp.scale != VT_SCALE_CHROMATIC ? SCORE_LUCK_KEY : SCORE_LUCK_ANY, k->kl);
+    if (q < 0) return;
+    k->line_id = (k->line_id + 1) & 0xffff;
+    k->line_q = q;
+    k->line_run = k->kl[k->kw.judged].run;
 }
 
 /* RT: in a long gap in the singing (kar_breaks; not its first second), ms to the next line and the gap's length; else -1 */
@@ -596,7 +621,7 @@ static int duel_set(kar_t *k, int on)
 static void score_finish(kar_t *k)
 {
     kar_song *s = k->cur;
-    int sc, tu, wo, no, a = -1, b = -1;
+    int sc, tu, wo, no, a = -1, b = -1, side = 0;
     const float dur = s ? (float)song_total(s) / KAR_SR : 0.0f, min_s = dur * 0.25f < SCORE_MIN_S ? dur * 0.25f : SCORE_MIN_S;
     const int duel = k->duel;
     score_now(k, 0, duel ? min_s * 0.5f : min_s, 0.0f, &sc, &tu, &wo, &no);
@@ -604,8 +629,11 @@ static void score_finish(kar_t *k)
         int tu2, wo2, no2;
         a = sc;
         score_now(k, 1, min_s * 0.5f, 0.0f, &b, &tu2, &wo2, &no2);
-        if (b > a) { sc = b; tu = tu2; wo = wo2; no = no2; }
+        if (b > a) { sc = b; tu = tu2; wo = wo2; no = no2; side = 1; }
     }
+    int plain = no;                                    /* the same without the bonus */
+    if (s && !s->n_notes) { int t, w; kar_score_result(&k->sc[side], 0.0f, &plain, &t, &w); }
+    const int bonus = sc - plain;
     const int level = k->sc_level, slot = best_slot(s, level);
     score_reset(k);
     if (!s || sc < 0) return;                          /* nobody sang: no score */
@@ -616,6 +644,7 @@ static void score_finish(kar_t *k)
     k->score_level = level;
     k->score_a = a;
     k->score_b = b;
+    k->score_bonus = bonus;
     k->score_best = duel ? -1 : s->best[slot];         /* half a song is nobody's best */
     k->score_new = !duel && sc > s->best[slot];
     memcpy(k->score_who, k->who, sizeof(k->score_who));
@@ -887,6 +916,7 @@ void kar_render(kar_t *k, const int16_t *mic_in, int16_t *out, int frames)
                 kn_feed(&k->kn[k->side], s->notes, s->n_notes, ms > SCORE_LAG_MS ? ms - SCORE_LAG_MS : 0u, dt, k->blend.singing,
                         k->vocal.meter_voiced, k->vocal.meter_midi - (float)k->key_shift, kn_level_st[k->level]);
             }
+            score_lines(k, s);
         }
         float tpk = 0.0f, opk = 0.0f;
         for (int i = 0; i < n; i++) {
@@ -1355,6 +1385,12 @@ static void link_out(kar_t *k)
             k->lv_since = ms;
         }
         v.since_ms = k->lv_since;
+        v.line = k->line_id;
+        v.q = k->line_q;
+        v.run = k->line_run;
+        /* the stars fill as the song goes by: what there is so far of the score it will be */
+        v.stars = s && !k->duel && v.score > 0 && atomic_load_explicit(&s->lines_ready, memory_order_acquire) ?
+                  kl_stars10((float)v.score * kl_progress(&k->kw, (const uint32_t (*)[2])s->lines, s->n_lines, s->lines_ms)) : 0;
         lk_live(k->link, &v);
     }
     const uint32_t dur = s ? (uint32_t)((uint64_t)song_total(s) * 1000u / KAR_SR) : 0u;
@@ -1404,6 +1440,8 @@ static void link_out(kar_t *k)
     o->score_new = k->score_new;
     o->score_a = k->score_a;
     o->score_b = k->score_b;
+    o->score_bonus = k->score_bonus;
+    o->score_stars = kl_stars10((float)k->score) / 10;
     o->turns_n = k->duel && ahead ? s->n_turns : 0;
     if (o->turns_n) memcpy(o->turns, s->turns, (size_t)o->turns_n * sizeof(o->turns[0]));
     o->breaks_n = ahead ? s->n_breaks : 0;
@@ -1507,9 +1545,11 @@ static int get_param_rt(kar_t *k, const char *key, char *buf, int len)
     else if (!strcmp(key, "chord")) n = snprintf(buf, (size_t)len, "%s", kf_name(k->vp.chord));
     else if (!strcmp(key, "score"))
         /* the last result: id (0 none yet) | score | in tune % | words % (-1 none) | best before (-1 none) | new best |
-         * notes % (-1: the song has none) | the level they were judged at | a duel's two scores (-1 none) | who */
-        n = snprintf(buf, (size_t)len, "%d|%d|%d|%d|%d|%d|%d|%s|%d|%d|%s", k->score_id, k->score, k->score_tune, k->score_words,
-                     k->score_best, k->score_new, k->score_notes, kn_level_names[k->score_level], k->score_a, k->score_b, k->score_who);
+         * notes % (-1: the song has none) | the level they were judged at | a duel's two scores (-1 none) | who |
+         * the points in it for good lines | stars, 0-5 */
+        n = snprintf(buf, (size_t)len, "%d|%d|%d|%d|%d|%d|%d|%s|%d|%d|%s|%d|%d", k->score_id, k->score, k->score_tune, k->score_words,
+                     k->score_best, k->score_new, k->score_notes, kn_level_names[k->score_level], k->score_a, k->score_b, k->score_who,
+                     k->score_bonus, kl_stars10((float)k->score) / 10);
     else if (!strcmp(key, "duel")) {
         /* "0", or 1 | whose turn (0, 1) | ms until the mic passes (-1: not any more) | both scores so far (-1 not yet) | both names */
         char a[DUEL_NAME], b[DUEL_NAME];
@@ -1574,7 +1614,7 @@ static int get_param_rt(kar_t *k, const char *key, char *buf, int len)
                      "\"harmony\":\"%s\",\"formant\":\"%d\",\"echo\":\"%d\",\"reverb\":\"%d\",\"mix\":\"%d\",\"mic_mute\":\"%d\","
                      "\"mic_gain\":\"%.0f\",\"speaker\":\"%d\",\"spkauto\":\"%d\",\"spkWhy\":\"%d\",\"blend\":\"%d\",\"blendDb\":\"%d\",\"blendCut\":\"%d\",\"autokey\":\"%d\",\"songKey\":\"%s\",\"echosync\":\"%d\",\"songBpm\":\"%s\",\"notches\":\"%d\",\"howl\":\"%u\",\"vkey\":\"%s\",\"vscale\":\"%s\",\"playing\":\"%d\",\"pos\":\"%.2f\","
                      "\"dur\":\"%.2f\",\"song\":\"%d\",\"songs\":\"%d\",\"loading\":\"%d\",\"clash\":\"%d\",\"clashMuted\":\"%d\",\"muteReq\":\"%u\","
-                     "\"cdg\":\"%u\",\"scoreId\":\"%d\",\"score\":\"%d\",\"scoreTune\":\"%d\",\"scoreWords\":\"%d\",\"scoreBest\":\"%d\",\"scoreNew\":\"%d\",\"scoreA\":\"%d\",\"scoreB\":\"%d\",\"duel\":\"%d\",\"side\":\"%d\","
+                     "\"cdg\":\"%u\",\"scoreId\":\"%d\",\"score\":\"%d\",\"scoreTune\":\"%d\",\"scoreWords\":\"%d\",\"scoreBest\":\"%d\",\"scoreNew\":\"%d\",\"scoreBonus\":\"%d\",\"scoreStars\":\"%d\",\"scoreA\":\"%d\",\"scoreB\":\"%d\",\"duel\":\"%d\",\"side\":\"%d\","
                      "\"scoreNotes\":\"%d\",\"scoreLevel\":\"%s\",\"level\":\"%s\",\"hasNotes\":\"%d\",\"scoreWho\":\"%s\","
                      "\"name\":\"%s\",\"msg\":\"%s\",\"joinUrl\":\"%s\",\"joinPin\":\"%s\",\"queue\":\"%s\",\"queueIn\":\"%d\",\"singers\":\"%s\"",
                      k->rev, k->key_shift, kar_presets[k->preset].name, pct(k->vp.polish), pct(k->vp.tune),
@@ -1582,7 +1622,7 @@ static int get_param_rt(kar_t *k, const char *key, char *buf, int len)
                      k->vp.mic_gain_db, k->vp.speaker, k->spk_auto, k->spk_why, k->blend_on, k->blend_seen_db, k->blend_seen_cut, k->autokey, skey, k->echosync, sbpm, spk_notches(&k->spk), k->spk.warns, k_root_names[k->vp.root], k_scale_names[k->vp.scale], k->playing, pos_s,
                      dur_s, s ? s->lib_index : -1, k->lib ? k->lib->count : 0, k->status_loading, k->mic_clash,
                      k->mic_clash_muted, k->mute_req, k->web_cdg_seen, k->score_id, k->score, k->score_tune, k->score_words,
-                     k->score_best, k->score_new, k->score_a, k->score_b, k->duel, k->side, k->score_notes, kn_level_names[k->score_level], kn_level_names[k->level],
+                     k->score_best, k->score_new, k->score_bonus, kl_stars10((float)k->score) / 10, k->score_a, k->score_b, k->duel, k->side, k->score_notes, kn_level_names[k->score_level], kn_level_names[k->level],
                      s && s->n_notes, k->score_who, name, msg, k->join_url, k->join_pin, queue, queue_secs(k), who);
         if (n < 0 || n >= len) return -1;
         /* the song list goes last (restore stops at long values) and only if it fits */
@@ -2111,8 +2151,7 @@ static void do_load(kar_t *k, int idx, int autoplay)
     }
     if (!kar_dec_open(&k->mp3, mp3, mp3_len)) {
         const int midi = kar_dec_sniff(mp3, mp3_len) == KAR_DEC_MIDI;
-        free(x.words);
-        free(x.notes);
+        kar_extra_free(&x);
         free(mp3);
         free(cdg);
         if (midi && !ms_find()) set_status(k, 0, "%s", "No soundfont.sf2");
@@ -2123,8 +2162,7 @@ static void do_load(kar_t *k, int idx, int autoplay)
     double est = (double)src_frames * KAR_SR / (double)k->mp3.rate;
     if (est < 1.0 || est > 3.0 * 3600.0 * KAR_SR) {
         kar_dec_close(&k->mp3);
-        free(x.words);
-        free(x.notes);
+        kar_extra_free(&x);
         free(mp3);
         free(cdg);
         set_status(k, 0, "Bad audio length %s", e->name);
@@ -2136,8 +2174,7 @@ static void do_load(kar_t *k, int idx, int autoplay)
     if (!s || !s->pcm) {
         if (s) free(s);
         kar_dec_close(&k->mp3);
-        free(x.words);
-        free(x.notes);
+        kar_extra_free(&x);
         free(mp3);
         free(cdg);
         set_status(k, 0, "Out of memory for %s", e->name);
@@ -2161,6 +2198,13 @@ static void do_load(kar_t *k, int idx, int autoplay)
     }
     s->notes = x.notes;
     s->n_notes = x.notes ? x.n_notes : 0;
+    if (x.lines && x.n_lines > 0) {                          /* else cue_step finds them in the pictures */
+        s->n_lines = x.n_lines < DUEL_LINES ? x.n_lines : DUEL_LINES;
+        memcpy(s->lines, x.lines, (size_t)s->n_lines * sizeof(s->lines[0]));
+        s->lines_ms = kl_length((const uint32_t (*)[2])s->lines, s->n_lines);
+        atomic_store_explicit(&s->lines_ready, 1, memory_order_relaxed);
+    }
+    free(x.lines);
     best_of(k, e->path, e->bytes, s->best);
     s->gen = ++k->gen_next ? k->gen_next : ++k->gen_next;
     s->autoplay = autoplay;
@@ -2481,6 +2525,11 @@ static int cue_step(kar_t *k)
             s->n_turns = duel_turns(k->ln_a + from, k->ln_b + from, k->ln_n - from, s->turns);
             s->n_breaks = kar_breaks(k->cue_a, k->cue_b, k->cue_n, cue_is_title(k), s->breaks);
             atomic_store_explicit(&s->turns_ready, 1, memory_order_release);
+            if (!atomic_load_explicit(&s->lines_ready, memory_order_relaxed)) {
+                s->n_lines = kl_merge(k->ln_a + from, k->ln_b + from, k->ln_n - from, s->lines);
+                s->lines_ms = kl_length((const uint32_t (*)[2])s->lines, s->n_lines);
+                atomic_store_explicit(&s->lines_ready, 1, memory_order_release);
+            }
         }
         did = 1;
     }

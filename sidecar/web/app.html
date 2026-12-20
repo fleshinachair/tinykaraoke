@@ -29,7 +29,7 @@
   <div class="row">
     <label class="switch"><input id="h_lock" type="checkbox"> Lock controls to host</label>
     <button id="h_cast" type="button">Cast lyrics to TV</button>
-    <label class="switch">TV background <select id="h_bg"><option value="bokeh">Bokeh</option><option value="aurora">Aurora</option><option value="off">Off</option></select></label>
+    <label class="switch">Lyrics background <select id="h_bg"><option value="bokeh">Bokeh</option><option value="aurora">Aurora</option><option value="swirl">Swirl</option><option value="off">Off</option></select></label>
     <button id="h_rescan" type="button">Rescan library</button>
     <button id="h_out" type="button">Sign out</button>
   </div>
@@ -62,8 +62,7 @@
     <button id="q_clear" type="button" hidden>Clear the queue</button>
   </section>
   <section id="t_lyrics" role="tabpanel" hidden>
-    <div id="lyricbox"></div>
-    <p class="hint"><a href="/lyrics">Full screen, for a tablet or TV</a></p>
+    <p class="hint"><a href="/lyrics?phone=1">Just the lyrics</a> <a href="/lyrics">For a TV, with the QR code</a></p>
   </section>
   <section id="t_controls" role="tabpanel" hidden>
     <p id="c_locked" hidden>Only the host can change these. You can watch them move.</p>
@@ -101,7 +100,6 @@
 </dialog>
 <p id="toast" role="status" hidden></p>
 
-<script src="/static/cdg.js"></script>
 <script src="/static/lyrics.js"></script>
 <script src="/static/app.js"></script>
 </body>
