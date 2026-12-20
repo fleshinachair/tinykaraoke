@@ -3,6 +3,7 @@
  * Plays a parsed MIDI song (midikar.h) through a SoundFont (TinySoundFont) into 44.1 kHz stereo
  * int16, a block at a time. WORKER THREAD ONLY: loading and rendering allocate and take time.
  * One General MIDI soundfont plays every channel (a program number picks the instrument in it).
+ * In an .sf3 each sample is packed: it is unpacked by the first note that plays it, and stays so.
  */
 #ifndef TINYKARAOKE_MIDISYNTH_H
 #define TINYKARAOKE_MIDISYNTH_H
@@ -13,15 +14,21 @@
 
 typedef struct ms_synth ms_synth;
 
+/* the soundfont in the package (scripts/get_soundfont.sh), used when there is no soundfont.sf2 */
+#define MS_BUNDLED "FluidR3Mono_GM.sf3"
+
 /* Where to look for the soundfont (a General MIDI .sf2 or .sf3), in order. */
 void      ms_set_paths(const char *const *paths, int n);
 /* The first of those that exists, or NULL. */
 const char *ms_find(void);
-/* A synth on the soundfont, which is loaded when the first one opens and freed with the last (the
- * sample data is shared, so a second song or the key finder doesn't load it again; the file's size
- * or twice it in RAM). NULL if there is no soundfont or it can't be read. */
+/* A synth on the first soundfont that can be read, or NULL. It stays loaded for the next song (about the
+ * file's size in RAM, and what has been unpacked), until ms_unload or until another file takes its place. */
 ms_synth *ms_open(int rate);
 void      ms_free(ms_synth *s);
+/* Let the soundfont go, if no synth is open. */
+void      ms_unload(void);
+/* How many of the loaded .sf3's samples have been unpacked (0 for an .sf2). */
+int       ms_unpacked(void);
 /* Begin a song: all state reset. The song must outlive the playing. */
 void      ms_start(ms_synth *s, const mk_song *m);
 /* Up to `frames` more stereo frames into out; returns how many (fewer at the end, then 0). */

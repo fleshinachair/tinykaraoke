@@ -7,9 +7,8 @@ Put karaoke songs here (or in /data/UserData/UserLibrary/Karaoke/):
     to a folder (the free packs already do). The lyrics are drawn from the
     chart.
   - MIDI karaoke: a .kar file (or a .mid that has lyrics), loose or in a .zip.
-    It is played through a General MIDI soundfont: put one here named
-    soundfont.sf2 (e.g. GeneralUser GS). Without it the Move says
-    "No soundfont.sf2".
+    It is played through the soundfont that comes with TinyKaraoke. To use
+    another, put a General MIDI one here named soundfont.sf2.
 
 Sub-folders are fine (three levels deep). Upload from Schwung Manager
 (Modules > TinyKaraoke > Assets) or copy over SSH, then press Shift + Menu

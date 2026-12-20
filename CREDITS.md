@@ -15,8 +15,11 @@ TinyKaraoke is (c) 2026 Mathew Taylor, GPL-3.0-only (see LICENSE).
 - **Aileron** (by "dot colon"; the font Pillow bundles as its default), CC0: the lyric font for UltraStar songs. Only glyph bitmaps
   made from it by `tools/make_font.py` are kept, in `src/dsp/ustar_font.h`.
 - **TinySoundFont** (`tsf.h`, schellingb/TinySoundFont, commit a3621a19c6) by Bernhard Schelling, MIT
-  (`src/third_party/LICENSE.tsf`): the SoundFont synthesizer that plays MIDI karaoke songs. No soundfont is
-  bundled; users supply their own.
+  (`src/third_party/LICENSE.tsf`): the SoundFont synthesizer that plays MIDI karaoke songs. Changed here (marked
+  "TinyKaraoke patch"): samples stay 16 bit, and a packed soundfont's are unpacked when first played.
+- **FluidR3Mono GM** (c) 2000-2002, 2008 Frank Wen, (c) 2014-16 Michael Cowgill, with instruments by Ethan Winer and Michael
+  Schorsch, MIT (`LICENSE-SOUNDFONT.txt` in the package): the soundfont MIDI karaoke songs play through. Not in this
+  repository: `scripts/get_soundfont.sh` fetches it from MuseScore 2.1's.
 - **miniz** 3.0.2 by Rich Geldreich and contributors, MIT (`src/third_party/LICENSE.miniz`):
   reading .zip files. https://github.com/richgel999/miniz
 - **DashCast** (c) Steve Stagg, MIT (https://github.com/madmod/dashcast): the public Cast receiver that opens

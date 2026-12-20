@@ -2714,13 +2714,14 @@ kar_t *kar_create(const char *module_dir, const char *extra_dir, int start_threa
     k->sr = KAR_SR;
     snprintf(k->dirs[0], KAR_PATH_MAX, "%s/songs", module_dir ? module_dir : ".");
     snprintf(k->dirs[1], KAR_PATH_MAX, "%s", extra_dir ? extra_dir : "");
-    {   /* a MIDI karaoke song needs a General MIDI soundfont: soundfont.sf2 in the module's folder or a songs folder */
-        char a[KAR_PATH_MAX], b[KAR_PATH_MAX], c[KAR_PATH_MAX];
+    {   /* a MIDI karaoke song needs a General MIDI soundfont: soundfont.sf2 in the module's folder or a songs folder, else the bundled one */
+        char a[KAR_PATH_MAX], b[KAR_PATH_MAX], c[KAR_PATH_MAX], d[KAR_PATH_MAX];
         snprintf(a, sizeof(a), "%s/soundfont.sf2", module_dir ? module_dir : ".");
         snprintf(b, sizeof(b), "%s/soundfont.sf2", k->dirs[0]);
         snprintf(c, sizeof(c), "%s/soundfont.sf2", k->dirs[1]);
-        const char *const paths[] = { a, b, c[0] == '/' || c[1] == ':' ? c : "" };
-        ms_set_paths(paths, 3);
+        snprintf(d, sizeof(d), "%s/" MS_BUNDLED, module_dir ? module_dir : ".");
+        const char *const paths[] = { a, b, c[0] == '/' || c[1] == ':' ? c : "", d };
+        ms_set_paths(paths, 4);
     }
     vocal_init(&k->vocal, k->sr);
     spk_init(&k->spk, k->sr);
@@ -2817,5 +2818,6 @@ void kar_destroy(kar_t *k)
     free(k->sh_tmp);
     free(k->sh[0].pcm);
     free(k->sh[1].pcm);
+    ms_unload();
     free(k);
 }

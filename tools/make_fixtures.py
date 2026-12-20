@@ -17,6 +17,7 @@ and tests/fixtures/ustar/ (UltraStar charts, one folder each, 3 s at 44.1 kHz):
 
 needs: numpy lameenc (tools/requirements.txt)
 """
+import io
 import os
 import sys
 import zipfile
@@ -193,6 +194,39 @@ def midi_fixtures():
     print("wrote", os.path.normpath(MOUT))
 
 
+def soundfont_fixture():
+    """tiny.sf3: a General MIDI soundfont in miniature, each sample an Ogg file as in a real one: a looped sine for
+    instrument 0 (and, as the player falls back to it, for all the others), a tick for the drum kit, and a second sine
+    for instrument 40 that the test songs never play."""
+    sr = 22050
+    t = np.arange(sr // 2) / sr
+    sines = [0.6 * np.sin(2 * np.pi * f * t) for f in (441.0, 882.0)]
+    tick = 0.6 * np.sin(2 * np.pi * 180 * t[:3000]) * np.exp(-t[:3000] * 40)
+    smpl, shdr = b"", b""
+    name = lambda s: s.encode().ljust(20, b"\0")
+    u16 = lambda *v: b"".join(int(x).to_bytes(2, "little") for x in v)
+    u32 = lambda *v: b"".join(int(x).to_bytes(4, "little") for x in v)
+    for nm, x, key, loop in (("Sine", sines[0], 69, (2000, 7000)), ("Tick", tick, 60, (0, 0)), ("Unused", sines[1], 81, (2000, 7000))):
+        b = io.BytesIO()
+        sf.write(b, x.astype(np.float32), sr, format="OGG", subtype="VORBIS")
+        shdr += name(nm) + u32(len(smpl), len(smpl) + len(b.getvalue()), *loop, sr) + bytes([key, 0]) + u16(0, 0x11)
+        smpl += b.getvalue()
+    shdr += name("EOS") + bytes(26)
+    smpl += bytes(len(smpl) & 1)
+    chunk = lambda i, d: i + u32(len(d)) + d
+    pdta = b"".join((
+        chunk(b"phdr", b"".join(name(n) + u16(p, b, i) + bytes(12) for n, p, b, i in
+                                (("Sine", 0, 0, 0), ("Unused", 40, 0, 1), ("Kit", 0, 128, 2), ("EOP", 0, 0, 3)))),
+        chunk(b"pbag", u16(0, 0, 1, 0, 2, 0, 3, 0)), chunk(b"pmod", bytes(10)),
+        chunk(b"pgen", u16(41, 0, 41, 2, 41, 1, 0, 0)),
+        chunk(b"inst", b"".join(name(n) + u16(i) for n, i in (("Sine", 0), ("Tick", 1), ("Unused", 2), ("EOI", 3)))),
+        chunk(b"ibag", u16(0, 0, 2, 0, 3, 0, 5, 0)), chunk(b"imod", bytes(10)),
+        chunk(b"igen", u16(54, 1, 53, 0, 53, 1, 54, 1, 53, 2, 0, 0)),       # 54 sample mode (1 = loop), 53 sample
+        chunk(b"shdr", shdr)))
+    body = b"sfbk" + chunk(b"LIST", b"INFO" + chunk(b"ifil", u16(3, 1))) + chunk(b"LIST", b"sdta" + chunk(b"smpl", smpl)) + chunk(b"LIST", b"pdta" + pdta)
+    open(os.path.join(MOUT, "tiny.sf3"), "wb").write(chunk(b"RIFF", body))
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
     t = np.arange(int(48000 * 2.0)) / 48000
@@ -209,6 +243,7 @@ def main():
     print("wrote", os.path.normpath(OUT))
     ustar_fixtures()
     midi_fixtures()
+    soundfont_fixture()
     lrc_fixtures()
 
 

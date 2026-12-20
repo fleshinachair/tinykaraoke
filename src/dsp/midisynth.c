@@ -1,10 +1,13 @@
 /* Copyright (c) 2026 Mathew Taylor — Licensed under GPL-3.0-only */
 #include "midisynth.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
+#include "limiter.h"
 #include "tsf.h"
 
 struct ms_synth {
@@ -14,13 +17,22 @@ struct ms_synth {
     int idx;                    /* next event */
     uint64_t pos, total;        /* frames rendered, frames in the song */
     uint16_t muted;             /* bit per channel */
+    limiter_t lim;
 };
+
+/* A full band peaks up to 7 dB over full scale at -3 dB (measured), which used to be cut off flat: a little less
+ * level, and a limiter for the peaks. */
+#define MS_GAIN_DB -5.0f
+#define MS_CEIL_DB -0.5f
+#define MS_BLOCK 256
 
 #define MS_PATH_MAX 400
 #define MS_PATHS 4
 static char g_path[MS_PATHS][MS_PATH_MAX];
 static int g_npaths;
-static tsf *g_master;           /* the soundfont, while any synth is open */
+static tsf *g_master;           /* the soundfont, kept from song to song: what is unpacked stays unpacked */
+static char g_from[MS_PATH_MAX];
+static long long g_size, g_time; /* of the file it came from: an import can replace it */
 static int g_users;
 
 void ms_set_paths(const char *const *paths, int n)
@@ -39,24 +51,37 @@ const char *ms_find(void)
     return NULL;
 }
 
+/* the soundfont loaded from path, unless it is already: 1 if g_master is that one */
+static int load(const char *path)
+{
+    struct stat st;
+    if (stat(path, &st) != 0) return 0;
+    if (g_master && !strcmp(path, g_from) && g_size == (long long)st.st_size && g_time == (long long)st.st_mtime) return 1;
+    tsf *f = tsf_load_filename(path);
+    if (!f) return 0;
+    tsf *copy = tsf_copy(f);                                         /* makes it counted: an open synth keeps the old one */
+    if (!copy) { tsf_close(f); return 0; }
+    tsf_close(copy);
+    tsf_close(g_master);
+    g_master = f;
+    snprintf(g_from, sizeof(g_from), "%s", path);
+    g_size = (long long)st.st_size;
+    g_time = (long long)st.st_mtime;
+    return 1;
+}
+
 ms_synth *ms_open(int rate)
 {
-    if (!g_master) {
-        const char *p = ms_find();
-        if (!p) return NULL;
-        g_master = tsf_load_filename(p);
-        if (!g_master) return NULL;
-    }
+    int ok = 0;
+    for (int i = 0; i < g_npaths && !ok; i++) ok = load(g_path[i]);  /* one that can't be read gives way to the next */
+    if (!ok) return NULL;
     ms_synth *s = calloc(1, sizeof(*s));
-    s->f = s ? tsf_copy(g_master) : NULL;
-    if (!s || !s->f) {
-        free(s);
-        if (!g_users) { tsf_close(g_master); g_master = NULL; }
-        return NULL;
-    }
+    if (!s) return NULL;
+    s->f = tsf_copy(g_master);
+    if (!s->f) { free(s); return NULL; }
     g_users++;
     s->rate = rate;
-    tsf_set_output(s->f, TSF_STEREO_INTERLEAVED, rate, -3.0f);        /* a little headroom for a full band */
+    tsf_set_output(s->f, TSF_STEREO_INTERLEAVED, rate, MS_GAIN_DB);
     return s;
 }
 
@@ -65,8 +90,17 @@ void ms_free(ms_synth *s)
     if (!s) return;
     tsf_close(s->f);
     free(s);
-    if (--g_users <= 0) { g_users = 0; tsf_close(g_master); g_master = NULL; }
+    g_users--;
 }
+
+void ms_unload(void)
+{
+    if (g_users > 0) return;
+    tsf_close(g_master);
+    g_master = NULL;
+}
+
+int ms_unpacked(void) { return g_master ? tsf_unpacked_count(g_master) : 0; }
 
 void ms_mute(ms_synth *s, int channel, int muted)
 {
@@ -78,6 +112,7 @@ void ms_start(ms_synth *s, const mk_song *m)
 {
     tsf_reset(s->f);
     tsf_channel_set_presetnumber(s->f, 9, 0, 1);                     /* channel 10: the drum kit */
+    lim_init(&s->lim, (float)s->rate, MS_CEIL_DB);
     s->song = m;
     s->idx = 0;
     s->pos = 0;
@@ -102,25 +137,35 @@ static void apply(ms_synth *s, const mk_ev *e)
     }
 }
 
+/* n frames with no event in them, through the limiter (1.4 ms late) */
+static void play(ms_synth *s, int16_t *out, int n)
+{
+    float x[2 * MS_BLOCK], l[MS_BLOCK], r[MS_BLOCK];
+    while (n > 0) {
+        const int m = n < MS_BLOCK ? n : MS_BLOCK;
+        tsf_render_float(s->f, x, m, 0);
+        for (int i = 0; i < m; i++) { l[i] = x[2 * i]; r[i] = x[2 * i + 1]; }
+        lim_process(&s->lim, l, r, m);
+        for (int i = 0; i < m; i++) { out[2 * i] = (int16_t)lrintf(l[i] * 32767.0f); out[2 * i + 1] = (int16_t)lrintf(r[i] * 32767.0f); }
+        out += 2 * m;
+        n -= m;
+    }
+}
+
 int ms_render(ms_synth *s, int16_t *out, int frames)
 {
     int done = 0;
     while (done < frames && s->pos < s->total) {
+        uint64_t n = s->total - s->pos;                                /* after the last event: the tail */
         if (s->idx < s->song->n_ev) {
             const uint64_t at = (uint64_t)s->song->ev[s->idx].t_ms * (uint64_t)s->rate / 1000u;
             if (at <= s->pos) { apply(s, &s->song->ev[s->idx++]); continue; }
-            uint64_t n = at - s->pos;
-            if (n > (uint64_t)(frames - done)) n = (uint64_t)(frames - done);
-            tsf_render_short(s->f, out + 2 * done, (int)n, 0);
-            done += (int)n;
-            s->pos += n;
-        } else {
-            uint64_t n = s->total - s->pos;                            /* the tail */
-            if (n > (uint64_t)(frames - done)) n = (uint64_t)(frames - done);
-            tsf_render_short(s->f, out + 2 * done, (int)n, 0);
-            done += (int)n;
-            s->pos += n;
+            if (at - s->pos < n) n = at - s->pos;
         }
+        if (n > (uint64_t)(frames - done)) n = (uint64_t)(frames - done);
+        play(s, out + 2 * done, (int)n);
+        done += (int)n;
+        s->pos += n;
     }
     return done;
 }

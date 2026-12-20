@@ -19,6 +19,9 @@
      - Better low-pass filter without lowering performance too much
      - Support for modulators
 
+   CHANGED FOR TINYKARAOKE: samples are kept as 16 bit and an .sf3's are unpacked as they are needed, see
+   "TinyKaraoke patch" below.
+
    LICENSE (MIT)
 
    Copyright (C) 2017-2025 Bernhard Schelling
@@ -186,6 +189,9 @@ TSFDEF void tsf_note_off_all(tsf* f);
 // Returns the number of active voices
 TSFDEF int tsf_active_voice_count(tsf* f);
 
+// TinyKaraoke patch: how many of an .sf3's samples have been unpacked so far
+TSFDEF int tsf_unpacked_count(const tsf* f);
+
 // Render output samples into a buffer
 // You can either render as signed 16-bit values (tsf_render_short) or
 // as 32-bit float values (tsf_render_float)
@@ -327,10 +333,22 @@ typedef char tsf_char20[20];
 
 #define TSF_FourCCEquals(value1, value2) (value1[0] == value2[0] && value1[1] == value2[1] && value1[2] == value2[2] && value1[3] == value2[3])
 
+// TinyKaraoke patch: sample data stays 16 bit (TinySoundFont makes all of it float on loading), and the Vorbis samples
+// of an .sf3 stay packed until the first note that needs them (tsf_unpack), then unpacked while the font is loaded.
+struct tsf_packed
+{
+	tsf_u32 start, end;	// where the Ogg file is in packedData
+	tsf_u32 num;		// samples, once unpacked
+	short* data;
+	int bad;
+};
+
 struct tsf
 {
 	struct tsf_preset* presets;
-	float* fontSamples;
+	short* fontSamples;			// the file's sample chunk: 16 bit samples, or Ogg files in an .sf3
+	struct tsf_packed* packed;	// one per sample header; null when none is packed (shared by the copies, as fontSamples is)
+	int packedNum;
 	struct tsf_voice* voices;
 	struct tsf_channels* channels;
 
@@ -438,6 +456,7 @@ struct tsf_region
 	int freqModLFO, modLfoToPitch;
 	float delayVibLFO;
 	int freqVibLFO, vibLfoToPitch;
+	int packed; // TinyKaraoke patch: index into tsf::packed + 1, or 0 for a sample in fontSamples
 };
 
 struct tsf_preset
@@ -821,17 +840,30 @@ static int tsf_load_presets(tsf* res, struct tsf_hydra *hydra, unsigned int font
 								zoneRegion.delayVibLFO = (zoneRegion.delayVibLFO < -11950.0f ? 0.0f : tsf_timecents2Secsf(zoneRegion.delayVibLFO));
 
 								// Fixup sample positions
+								if (pigen->genAmount.wordAmount >= hydra->shdrNum) continue; // TinyKaraoke patch: checked
 								pshdr = &hydra->shdrs[pigen->genAmount.wordAmount];
+								zoneRegion.packed = 0;
+								if (res->packed && (pshdr->sampleType & 0x30))
+								{
+									// positions within the sample; tsf_unpack adds its length to the end
+									zoneRegion.packed = pigen->genAmount.wordAmount + 1;
+									zoneRegion.loop_start += pshdr->startLoop;
+									zoneRegion.loop_end += pshdr->endLoop - (pshdr->endLoop > 0 ? 1 : 0);
+								}
+								else
+								{
 								zoneRegion.offset += pshdr->start;
 								zoneRegion.end += pshdr->end;
 								zoneRegion.loop_start += pshdr->startLoop;
 								zoneRegion.loop_end += pshdr->endLoop;
 								if (pshdr->endLoop > 0) zoneRegion.loop_end -= 1;
 								if (zoneRegion.loop_end > fontSampleCount) zoneRegion.loop_end = fontSampleCount;
+								}
 								if (zoneRegion.pitch_keycenter == -1) zoneRegion.pitch_keycenter = pshdr->originalPitch;
 								zoneRegion.tune += pshdr->pitchCorrection;
 								zoneRegion.sample_rate = pshdr->sampleRate;
-								if (zoneRegion.end && zoneRegion.end < fontSampleCount) zoneRegion.end++;
+								if (zoneRegion.packed) {}
+								else if (zoneRegion.end && zoneRegion.end < fontSampleCount) zoneRegion.end++;
 								else zoneRegion.end = fontSampleCount;
 
 								preset->regions[region_index] = zoneRegion;
@@ -860,146 +892,97 @@ static int tsf_load_presets(tsf* res, struct tsf_hydra *hydra, unsigned int font
 			if (ppbag == hydra->pbags + pphdr->presetBagNdx && !hadGenInstrument)
 				globalRegion = presetRegion;
 		}
+		preset->regionNum = region_index; // TinyKaraoke patch: only those filled in
 	}
 	return 1;
 }
 
-#ifdef STB_VORBIS_INCLUDE_STB_VORBIS_H
-static int tsf_decode_ogg(const tsf_u8 *pSmpl, const tsf_u8 *pSmplEnd, float** pRes, tsf_u32* pResNum, tsf_u32* pResMax, tsf_u32 resInitial)
+// TinyKaraoke patch: replaces tsf_decode_ogg, tsf_decode_sf3_samples and tsf_load_samples (and drops the .sfo format).
+// Unpacks one sample of an .sf3 and finishes the regions that play it. Returns 0 if it can't be.
+static int tsf_unpack(tsf* f, int index)
 {
-	float *res = *pRes, *oldres; tsf_u32 resNum = *pResNum; tsf_u32 resMax = *pResMax; stb_vorbis *v;
-
-	// Use whatever stb_vorbis API that is available (either pull or push)
-	#if !defined(STB_VORBIS_NO_PULLDATA_API) && !defined(STB_VORBIS_NO_FROMMEMORY)
-	v = stb_vorbis_open_memory(pSmpl, (int)(pSmplEnd - pSmpl), TSF_NULL, TSF_NULL);
-	#else
-	{ int use, err; v = stb_vorbis_open_pushdata(pSmpl, (int)(pSmplEnd - pSmpl), &use, &err, TSF_NULL); pSmpl += use; }
-	#endif
-	if (v == TSF_NULL) return 0;
-
-	for (;;)
-	{
-		float** outputs; int n_samples;
-
-		// Decode one frame of vorbis samples with whatever stb_vorbis API that is available
-		#if !defined(STB_VORBIS_NO_PULLDATA_API) && !defined(STB_VORBIS_NO_FROMMEMORY)
-		n_samples = stb_vorbis_get_frame_float(v, TSF_NULL, &outputs);
-		if (!n_samples) break;
-		#else
-		if (pSmpl >= pSmplEnd) break;
-		{ int use = stb_vorbis_decode_frame_pushdata(v, pSmpl, (int)(pSmplEnd - pSmpl), TSF_NULL, &outputs, &n_samples); pSmpl += use; }
-		if (!n_samples) continue;
-		#endif
-
-		// Expand our output buffer if necessary then copy over the decoded frame samples
-		resNum += n_samples;
-		if (resNum > resMax)
-		{
-			do { resMax += (resMax ? (resMax < 1048576 ? resMax : 1048576) : resInitial); } while (resNum > resMax);
-			oldres = res;
-			res = (float*)TSF_REALLOC(res, resMax * sizeof(float));
-			if (!res) { TSF_FREE(oldres); stb_vorbis_close(v); return 0; }
-		}
-		TSF_MEMCPY(res + resNum - n_samples, outputs[0], n_samples * sizeof(float));
-	}
-	stb_vorbis_close(v);
-	*pRes = res; *pResNum = resNum; *pResMax = resMax;
-	return 1;
-}
-
-static int tsf_decode_sf3_samples(const void* rawBuffer, float** pFloatBuffer, unsigned int* pSmplCount, struct tsf_hydra *hydra)
-{
-	const tsf_u8* smplBuffer = (const tsf_u8*)rawBuffer;
-	tsf_u32 smplLength = *pSmplCount, resNum = 0, resMax = 0, resInitial = (smplLength > 0x100000 ? (smplLength & ~0xFFFFF) : 65536);
-	float *res = TSF_NULL, *oldres;
-	int i, shdrLast = hydra->shdrNum - 1, is_sf3 = 0;
-	for (i = 0; i <= shdrLast; i++)
-	{
-		struct tsf_hydra_shdr *shdr = &hydra->shdrs[i];
-		if (shdr->sampleType & 0x30) // compression flags (sometimes Vorbis flag)
-		{
-			const tsf_u8 *pSmpl = smplBuffer + shdr->start, *pSmplEnd = smplBuffer + shdr->end;
-			if (pSmpl + 4 > pSmplEnd || !TSF_FourCCEquals(pSmpl, "OggS"))
-			{
-				shdr->start = shdr->end = shdr->startLoop = shdr->endLoop = 0;
-				continue;
-			}
-
-			// Fix up sample indices in shdr (end index is set after decoding)
-			shdr->start = resNum;
-			shdr->startLoop += resNum;
-			shdr->endLoop += resNum;
-			if (!tsf_decode_ogg(pSmpl, pSmplEnd, &res, &resNum, &resMax, resInitial)) { TSF_FREE(res); return 0; }
-			shdr->end = resNum;
-			is_sf3 = 1;
-		}
-		else // raw PCM sample
-		{
-			float *out; short *in = (short*)smplBuffer + resNum, *inEnd; tsf_u32 oldResNum = resNum;
-			if (is_sf3) // Fix up sample indices in shdr
-			{
-				tsf_u32 fix_offset = resNum - shdr->start;
-				in -= fix_offset;
-				shdr->start = resNum;
-				shdr->end += fix_offset;
-				shdr->startLoop += fix_offset;
-				shdr->endLoop += fix_offset;
-			}
-			inEnd = in + ((shdr->end >= shdr->endLoop ? shdr->end : shdr->endLoop) - resNum);
-			if (i == shdrLast || (tsf_u8*)inEnd > (smplBuffer + smplLength)) inEnd = (short*)(smplBuffer + smplLength);
-			if (inEnd <= in) continue;
-
-			// expand our output buffer if necessary then convert the PCM data from short to float
-			resNum += (tsf_u32)(inEnd - in);
-			if (resNum > resMax)
-			{
-				do { resMax += (resMax ? (resMax < 1048576 ? resMax : 1048576) : resInitial); } while (resNum > resMax);
-				oldres = res;
-				res = (float*)TSF_REALLOC(res, resMax * sizeof(float));
-				if (!res) { TSF_FREE(oldres); return 0; }
-			}
-
-			// Convert the samples from short to float
-			for (out = res + oldResNum; in < inEnd;)
-				*(out++) = (float)(*(in++) / 32767.0);
-		}
-	}
-
-	// Trim the sample buffer down then return success (unless out of memory)
-	if (!(*pFloatBuffer = (float*)TSF_REALLOC(res, resNum * sizeof(float)))) *pFloatBuffer = res;
-	*pSmplCount = resNum;
-	return (res ? 1 : 0);
-}
-#endif
-
-static int tsf_load_samples(void** pRawBuffer, float** pFloatBuffer, unsigned int* pSmplCount, struct tsf_riffchunk *chunkSmpl, struct tsf_stream* stream)
-{
+	struct tsf_packed* p = &f->packed[index];
+	int i, j;
+	if (p->data) return 1;
+	if (p->bad) return 0;
+	p->bad = 1;
 	#ifdef STB_VORBIS_INCLUDE_STB_VORBIS_H
-	// With OGG Vorbis support we cannot pre-allocate the memory for tsf_decode_sf3_samples
-	tsf_u32 resNum, resMax; float* oldres;
-	*pSmplCount = chunkSmpl->size;
-	*pRawBuffer = (void*)TSF_MALLOC(*pSmplCount);
-	if (!*pRawBuffer || !stream->read(stream->data, *pRawBuffer, chunkSmpl->size)) return 0;
-	if (chunkSmpl->id[3] != 'o') return 1;
-
-	// Decode custom .sfo 'smpo' format where all samples are in a single ogg stream
-	resNum = resMax = 0;
-	if (!tsf_decode_ogg((tsf_u8*)*pRawBuffer, (tsf_u8*)*pRawBuffer + chunkSmpl->size, pFloatBuffer, &resNum, &resMax, 65536)) return 0;
-	oldres = *pFloatBuffer;
-	if (!(*pFloatBuffer = (float*)TSF_REALLOC(*pFloatBuffer, resNum * sizeof(float)))) *pFloatBuffer = oldres;
-	*pSmplCount = resNum;
-	return (*pFloatBuffer ? 1 : 0);
-	#else
-	// Inline convert the samples from short to float
-	float *res, *out; const short *in;
-	(void)pRawBuffer;
-	*pSmplCount = chunkSmpl->size / (unsigned int)sizeof(short);
-	*pFloatBuffer = (float*)TSF_MALLOC(*pSmplCount * sizeof(float));
-	if (!*pFloatBuffer || !stream->read(stream->data, *pFloatBuffer, chunkSmpl->size)) return 0;
-	for (res = *pFloatBuffer, out = res + *pSmplCount, in = (short*)res + *pSmplCount; out != res;)
-		*(--out) = (float)(*(--in) / 32767.0);
+	{
+		tsf_u32 num = 0, max = 0;
+		short *res = TSF_NULL, *grown;
+		stb_vorbis* v = stb_vorbis_open_memory((const tsf_u8*)f->fontSamples + p->start, (int)(p->end - p->start), TSF_NULL, TSF_NULL);
+		if (!v) return 0;
+		for (;;)
+		{
+			float** outputs; int n = stb_vorbis_get_frame_float(v, TSF_NULL, &outputs);
+			if (!n) break;
+			if (num + n + 1 > max)
+			{
+				max = (num + n + 1) * 2;
+				grown = (short*)TSF_REALLOC(res, max * sizeof(short));
+				if (!grown) { TSF_FREE(res); stb_vorbis_close(v); return 0; }
+				res = grown;
+			}
+			for (i = 0; i < n; i++)
+			{
+				float x = outputs[0][i] * 32767.0f;
+				res[num++] = (short)(x > 32767.0f ? 32767.0f : x < -32768.0f ? -32768.0f : x < 0 ? x - 0.5f : x + 0.5f);
+			}
+		}
+		stb_vorbis_close(v);
+		if (!num) { TSF_FREE(res); return 0; }
+		res[num] = 0; // the interpolation reads one past the last
+		grown = (short*)TSF_REALLOC(res, (num + 1) * sizeof(short));
+		p->data = (grown ? grown : res);
+		p->num = num;
+		p->bad = 0;
+	}
+	for (i = 0; i != f->presetNum; i++)
+		for (j = 0; j != f->presets[i].regionNum; j++)
+		{
+			struct tsf_region* region = &f->presets[i].regions[j];
+			if (region->packed != index + 1) continue;
+			region->end += p->num;
+			if (region->end > p->num) region->end = p->num;
+			if (region->loop_end >= p->num) region->loop_end = p->num - 1;
+		}
 	return 1;
+	#else
+	return 0;
 	#endif
+}
+
+TSFDEF int tsf_unpacked_count(const tsf* f)
+{
+	int i, n = 0;
+	for (i = 0; i < f->packedNum; i++) n += (f->packed[i].data != TSF_NULL);
+	return n;
+}
+
+static int tsf_find_packed(tsf* f, struct tsf_hydra* hydra, tsf_u32 size)
+{
+	int i, any = 0;
+	for (i = 0; i < hydra->shdrNum; i++) if (hydra->shdrs[i].sampleType & 0x30) any = 1;
+	if (!any) return 1;
+	f->packed = (struct tsf_packed*)TSF_MALLOC(hydra->shdrNum * sizeof(struct tsf_packed));
+	if (!f->packed) return 0;
+	TSF_MEMSET(f->packed, 0, hydra->shdrNum * sizeof(struct tsf_packed));
+	f->packedNum = hydra->shdrNum;
+	for (i = 0; i < hydra->shdrNum; i++)
+	{
+		struct tsf_hydra_shdr* shdr = &hydra->shdrs[i];
+		f->packed[i].start = shdr->start;
+		f->packed[i].end = shdr->end;
+		f->packed[i].bad = (!(shdr->sampleType & 0x30) || shdr->end > size || shdr->start > shdr->end || shdr->end - shdr->start < 4);
+	}
+	return 1;
+}
+
+static int tsf_load_samples(short** pSamples, tsf_u32* pSize, struct tsf_riffchunk *chunkSmpl, struct tsf_stream* stream)
+{
+	*pSize = chunkSmpl->size;
+	*pSamples = (short*)TSF_MALLOC(chunkSmpl->size);
+	return (*pSamples && stream->read(stream->data, *pSamples, chunkSmpl->size));
 }
 
 static int tsf_voice_envelope_release_samples(struct tsf_voice_envelope* e, float outSampleRate)
@@ -1220,7 +1203,7 @@ static void tsf_voice_calcpitchratio(struct tsf_voice* v, float pitchShift, floa
 static void tsf_voice_render(tsf* f, struct tsf_voice* v, float* outputBuffer, int numSamples)
 {
 	struct tsf_region* region = v->region;
-	float* input = f->fontSamples;
+	const short* input = (region->packed ? f->packed[region->packed - 1].data : f->fontSamples); // TinyKaraoke patch
 	float* outL = outputBuffer;
 	float* outR = (f->outputmode == TSF_STEREO_UNWEAVED ? outL + numSamples : TSF_NULL);
 
@@ -1292,7 +1275,7 @@ static void tsf_voice_render(tsf* f, struct tsf_voice* v, float* outputBuffer, i
 					unsigned int pos = (unsigned int)tmpSourceSamplePosition, nextPos = (pos >= tmpLoopEnd && isLooping ? tmpLoopStart : pos + 1);
 
 					// Simple linear interpolation.
-					float alpha = (float)(tmpSourceSamplePosition - pos), val = (input[pos] * (1.0f - alpha) + input[nextPos] * alpha);
+					float alpha = (float)(tmpSourceSamplePosition - pos), val = (input[pos] * (1.0f - alpha) + input[nextPos] * alpha) * (1.0f / 32767.0f);
 
 					// Low-pass filter.
 					if (tmpLowpass.active) val = tsf_voice_lowpass_process(&tmpLowpass, val);
@@ -1313,7 +1296,7 @@ static void tsf_voice_render(tsf* f, struct tsf_voice* v, float* outputBuffer, i
 					unsigned int pos = (unsigned int)tmpSourceSamplePosition, nextPos = (pos >= tmpLoopEnd && isLooping ? tmpLoopStart : pos + 1);
 
 					// Simple linear interpolation.
-					float alpha = (float)(tmpSourceSamplePosition - pos), val = (input[pos] * (1.0f - alpha) + input[nextPos] * alpha);
+					float alpha = (float)(tmpSourceSamplePosition - pos), val = (input[pos] * (1.0f - alpha) + input[nextPos] * alpha) * (1.0f / 32767.0f);
 
 					// Low-pass filter.
 					if (tmpLowpass.active) val = tsf_voice_lowpass_process(&tmpLowpass, val);
@@ -1333,7 +1316,7 @@ static void tsf_voice_render(tsf* f, struct tsf_voice* v, float* outputBuffer, i
 					unsigned int pos = (unsigned int)tmpSourceSamplePosition, nextPos = (pos >= tmpLoopEnd && isLooping ? tmpLoopStart : pos + 1);
 
 					// Simple linear interpolation.
-					float alpha = (float)(tmpSourceSamplePosition - pos), val = (input[pos] * (1.0f - alpha) + input[nextPos] * alpha);
+					float alpha = (float)(tmpSourceSamplePosition - pos), val = (input[pos] * (1.0f - alpha) + input[nextPos] * alpha) * (1.0f / 32767.0f);
 
 					// Low-pass filter.
 					if (tmpLowpass.active) val = tsf_voice_lowpass_process(&tmpLowpass, val);
@@ -1364,9 +1347,8 @@ TSFDEF tsf* tsf_load(struct tsf_stream* stream)
 	struct tsf_riffchunk chunkHead;
 	struct tsf_riffchunk chunkList;
 	struct tsf_hydra hydra;
-	void* rawBuffer = TSF_NULL;
-	float* floatBuffer = TSF_NULL;
-	tsf_u32 smplCount = 0;
+	short* samples = TSF_NULL;
+	tsf_u32 smplSize = 0;
 
 	if (!tsf_riffchunk_read(TSF_NULL, &chunkHead, stream) || !TSF_FourCCEquals(chunkHead.id, "sfbk"))
 	{
@@ -1408,13 +1390,9 @@ TSFDEF tsf* tsf_load(struct tsf_stream* stream)
 		{
 			while (tsf_riffchunk_read(&chunkList, &chunk, stream))
 			{
-				if ((TSF_FourCCEquals(chunk.id, "smpl")
-						#ifdef STB_VORBIS_INCLUDE_STB_VORBIS_H
-						|| TSF_FourCCEquals(chunk.id, "smpo")
-						#endif
-					) && !rawBuffer && !floatBuffer && chunk.size >= sizeof(short))
+				if (TSF_FourCCEquals(chunk.id, "smpl") && !samples && chunk.size >= sizeof(short))
 				{
-					if (!tsf_load_samples(&rawBuffer, &floatBuffer, &smplCount, &chunk, stream)) goto out_of_memory;
+					if (!tsf_load_samples(&samples, &smplSize, &chunk, stream)) goto out_of_memory;
 				}
 				else stream->skip(stream->data, chunk.size);
 			}
@@ -1425,25 +1403,23 @@ TSFDEF tsf* tsf_load(struct tsf_stream* stream)
 	{
 		//if (e) *e = TSF_INVALID_INCOMPLETE;
 	}
-	else if (!rawBuffer && !floatBuffer)
+	else if (!samples)
 	{
 		//if (e) *e = TSF_INVALID_NOSAMPLEDATA;
 	}
 	else
 	{
-		#ifdef STB_VORBIS_INCLUDE_STB_VORBIS_H
-		if (!floatBuffer && !tsf_decode_sf3_samples(rawBuffer, &floatBuffer, &smplCount, &hydra)) goto out_of_memory;
-		#endif
 		res = (tsf*)TSF_MALLOC(sizeof(tsf));
 		if (res) TSF_MEMSET(res, 0, sizeof(tsf));
-		if (!res || !tsf_load_presets(res, &hydra, smplCount)) goto out_of_memory;
+		if (!res || !tsf_find_packed(res, &hydra, smplSize) || !tsf_load_presets(res, &hydra, smplSize / (tsf_u32)sizeof(short))) goto out_of_memory;
 		res->outSampleRate = 44100.0f;
-		res->fontSamples = floatBuffer;
-		floatBuffer = TSF_NULL; // don't free below
+		res->fontSamples = samples;
+		samples = TSF_NULL; // don't free below
 	}
 	if (0)
 	{
 		out_of_memory:
+		if (res) TSF_FREE(res->packed);
 		TSF_FREE(res);
 		res = TSF_NULL;
 		//if (e) *e = TSF_OUT_OF_MEMORY;
@@ -1451,7 +1427,7 @@ TSFDEF tsf* tsf_load(struct tsf_stream* stream)
 	TSF_FREE(hydra.phdrs); TSF_FREE(hydra.pbags); TSF_FREE(hydra.pmods);
 	TSF_FREE(hydra.pgens); TSF_FREE(hydra.insts); TSF_FREE(hydra.ibags);
 	TSF_FREE(hydra.imods); TSF_FREE(hydra.igens); TSF_FREE(hydra.shdrs);
-	TSF_FREE(rawBuffer);   TSF_FREE(floatBuffer);
+	TSF_FREE(samples);
 	return res;
 }
 
@@ -1483,6 +1459,8 @@ TSFDEF void tsf_close(tsf* f)
 		struct tsf_preset *preset = f->presets, *presetEnd = preset + f->presetNum;
 		for (; preset != presetEnd; preset++) TSF_FREE(preset->regions);
 		TSF_FREE(f->presets);
+		if (f->packed) { int i; for (i = 0; i != f->packedNum; i++) TSF_FREE(f->packed[i].data); }
+		TSF_FREE(f->packed);
 		TSF_FREE(f->fontSamples);
 		TSF_FREE(f->refCount);
 	}
@@ -1565,6 +1543,7 @@ TSFDEF int tsf_note_on(tsf* f, int preset_index, int key, float vel)
 	{
 		struct tsf_voice *voice, *v, *vEnd; TSF_BOOL doLoop; float lowpassFilterQDB, lowpassFc;
 		if (key < region->lokey || key > region->hikey || midiVelocity < region->lovel || midiVelocity > region->hivel) continue;
+		if (region->packed && !tsf_unpack(f, region->packed - 1)) continue; // TinyKaraoke patch
 
 		voice = TSF_NULL, v = f->voices, vEnd = v + f->voiceNum;
 		if (region->group)

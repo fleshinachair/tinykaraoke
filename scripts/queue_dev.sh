@@ -13,7 +13,7 @@ DEV="$ROOT/build/queue_dev"
 SONGS="${1:-$ROOT/testdata}"
 [ -d "$SONGS" ] || SONGS="$ROOT/tests/fixtures/songs"
 mkdir -p "$DEV/songs"
-[ -f "$DEV/soundfont.sf2" ] || cp "$ROOT"/testdata/midi/*.sf2 "$DEV/soundfont.sf2" 2>/dev/null || true
+{ bash "$ROOT/scripts/get_soundfont.sh" && cp -u "$ROOT/build/soundfont/FluidR3Mono_GM.sf3" "$DEV/"; } || echo "no soundfont: MIDI songs won't play"
 LIBS=(-lm -lpthread); EXE=""
 case "$(uname -s)" in MINGW*|MSYS*) LIBS+=(-lws2_32); EXE=.exe ;; esac
 

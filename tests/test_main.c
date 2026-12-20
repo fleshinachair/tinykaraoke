@@ -2849,11 +2849,12 @@ static void test_midi(void)
         CHECK(lib->e[0].kind == KAR_KIND_MIDI && lib->e[2].kind == KAR_KIND_ZIP, "kinds: loose, zip");
     }
     kar_library_free(lib);
-    /* playing needs a soundfont: the engine's message without one, then (if testdata has one) the real thing */
+    /* playing needs a soundfont: the engine's message without one */
+    mkdir_p("build/midi"); mkdir_p("build/midi/songs");
+    copy_file("tests/fixtures/midi/Twinkle Test.kar", "build/midi/songs/Twinkle Test.kar");
+    remove("build/midi/soundfont.sf2");
+    remove("build/midi/" MS_BUNDLED);
     {
-        mkdir_p("build/midi"); mkdir_p("build/midi/songs");
-        copy_file("tests/fixtures/midi/Twinkle Test.kar", "build/midi/songs/Twinkle Test.kar");
-        remove("build/midi/soundfont.sf2");
         kar_t *k = kar_create("build/midi", NULL, 0);
         drain(k);
         rt_set(k, "play_song", "0");
@@ -2863,10 +2864,51 @@ static void test_midi(void)
         CHECK(strstr(b, "No soundfont") != NULL, "no soundfont: it says so (%s)", b);
         kar_destroy(k);
     }
-    FILE *sf = fopen("testdata/midi/GeneralUser-GS.sf2", "rb");
-    if (!sf) { printf("testdata/midi/GeneralUser-GS.sf2: not there (the playing tests are skipped)\n"); return; }
-    fclose(sf);
-    copy_file("testdata/midi/GeneralUser-GS.sf2", "build/midi/soundfont.sf2");
+    /* the bundled one (here a tiny one): what a song plays is unpacked by its notes, once; and full scale isn't passed */
+    copy_file("tests/fixtures/midi/tiny.sf3", "build/midi/" MS_BUNDLED);
+    {
+        const char *const paths[] = { "build/midi/soundfont.sf2", "build/midi/" MS_BUNDLED };
+        ms_set_paths(paths, 2);
+        uint8_t *b;
+        size_t len;
+        CHECK(kar_read_file("tests/fixtures/midi/Twinkle Test.kar", &b, &len, 1u << 20) == 0, "reads the .kar");
+        static int16_t first[2 * 44100 * 4], again[2 * 44100 * 4];
+        for (int pass = 0; pass < 3; pass++) {
+            if (pass == 2) { FILE *f = fopen("build/midi/soundfont.sf2", "wb"); fputs("not a soundfont", f); fclose(f); }
+            kar_dec d;
+            CHECK(kar_dec_open(&d, b, len), "opens with the bundled soundfont (pass %d)", pass);
+            CHECK(ms_unpacked() == (pass ? 2 : 0), "pass %d starts with %d samples unpacked", pass, ms_unpacked());
+            int16_t *out = pass ? again : first;
+            const uint64_t got = kar_dec_read(&d, 44100 * 4, out);
+            long peak = 0;
+            double late = 0;                                          /* the last half second: the looped note still sounds */
+            for (uint64_t i = 0; i < 2 * got; i++) { const long a = labs(out[i]); peak = a > peak ? a : peak; if (i > 2 * got - 44100) late += a; }
+            CHECK(got == 44100 * 4 && peak > 2000 && peak < 32000 && late / 44100 > 200, "it plays: %d frames, peak %ld, end %.0f", (int)got, peak, late / 44100);
+            kar_dec_close(&d);
+            CHECK(ms_unpacked() == 2, "the tune's and the drum's samples unpacked, kept after the song, the unused one left (%d)", ms_unpacked());
+            if (pass) CHECK(memcmp(first, again, sizeof(first)) == 0, "the same again (pass %d: %s)", pass, pass == 2 ? "past a broken soundfont.sf2" : "a second time");
+        }
+        remove("build/midi/soundfont.sf2");
+        /* sixteen loud notes at once: the limiter holds them under full scale instead of the clamp */
+        char err[80];
+        mk_song *m = mk_parse(b, len, err, sizeof(err));
+        static mk_ev ev[16];
+        for (int i = 0; i < 16; i++) ev[i] = (mk_ev){ 0, MK_NOTE_ON, 0, (uint8_t)(50 + i), 127 };
+        mk_song loud = *m;
+        loud.ev = ev;
+        loud.n_ev = 16;
+        ms_synth *s = ms_open(44100);
+        ms_start(s, &loud);
+        const int n = ms_render(s, first, 44100);
+        int full = 0, hot = 0;
+        for (int i = 2 * 4410; i < 2 * n; i++) { full += abs(first[i]) >= 32700; hot += abs(first[i]) > 20000; }
+        CHECK(n == 44100 && !full && hot > 500, "a loud chord is limited, not cut off (%d at full scale, %d loud)", full, hot);
+        ms_free(s);
+        ms_unload();
+        CHECK(ms_unpacked() == 0, "unloaded");
+        mk_free(m);
+        free(b);
+    }
     kar_t *k = kar_create("build/midi", NULL, 0);
     drain(k);
     rt_set(k, "cue", "0");
@@ -2882,7 +2924,7 @@ static void test_midi(void)
         kar_worker_step(k);
         for (int q = 0; q < 256; q++) peak = labs(out[q]) > peak ? labs(out[q]) : peak;
     }
-    CHECK(peak > 2000, "it makes sound through the soundfont (peak %ld)", peak);
+    CHECK(peak > 2000, "it makes sound through the bundled soundfont (peak %ld)", peak);
     static char lyr[LYR_TEST_MAX];
     CHECK(rt_get(k, "lyrics", lyr, sizeof(lyr)) > 0 && strstr(lyr, "|1|"), "the lyrics are drawn (%.20s)", lyr);
     rt_set(k, "transport", "stop");

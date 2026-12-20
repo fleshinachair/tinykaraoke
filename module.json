@@ -2,7 +2,7 @@
     "id": "tinykaraoke",
     "name": "TinyKaraoke",
     "abbrev": "KAR",
-    "version": "0.6.0",
+    "version": "0.7.0",
     "description": "Karaoke player with a live vocal chain: plays MP3+G (.zip, or .mp3 + .cdg pairs), UltraStar songs (.txt chart + .mp3/.ogg/.wav/.flac) and MIDI karaoke (.kar, through a soundfont), sings through polish, pitch tune, harmony, echo and reverb from TinyVoice, and mixes your voice with the backing track. Jog to pick a song, 8 knobs for the voice.",
     "author": "Mat Taylor",
     "component_type": "overtake",
@@ -16,6 +16,6 @@
         "label": "Karaoke songs",
         "extensions": [".zip", ".mp3", ".cdg", ".lrc", ".txt", ".ogg", ".wav", ".flac", ".kar", ".mid", ".midi", ".sf2"],
         "optional": true,
-        "description": "MP3+G karaoke: a .zip holding an .mp3 and a .cdg, or an .mp3 and a .cdg with the same name (a timed .lrc can stand in for the .cdg, and .ogg, .flac or .wav for the .mp3). UltraStar: the chart (.txt) and the audio it names (.mp3, .ogg, .wav or .flac) in one folder, or both in a .zip. MIDI karaoke (.kar, or a .mid with lyrics) plays through a General MIDI soundfont: put one named soundfont.sf2 here. Songs in /data/UserData/UserLibrary/Karaoke/ are found too. Press Shift + Menu on the Move to rescan."
+        "description": "MP3+G karaoke: a .zip holding an .mp3 and a .cdg, or an .mp3 and a .cdg with the same name (a timed .lrc can stand in for the .cdg, and .ogg, .flac or .wav for the .mp3). UltraStar: the chart (.txt) and the audio it names (.mp3, .ogg, .wav or .flac) in one folder, or both in a .zip. MIDI karaoke (.kar, or a .mid with lyrics) plays through the soundfont that comes with it, or your own: a General MIDI one named soundfont.sf2 here. Songs in /data/UserData/UserLibrary/Karaoke/ are found too. Press Shift + Menu on the Move to rescan."
     }
 }

@@ -4,7 +4,7 @@
 #   scripts/build.sh     -> build/tinykaraoke/ + build/TinyKaraoke.tar.gz
 #
 # Needs zig, and Go for the phone queue's service (sidecar/) and the AirPlay part (airplay/, which fetches its library
-# from GitHub the first time).
+# from GitHub the first time, as the soundfont is).
 # Env overrides: ZIG, GO, TARGET, OPT
 set -euo pipefail
 
@@ -51,6 +51,10 @@ grep -q '"exec": "tinykaraoke-queue"' "$ROOT/module.json" || { echo "error: modu
 bash "$ROOT/scripts/build_airplay.sh"
 cp "$ROOT/build/airplay/tinykaraoke-airplay" "$ROOT/build/airplay/LICENSE-AIRPLAY.txt" "$OUT/"
 chmod 755 "$OUT/tinykaraoke-airplay"
+
+# The soundfont MIDI karaoke plays through when the user has put none of their own there.
+bash "$ROOT/scripts/get_soundfont.sh"
+cp "$ROOT/build/soundfont/FluidR3Mono_GM.sf3" "$ROOT/build/soundfont/LICENSE-SOUNDFONT.txt" "$OUT/"
 
 cp "$ROOT/module.json" "$OUT/module.json"
 cp "$ROOT/src/ui/ui.js" "$OUT/ui.js"

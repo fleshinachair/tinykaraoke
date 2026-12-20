@@ -43,6 +43,10 @@ What TinyKaraoke can do so far, oldest first, and then ideas for later. The idea
   - The TV's background lights up after a line sung well, and a new swirling one to choose.
   - The phones' Lyrics tab shows what the TV shows, without the QR code.
   - Songs with timed lyrics (`.lrc`), and `.ogg`, `.flac` or `.wav` audio next to a `.cdg` or `.lrc`.
+- **0.7.0** (2026-12-20)
+  - MIDI karaoke plays straight away: a soundfont comes with TinyKaraoke. Your own `soundfont.sf2` still comes first.
+  - Busy MIDI songs no longer distort, and use much less memory.
+  - A shorter README, with a picture of the TV page.
 
 ## Ideas
 
@@ -52,7 +56,6 @@ What TinyKaraoke can do so far, oldest first, and then ideas for later. The idea
 - **Medley and shuffle:** song snippets one after another, or random songs as background music.
 - **Guide vocals:** on or off, for songs with a separate vocal track, and muting the melody in MIDI songs.
 - **Cleaner key and tempo changes for MIDI songs:** move the notes themselves instead of shifting the audio.
-- **A bundled or downloadable soundfont,** once one has a clear licence and a sensible size.
 - **Make karaoke from your own MP3s:** a tool for your computer that finds the timed lyrics (for example from [LRCLIB](https://lrclib.net)), takes the vocals out, and hands the Move an ordinary MP3+G zip. Separating vocals is too much work for the Move itself.
 - **Vocal reduce on the Move:** quickly dims a centred lead voice. Rougher than real separation.
 - **Record your take,** saved with the backing track.
