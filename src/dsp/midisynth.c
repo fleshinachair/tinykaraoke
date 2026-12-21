@@ -19,7 +19,7 @@ struct ms_synth {
     uint16_t muted;             /* bit per channel */
     limiter_t lim;
     tsf *mf;                    /* the melody channel's own synth (ms_split), or NULL */
-    int mel_ch;
+    uint16_t mel_mask;          /* the channels it plays */
     float md[2][LIM_LOOK];      /* the melody, delayed as the limiter delays the mix */
     int mw;
 };
@@ -113,13 +113,14 @@ void ms_mute(ms_synth *s, int channel, int muted)
     if (muted) s->muted |= (uint16_t)(1u << channel); else s->muted &= (uint16_t)~(1u << channel);
 }
 
-int ms_split(ms_synth *s, int channel)
+int ms_split(ms_synth *s, uint16_t channels)
 {
-    if (channel < 0 || channel > 15 || channel == 9 || s->mf) return 0;
+    channels &= (uint16_t)~(1u << 9);
+    if (!channels || s->mf) return 0;
     s->mf = tsf_copy(s->f);                                          /* shares the samples */
     if (!s->mf) return 0;
     tsf_set_output(s->mf, TSF_STEREO_INTERLEAVED, s->rate, MS_GAIN_DB);
-    s->mel_ch = channel;
+    s->mel_mask = channels;
     return 1;
 }
 
@@ -139,7 +140,7 @@ void ms_start(ms_synth *s, const mk_song *m)
 
 static void apply(ms_synth *s, const mk_ev *e)
 {
-    tsf *f = s->mf && e->ch == s->mel_ch ? s->mf : s->f;               /* the melody to its own synth */
+    tsf *f = s->mf && ((s->mel_mask >> e->ch) & 1u) ? s->mf : s->f;               /* the melody to its own synth */
     switch (e->kind) {
     case MK_NOTE_ON:
         if (!(s->muted & (1u << e->ch))) tsf_channel_note_on(f, e->ch, e->a, (float)e->b / 127.0f);

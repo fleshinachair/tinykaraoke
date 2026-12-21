@@ -140,6 +140,12 @@ let tuneOn = false, tuneRun = 0, tuneCents = 0;
 /* mic clash: bit i = Schwung slot i */
 const SLOTS = 4;
 const MUTE_NOTE = "/data/UserData/schwung/modules/overtake/tinykaraoke/muted-slots.txt";
+/* The settings kept from one session to the next: the voice, not what belongs to one song or one moment (the song's key shift, the
+ * Vocal cut, the muted mic, a voice key picked by hand). An update leaves this file where it is (Schwung's manager merges the
+ * tarball in, and install.sh replaces named files only). */
+const KNOBS_FILE = "/data/UserData/schwung/modules/overtake/tinykaraoke/knobs.json";
+const KNOBS_KEEP = ["preset", "polish", "tune", "harmony", "formant", "echo", "reverb", "mix", "mic_gain", "speaker", "spkWhy", "spkauto",
+                    "blend", "autokey", "echosync", "level"];
 let clash = 0;                /* slots audibly using the mic */
 let ours = 0;                 /* slots we muted, and will unmute */
 let dismissed = 0;            /* slots the user chose to leave alone */
@@ -312,12 +318,40 @@ function nextScreen() {
     dirty = true;
 }
 
+/* put the kept settings back (the DSP's "state" restore does the work), once, as the module opens */
+function restoreKnobs() {
+    if (typeof host_read_file !== "function") return;
+    try {
+        const raw = host_read_file(KNOBS_FILE);
+        if (!raw) return;
+        const o = JSON.parse(raw), keep = {};
+        for (const k of KNOBS_KEEP) if (typeof o[k] === "string" && o[k].length < 40) keep[k] = o[k];
+        if (Object.keys(keep).length) setp("state", JSON.stringify(keep));
+    } catch (err) { /* a broken file: start as usual */ }
+}
+
+/* write them when they change and have held still for two reads (about 2 s): a few writes in a session, none for the same settings */
+let knobsSeen = null, knobsSaved = null, knobsStable = 0;
+function saveKnobs(o) {
+    if (typeof host_write_file !== "function") return;
+    const keep = {};
+    for (const k of KNOBS_KEEP) if (o[k] !== undefined) keep[k] = String(o[k]);
+    const j = JSON.stringify(keep);
+    if (knobsSaved === null) { knobsSaved = knobsSeen = j; return; }     /* the first read is what we start with, not a change */
+    if (j !== knobsSeen) { knobsSeen = j; knobsStable = 0; return; }
+    if (j !== knobsSaved && ++knobsStable >= 2) {
+        host_write_file(KNOBS_FILE, j);
+        knobsSaved = j;
+    }
+}
+
 function pollState() {
     if (tickN - lastEdit < 45) return;       /* a knob was turned in the last ~0.75 s */
     const s = getp("state");
     if (!s) return;
     try {
         const o = JSON.parse(s);
+        saveKnobs(o);
         for (const e of ENC) if (o[e.key] !== undefined) vals[e.key] = e.kind === "enum" ? o[e.key] : parseInt(o[e.key], 10);
         if (o.preset !== undefined) vals.preset = o.preset;
         if (o.vocut !== undefined) vals.vocut = parseInt(o.vocut, 10);
@@ -1171,6 +1205,9 @@ globalThis.init = function () {
     dismissed = 0;
     muteReqSeen = null;
     restoreFromNote();
+    restoreKnobs();
+    knobsSeen = knobsSaved = null;
+    knobsStable = 0;
 };
 
 globalThis.onUnload = function () { if (ours) unmuteOurs(); };

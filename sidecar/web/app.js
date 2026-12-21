@@ -153,9 +153,9 @@ var HOLD = 900, EVERY = 80;                           // ms: how long a moved co
 function signed(v, unit) { return (v > 0 ? "+" : "") + v + unit; }
 var CONTROLS = [
   { key: "preset", kind: "pads", label: "Voice" },
-  { key: "mix", label: "Balance", min: 0, max: 100, text: function (v) { return "Mic " + Math.min(100, v * 2) + " / Track " + Math.min(100, (100 - v) * 2); } },
-  { key: "vocut", label: "Vocal cut (the song's own singer)", min: 0, max: 100, text: function (v) { return v ? "Cut " + v + "%" : "Off"; } },
-  { key: "key", label: "Song key", min: -6, max: 6, text: function (v) { return v ? signed(v, Math.abs(v) === 1 ? " semitone" : " semitones") : "Original"; } },
+  { key: "mix", label: "Balance", min: 0, max: 100, text: function (v) { return v === 50 ? "Both full" : v < 50 ? "Mic " + v * 2 + "%" : "Track " + (100 - v) * 2 + "%"; } },
+  { key: "vocut", label: "Vocal cut", hint: "the song's own singer turned down", min: 0, max: 100, text: function (v) { return v ? "Cut " + v + "%" : "Off"; } },
+  { key: "key", label: "Song key", min: -6, max: 6, text: function (v) { return v ? signed(v, " st") : "Original"; } },
   { key: "echo", label: "Echo", min: 0, max: 100 },
   { key: "reverb", label: "Reverb", min: 0, max: 100 },
   { key: "polish", label: "Polish", min: 0, max: 100 },
@@ -190,9 +190,10 @@ function buildControls() {
   built = want;
   var box = $("controls");
   box.textContent = "";
+  var grid = null;
   CONTROLS.forEach(function (c) {
     if (c.host && !st.host) return;
-    var d = el("div", "c_" + (c.kind || "slider"));
+    var d = el("div", "c_" + (c.kind || "knob"));
     if (c.kind === "pads") {
       d.appendChild(el("h3", "", c.label));
       var g = el("div", "pads " + c.key);
@@ -211,16 +212,67 @@ function buildControls() {
       d.appendChild(l);
       c.set = function (v) { i.checked = Number(v) === 1; };
     } else {
-      var lab = c.lab = el("label", "", c.label), out = el("output"), r = el("input");
-      lab.htmlFor = r.id = "c_" + c.key;
-      r.type = "range"; r.min = c.min; r.max = c.max; r.step = 1;
-      var say = function (v) { out.textContent = c.text ? c.text(v) : v + "%"; };
-      r.addEventListener("input", function () { say(Number(r.value)); param(c.key, r.value); });
-      c.set = function (v) { r.value = v; say(Number(v)); };
-      d.append(lab, out, r);
+      knob(c, d);
+      if (!grid) { grid = el("div", "c_knobs"); box.appendChild(grid); }       // every knob in one grid, where the first stands
+      grid.appendChild(d);
+      return;
     }
     box.appendChild(d);
   });
+}
+// A knob, not a slider: a tap does nothing, so a thumb that lands on one while scrolling can't push it to full.
+// Dragging up or down turns it (relative to where it was), KNOB_PX of travel for the whole range.
+var KNOB_PX = 220;
+function knob(c, d) {
+  var span = c.max - c.min, at = 0, now = c.min, y0 = 0, on = false;
+  var k = el("div", "knob" + (c.key === "echo" || c.key === "reverb" || c.key === "polish" || c.key === "tune" || c.key === "formant" ? "" : " cool"));
+  k.tabIndex = 0;
+  k.setAttribute("role", "slider");
+  k.setAttribute("aria-label", c.label + (c.hint ? ": " + c.hint : ""));
+  k.innerHTML = '<svg viewBox="0 0 64 64"><path class="trk" d="M12.2 51.8A28 28 0 1 1 51.8 51.8"/>' +
+    '<path class="val" pathLength="100" d="M12.2 51.8A28 28 0 1 1 51.8 51.8"/><circle class="cap" cx="32" cy="32" r="21"/>' +
+    '<line class="ptr" x1="32" y1="14" x2="32" y2="22"/></svg>';
+  var arc = k.querySelector(".val"), ptr = k.querySelector(".ptr");
+  var lab = c.lab = el("div", "label", c.label), out = el("output");
+  var show = function (v) {
+    var f = (v - c.min) / span;
+    now = v;
+    arc.setAttribute("stroke-dasharray", (f * 100).toFixed(1) + " 100");
+    ptr.setAttribute("transform", "rotate(" + (-135 + f * 270).toFixed(1) + " 32 32)");
+    out.textContent = c.text ? c.text(v) : v + "%";
+    k.setAttribute("aria-valuemin", c.min);
+    k.setAttribute("aria-valuemax", c.max);
+    k.setAttribute("aria-valuenow", v);
+    k.setAttribute("aria-valuetext", out.textContent);
+  };
+  var turn = function (v) {
+    v = Math.max(c.min, Math.min(c.max, Math.round(v)));
+    held[c.key] = Date.now() + HOLD;
+    if (v !== now) { show(v); param(c.key, v); }
+  };
+  var locked = function () { return $("controls").disabled; };
+  k.addEventListener("pointerdown", function (e) {
+    if (locked()) return;
+    e.preventDefault();
+    if (k.setPointerCapture) k.setPointerCapture(e.pointerId);
+    on = true; y0 = e.clientY; at = now;
+  });
+  k.addEventListener("pointermove", function (e) {
+    if (!on) return;
+    at = Math.max(c.min, Math.min(c.max, at + (y0 - e.clientY) * span / KNOB_PX));     // kept unrounded: slow drags add up
+    y0 = e.clientY;
+    turn(at);
+  });
+  ["pointerup", "pointercancel"].forEach(function (t) { k.addEventListener(t, function () { on = false; }); });
+  k.addEventListener("keydown", function (e) {
+    var s = { ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1, PageUp: 10, PageDown: -10, Home: -span, End: span }[e.key];
+    if (!s || locked()) return;
+    e.preventDefault();
+    turn(now + s);
+  });
+  c.set = function (v) { show(Number(v)); };
+  d.append(k, lab, out);
+  show(c.min);
 }
 function drawControls() {
   buildControls();
@@ -230,7 +282,7 @@ function drawControls() {
   CONTROLS.forEach(function (c) {
     if (!c.set || (c.host && !st.host) || Date.now() < (held[c.key] || 0)) return;
     if (st.params[c.key] !== undefined) c.set(st.params[c.key]);
-    if (c.key === "vocut" && c.lab) c.lab.textContent = Number(st.params.vocut_mel) === 1 ? "Melody cut (the tune's instrument)" : c.label;
+    if (c.key === "vocut" && c.lab) c.lab.textContent = Number(st.params.vocut_mel) === 1 ? "Melody cut" : c.label;
   });
 }
 

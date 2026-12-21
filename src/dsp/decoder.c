@@ -86,11 +86,11 @@ int kar_dec_open(kar_dec *d, const uint8_t *buf, size_t len)
     return 1;
 }
 
-int kar_dec_melody(kar_dec *d, int channel)
+int kar_dec_melody(kar_dec *d, uint16_t channels)
 {
     if (d->kind != KAR_DEC_MIDI || !d->h) return 0;
     midi_h *h = d->h;
-    if (!ms_split(h->s, channel)) return 0;
+    if (!ms_split(h->s, channels)) return 0;
     ms_start(h->s, h->m);                                       /* nothing has played yet: start again with it apart */
     return 1;
 }

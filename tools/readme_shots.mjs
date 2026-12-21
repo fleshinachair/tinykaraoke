@@ -30,7 +30,7 @@ const SONGS = ["Demo - Tiny Song", "Example - Last Bus Home", "Example - Neon Ra
                "Sample Band - Sunday Drive", "Sample Band - Two Steps Left", "Sample Band - Wide Open Road"];
 const KEYS = "gaxkwdni";                 // a-x: key letters (see KEY_NAMES in the page)
 const base = {
-    preset: "Pop Polish", key: "0", echo: "35", reverb: "28", polish: "60", tune: "55", harmony: "+3rd", mic_gain: "3", mix: "50",
+    preset: "Pop Polish", key: "0", echo: "35", reverb: "28", polish: "60", tune: "55", harmony: "+3rd", formant: "0", vocut: "0", vocutMono: "0", mic_gain: "3", mix: "50",
     vkey: "F#", vscale: "Major", mic_mute: "0", speaker: "0", notches: "0", blend: "1", blendDb: "2", autokey: "1", songKey: "F#",
     echosync: "1", songBpm: "120", songs: String(SONGS.length), list: SONGS.join("\n"), keys: KEYS, song: "0", name: SONGS[0],
     dur: "32", pos: "7.4", playing: "1", cdg: "7", queue: "2,4,6", queueIn: "-1", clash: "0", clashMuted: "0", scoreId: "1", score: "-1"

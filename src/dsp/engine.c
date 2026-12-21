@@ -50,6 +50,8 @@
 #define VIZ_PCM_STEP   (2 * KAR_SR)    /* frames of a loaded song measured per worker step */
 #define KEY_REST_MS    4               /* the worker rests this long after each step of the key scan */
 #define SCORE_FILE     "scores.txt"    /* best scores: bytes|score|path, later lines win */
+#define CUT_FILE       "vocut.txt"     /* each song's Vocal cut: bytes|percent|path, later lines win */
+#define CUT_HOLD_S     2               /* seconds the knob must rest before it is saved */
 #define SCORE_LUCK_KEY 0.41f           /* a note picked blindly is this much in tune: in a major or minor key ... */
 #define SCORE_LUCK_ANY 0.70f           /* ... and with all twelve notes */
 #define SCORE_LIVE_S   5.0f            /* sung this long before the TV page shows a score in the making */
@@ -123,6 +125,8 @@ struct kar {
     blend_t blend;                   /* auto blend: the voice's level and room in the music */
     vocut_t vc;                      /* the song's own singer turned down (Shift + Mix) */
     float   vocut;                   /* how far, 0..1 */
+    int     cut_left;                /* frames until a changed Vocal cut is saved for the song (0 none) */
+    uint32_t cut_gen;                /* the song it was changed on */
     const kar_song *vc_song;         /* the song vc has been listening to */
     int     vc_mono_seen;            /* "a mono song: nothing to cut" as the state last said */
     int     mel_want;                /* a MIDI song with its melody apart: the vocal cut takes that off instead (%) */
@@ -316,7 +320,7 @@ struct kar {
 };
 
 struct key_ent { uint64_t h; uint32_t bytes; key_map map; chord_seg *ch; int ch_n; };
-struct score_ent { uint64_t h; uint32_t bytes; int best[KAR_BESTS]; };
+struct score_ent { uint64_t h; uint32_t bytes; int best[KAR_BESTS]; int cut; };
 
 /* ================================================================ helpers */
 static void sleep_ms(int ms)
@@ -451,6 +455,8 @@ static void rt_sync(kar_t *k)
         k->stop_pending = 0;
         k->ended = 0;
         k->key_user = 0;                                 /* a new song: its own key */
+        k->cut_left = 0;
+        if (s && s->vocut >= 0) k->vocut = (float)s->vocut / 100.0f;      /* and its own Vocal cut, if it has one */
         memcpy(k->who, k->who_next, sizeof(k->who));
         k->who_next[0] = '\0';
         k->duel = duel_names(k->who, NULL, NULL);
@@ -993,6 +999,10 @@ void kar_render(kar_t *k, const int16_t *mic_in, int16_t *out, int frames)
         const int vm = k->vocut > 0.0f && !(k->cur && k->cur->mel) && vc_mono_heard(&k->vc);
         if (vm != k->vc_mono_seen) { k->vc_mono_seen = vm; k->rev++; }
     }
+    if (k->cut_left > 0) {
+        k->cut_left -= frames;
+        if (k->cut_left <= 0 && k->cur && k->cur->gen == k->cut_gen) send_cmd(k, KAR_CMD_VOCUT, pct(k->vocut), (int)k->cut_gen);
+    }
     if (fin) {
         score_finish(k);
         if (k->q_n) k->q_wait = KAR_QUEUE_GAP_S * KAR_SR;
@@ -1068,6 +1078,14 @@ static int parse_num(const char *val, float *out)
     return 0;
 }
 
+/* the Vocal cut was moved by hand: save it for this song once it rests */
+static void cut_touched(kar_t *k)
+{
+    if (k->restoring || !k->cur) return;
+    k->cut_left = CUT_HOLD_S * KAR_SR;
+    k->cut_gen = k->cur->gen;
+}
+
 static int set_pct(float *dst, const char *val)
 {
     float v;
@@ -1093,7 +1111,7 @@ static int set_param_rt(kar_t *k, const char *key, const char *val)
     else if (!strcmp(key, "echo"))     { if (set_pct(&k->vp.echo, val)) return -1; }
     else if (!strcmp(key, "reverb"))   { if (set_pct(&k->vp.reverb, val)) return -1; }
     else if (!strcmp(key, "mix"))      { if (set_pct(&k->mix, val)) return -1; }
-    else if (!strcmp(key, "vocut"))    { if (set_pct(&k->vocut, val)) return -1; }
+    else if (!strcmp(key, "vocut"))    { if (set_pct(&k->vocut, val)) return -1; cut_touched(k); }
     else if (!strcmp(key, "harmony")) {
         /* "Formant -" / "Formant +" were Harmony options before the Formant knob (a saved state may hold them) */
         if (!kar_strcasecmp(val, "Formant -") || !kar_strcasecmp(val, "Formant +")) {
@@ -1228,7 +1246,7 @@ static int set_param_rt(kar_t *k, const char *key, const char *val)
         const kar_preset *p = &kar_presets[k->preset];
         if (!strcmp(val, "key")) k->key_shift = 0;
         else if (!strcmp(val, "mix")) k->mix = 0.5f;
-        else if (!strcmp(val, "vocut")) k->vocut = 0.0f;
+        else if (!strcmp(val, "vocut")) { k->vocut = 0.0f; cut_touched(k); }
         else if (!strcmp(val, "polish")) k->vp.polish = p->polish;
         else if (!strcmp(val, "tune")) k->vp.tune = p->tune;
         else if (!strcmp(val, "harmony")) k->vp.harmony = p->harmony;
@@ -1945,28 +1963,57 @@ static int best_find(const kar_t *k, uint64_t h, uint32_t bytes)
     return -1;
 }
 
-static void best_put(kar_t *k, uint64_t h, uint32_t bytes, int slot, int score)
+static int ent_for(kar_t *k, uint64_t h, uint32_t bytes)
 {
     int i = best_find(k, h, bytes);
     if (i < 0) {
         if (k->best_n == k->best_cap) {
             const int nc = k->best_cap ? k->best_cap * 2 : 64;
             struct score_ent *ne = realloc(k->best, (size_t)nc * sizeof(*ne));
-            if (!ne) return;
+            if (!ne) return -1;
             k->best = ne;
             k->best_cap = nc;
         }
         i = k->best_n++;
         k->best[i].h = h;
         k->best[i].bytes = bytes;
+        k->best[i].cut = -1;
         for (int j = 0; j < KAR_BESTS; j++) k->best[i].best[j] = -1;
     }
-    k->best[i].best[slot] = score;
+    return i;
+}
+
+static void best_put(kar_t *k, uint64_t h, uint32_t bytes, int slot, int score)
+{
+    const int i = ent_for(k, h, bytes);
+    if (i >= 0) k->best[i].best[slot] = score;
+}
+
+/* vocut.txt: "bytes|percent|path" */
+static void cut_load(kar_t *k)
+{
+    char path[KAR_PATH_MAX + 16], line[KAR_PATH_MAX + 64];
+    snprintf(path, sizeof(path), "%s/" CUT_FILE, k->rec_dir);
+    FILE *f = fopen(path, "rb");
+    if (!f) return;
+    while (fgets(line, sizeof(line), f)) {
+        char *nl = strpbrk(line, "\r\n"), *end;
+        if (nl) *nl = '\0';
+        const unsigned long bytes = strtoul(line, &end, 10);
+        if (end == line || *end != '|') continue;
+        char *p = end + 1;
+        const long v = strtol(p, &end, 10);
+        if (end == p || *end != '|' || v < 0 || v > 100 || !end[1]) continue;
+        const int i = ent_for(k, path_hash(end + 1), (uint32_t)bytes);
+        if (i >= 0) k->best[i].cut = (int)v;
+    }
+    fclose(f);
 }
 
 static void best_load(kar_t *k)
 {
     k->best_loaded = 1;
+    cut_load(k);
     char path[KAR_PATH_MAX + 16], line[KAR_PATH_MAX + 64];
     snprintf(path, sizeof(path), "%s/" SCORE_FILE, k->rec_dir);
     FILE *f = fopen(path, "rb");
@@ -1991,6 +2038,30 @@ static void best_of(kar_t *k, const char *path, uint32_t bytes, int *best)
     if (!k->best_loaded) best_load(k);
     const int i = best_find(k, path_hash(path), bytes);
     for (int j = 0; j < KAR_BESTS; j++) best[j] = i < 0 ? -1 : k->best[i].best[j];
+}
+
+static int cut_of(kar_t *k, const char *path, uint32_t bytes)
+{
+    if (!k->best_loaded) best_load(k);
+    const int i = best_find(k, path_hash(path), bytes);
+    return i < 0 ? -1 : k->best[i].cut;
+}
+
+/* RT: the Vocal cut was left at pct on the song of load gen */
+static void cut_save(kar_t *k, int pct_v, uint32_t gen)
+{
+    const kar_song *s = k->w_song;
+    if (!s || s->gen != gen || pct_v < 0 || pct_v > 100) return;
+    if (!k->best_loaded) best_load(k);
+    const int i = ent_for(k, path_hash(s->path), s->bytes);
+    if (i < 0 || k->best[i].cut == pct_v) return;
+    k->best[i].cut = pct_v;
+    char fp[KAR_PATH_MAX + 16];
+    snprintf(fp, sizeof(fp), "%s/" CUT_FILE, k->rec_dir);
+    FILE *f = fopen(fp, "ab");
+    if (!f) return;
+    fprintf(f, "%u|%d|%s\n", s->bytes, pct_v, s->path);
+    fclose(f);
 }
 
 /* RT gave a new best for the song of load gen */
@@ -2241,9 +2312,9 @@ static void do_load(kar_t *k, int idx, int autoplay)
         return;
     }
     s->cap = cap;
-    if (x.melody_ch >= 0 && k->mp3.kind == KAR_DEC_MIDI && k->mp3.rate == KAR_SR) {   /* the tune apart, for the vocal cut */
+    if (x.melody_mask && k->mp3.kind == KAR_DEC_MIDI && k->mp3.rate == KAR_SR) {   /* the tune apart, for the vocal cut */
         s->mel = malloc((size_t)cap * 2 * sizeof(int16_t));
-        if (s->mel && !kar_dec_melody(&k->mp3, x.melody_ch)) { free(s->mel); s->mel = NULL; }
+        if (s->mel && !kar_dec_melody(&k->mp3, x.melody_mask)) { free(s->mel); s->mel = NULL; }
     }
     s->cdg = cdg;
     s->cdg_len = (uint32_t)cdg_len;
@@ -2270,6 +2341,7 @@ static void do_load(kar_t *k, int idx, int autoplay)
     }
     free(x.lines);
     best_of(k, e->path, e->bytes, s->best);
+    s->vocut = cut_of(k, e->path, e->bytes);
     s->gen = ++k->gen_next ? k->gen_next : ++k->gen_next;
     s->autoplay = autoplay;
     s->src_rate = k->mp3.rate;
@@ -2744,6 +2816,7 @@ int kar_worker_step(kar_t *k)
         if (c.op == KAR_CMD_RESCAN) do_rescan(k);
         else if (c.op == KAR_CMD_LOAD) do_load(k, c.arg, c.flag);
         else if (c.op == KAR_CMD_SCORE) best_save(k, c.arg, (uint32_t)c.flag);
+        else if (c.op == KAR_CMD_VOCUT) cut_save(k, c.arg, (uint32_t)c.flag);
         return 1;
     }
     if (shift_step(k, 1)) return 1;

@@ -79,6 +79,7 @@ typedef struct kar_song {
     float lines_ms;                    /* their lengths added up */
     _Atomic int lines_ready;
     int  best[KAR_BESTS];              /* its best scores (-1 none): set by the worker before publishing, then RT's */
+    int  vocut;                        /* the Vocal cut saved for it, percent (-1 none): the worker's, read by RT when it takes the song */
 } kar_song;
 
 typedef struct {
@@ -95,7 +96,7 @@ typedef struct {
 extern const kar_preset kar_presets[KAR_PRESETS];
 extern const char *const kar_harmony_names[KAR_HARM_COUNT];
 
-enum { KAR_CMD_NONE = 0, KAR_CMD_RESCAN, KAR_CMD_LOAD, KAR_CMD_SCORE };
+enum { KAR_CMD_NONE = 0, KAR_CMD_RESCAN, KAR_CMD_LOAD, KAR_CMD_SCORE, KAR_CMD_VOCUT };
 
 typedef struct { int op; int arg; int flag; } kar_cmd;
 

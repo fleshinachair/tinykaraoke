@@ -513,7 +513,6 @@ void kar_extra_free(kar_extra *x)
     free(x->notes);
     free(x->lines);
     memset(x, 0, sizeof(*x));
-    x->melody_ch = -1;
 }
 
 /* The CD+G for a .lrc; path: the song's, whose name says what the text doesn't. */
@@ -622,7 +621,7 @@ static int midi_cdg_of(const char *path, const uint8_t *buf, size_t len, uint8_t
         if (!m->lyrics->hdr.title[0]) snprintf(m->lyrics->hdr.title, sizeof(m->lyrics->hdr.title), "%.95s", stem);
     }
     *cdg = ustar_make_cdg(m->lyrics, cdg_len);
-    if (*cdg && x) { take_words(x, m->lyrics); x->notes = kn_from_midi(m, &x->n_notes, &x->melody_ch); }
+    if (*cdg && x) { take_words(x, m->lyrics); x->notes = kn_from_midi(m, &x->n_notes, &x->melody_mask); }
     mk_free(m);
     if (!*cdg) { set_err(err, errlen, "can't make lyrics from the MIDI file"); return -1; }
     return 0;
@@ -797,7 +796,7 @@ static int song_files(const kar_entry *e, uint8_t **mp3, size_t *mp3_len, uint8_
 int kar_song_files_words(const kar_entry *e, uint8_t **mp3, size_t *mp3_len, uint8_t **cdg, size_t *cdg_len,
                          kar_extra *x, char *err, int errlen)
 {
-    if (x) { memset(x, 0, sizeof(*x)); x->melody_ch = -1; }
+    if (x) memset(x, 0, sizeof(*x));
     const int rc = song_files(e, mp3, mp3_len, cdg, cdg_len, x, err, errlen);
     if (rc != 0 && x) kar_extra_free(x);
     return rc;

@@ -75,7 +75,7 @@ typedef struct {
     int       n_notes;
     uint32_t (*lines)[2];       /* when each line is sung, ms: from, to */
     int       n_lines;
-    int       melody_ch;        /* a MIDI file's channel that plays the tune (0-15), else -1 */
+    uint16_t  melody_mask;      /* a MIDI file's channels that play the tune (a bit each), else 0 */
 } kar_extra;
 void kar_extra_free(kar_extra *x);
 /* The same, and those (x may be NULL; left empty when it fails) */

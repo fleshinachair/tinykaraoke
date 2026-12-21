@@ -58,6 +58,10 @@ What TinyKaraoke can do so far, oldest first, and then ideas for later. The idea
   - The song title on one line with the artist small underneath, on every screen; the guests' QR code is now top right on the TV page, as big as the artwork.
   - Song names are tidied: `Artist:` / `Title:` labels, years in brackets, key tags and underscores go.
   - **Find lyrics online** and **Find artwork online** also in the Remote UI.
+- **0.9.1** (2026-12-21)
+  - Your voice settings (preset, the knobs, speaker mode, scoring level) are remembered between sessions and through updates. The **Vocal cut** is kept for each song.
+  - **Melody cut** on MIDI songs also takes out the instruments that play the tune again (Cecilia's brass), not just the first.
+  - The phones' controls are knobs, not sliders: a tap does nothing, so scrolling can't push one to full.
 
 ## Ideas
 

@@ -22,8 +22,9 @@ typedef struct {
 } kar_note;
 
 kar_note *kn_from_ustar(const ustar_song *u, int *n);
-/* The channel carrying the tune, found by its notes starting with the syllables. NULL if none does. */
-kar_note *kn_from_midi(const mk_song *m, int *n, int *ch);
+/* The channel carrying the tune, found by its notes starting with the syllables. NULL if none does. *mel_mask (may be NULL)
+ * gets that channel's bit, and those of any channel that plays the same notes again (a brass section over the trumpet). */
+kar_note *kn_from_midi(const mk_song *m, int *n, uint16_t *mel_mask);
 /* [[t0,t1,pitch,kind],..] for the TV page, malloc'd */
 char     *kn_json(const kar_note *a, int n);
 

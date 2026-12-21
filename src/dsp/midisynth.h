@@ -33,13 +33,13 @@ int       ms_unpacked(void);
 void      ms_start(ms_synth *s, const mk_song *m);
 /* Up to `frames` more stereo frames into out; returns how many (fewer at the end, then 0). */
 int       ms_render(ms_synth *s, int16_t *out, int frames);
-/* The same, and the melody channel alone (ms_split; mel may be NULL) into mel, as loud as it is in out:
+/* The same, and the melody channels alone (ms_split; mel may be NULL) into mel, as loud as it is in out:
  * out - mel is the song without it (to an int16 step). */
 int       ms_render_mel(ms_synth *s, int16_t *out, int16_t *mel, int frames);
 /* Mute a MIDI channel (0-15): the vocal melody, for instance. */
 void      ms_mute(ms_synth *s, int channel, int muted);
-/* Play channel (not the drums) on a synth of its own, so ms_render_mel can give it apart. Before ms_start.
+/* Play these channels (a bit each, not the drums) on a synth of their own, so ms_render_mel can give it apart. Before ms_start.
  * Returns 1, or 0 (then it plays as before). */
-int       ms_split(ms_synth *s, int channel);
+int       ms_split(ms_synth *s, uint16_t channels);
 
 #endif

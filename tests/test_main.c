@@ -1806,6 +1806,13 @@ static void sing(kar_t *k, double hz, long frames, double *ph)
     }
 }
 
+/* render silence (a short song may have ended: the clock for a saved setting runs on) */
+static void idle(kar_t *k, long frames)
+{
+    static int16_t mic[2 * 128], out[2 * 128];
+    for (long done = 0; done < frames; done += 128) { rt_render(k, mic, out, 128); if ((done & 1023) == 0) kar_worker_step(k); }
+}
+
 static int score_of(kar_t *k, int *r)                                       /* id|score|tune|words|best|new */
 {
     char b[96];
@@ -1878,6 +1885,46 @@ static void test_score(void)
     sing(k, 220.0, 44100 * 7 / 10, &ph);                                    /* stopped 70% in: it counts */
     rt_set(k, "transport", "stop");
     CHECK(score_of(k, r) == 0 && r[0] == 1 && r[4] == first, "stopped 70%% in: score %d, best before %d (want %d)", r[1], r[4], first);
+    kar_destroy(k);
+
+    /* the Vocal cut is a song setting: kept per song once it has rested, a song with none keeps what is set */
+    mkdir_p("build/cut");
+    remove("build/cut/vocut.txt");
+    k = kar_create("build/cut", "tests/fixtures/songs", 0);
+    drain(k);
+    int ia = -1, ib = -1;
+    for (int i = 0; i < 2; i++) {
+        char nm[256];
+        snprintf(b, sizeof(b), "song:%d", i);
+        rt_get(k, b, nm, sizeof(nm));
+        if (!strcmp(nm, "Loose Test - Pair")) ia = i;
+        if (!strcmp(nm, "Tone Test - Sine 440")) ib = i;
+    }
+    CHECK(ia >= 0 && ib >= 0 && ia != ib, "two songs to switch between (%d, %d)", ia, ib);
+    char va[16], vb[16];
+    snprintf(va, sizeof(va), "%d", ia);
+    snprintf(vb, sizeof(vb), "%d", ib);
+    rt_set(k, "play_song", va); drain(k); idle(k, 4410);
+    rt_set(k, "vocut", "40");
+    idle(k, 3 * 44100); drain(k);                                 /* left alone: saved */
+    rt_set(k, "play_song", vb); drain(k); idle(k, 4410);
+    CHECK(rt_get(k, "song_name", b, sizeof(b)) > 0 && strstr(b, "Tone"), "the second song is playing (%s)", b);
+    CHECK(rt_get(k, "vocut", b, sizeof(b)) > 0 && !strcmp(b, "40"), "a song with none keeps the cut set (%s)", b);
+    rt_set(k, "vocut", "10");
+    idle(k, 3 * 44100); drain(k);
+    rt_set(k, "play_song", va); drain(k); idle(k, 4410);
+    CHECK(rt_get(k, "vocut", b, sizeof(b)) > 0 && !strcmp(b, "40"), "back to the first song: its own cut (%s)", b);
+    rt_set(k, "play_song", vb); drain(k); idle(k, 4410);
+    CHECK(rt_get(k, "vocut", b, sizeof(b)) > 0 && !strcmp(b, "10"), "and the second: its own (%s)", b);
+    rt_set(k, "play_song", va); drain(k); idle(k, 4410);
+    rt_set(k, "vocut", "70");                                               /* moved, then the song changes before it rests */
+    idle(k, 22050);
+    rt_set(k, "play_song", vb); drain(k); idle(k, 4410);
+    kar_destroy(k);
+    k = kar_create("build/cut", "tests/fixtures/songs", 0);                /* remembered next time */
+    drain(k);
+    rt_set(k, "play_song", va); drain(k); idle(k, 4410);
+    CHECK(rt_get(k, "vocut", b, sizeof(b)) > 0 && !strcmp(b, "40"), "after a restart: its cut is 40, the unfinished 70 wasn't kept (%s)", b);
     kar_destroy(k);
 }
 
@@ -2748,6 +2795,28 @@ static void test_notes(void)
         CHECK(n == 42 || n == 43, "Twinkle's tune has its notes (%d)", n);
         CHECK(same == 14, "and they're the tune (%d of 14)", same);
         free(t);
+        if (m) {   /* a channel that plays the tune again is found with it; one a fifth above, or one that plays only now and then, is not */
+            uint16_t base = 0, got = 0;
+            free(kn_from_midi(m, &n, &base));
+            CHECK(base && !(base & (base - 1)), "one channel carries the tune (mask %x)", base);
+            int lead = 0;
+            while (!(base & (1u << lead))) lead++;
+            mk_ev *ev = malloc((size_t)m->n_ev * 3 * sizeof(*ev));
+            int cnt = 0, few = 0;
+            for (int i = 0; i < m->n_ev; i++) {
+                ev[cnt++] = m->ev[i];
+                if (m->ev[i].ch != lead || (m->ev[i].kind != MK_NOTE_ON && m->ev[i].kind != MK_NOTE_OFF)) continue;
+                ev[cnt] = m->ev[i]; ev[cnt++].ch = 13;                                        /* the same notes */
+                ev[cnt] = m->ev[i]; ev[cnt].ch = 14; ev[cnt++].a = (uint8_t)(m->ev[i].a + 7); /* a fifth above */
+                if (m->ev[i].kind == MK_NOTE_ON && few++ < 6) { ev[cnt] = m->ev[i]; ev[cnt++].ch = 12; }   /* six of them only */
+            }
+            mk_song dup = *m;
+            dup.ev = ev;
+            dup.n_ev = cnt;
+            free(kn_from_midi(&dup, &n, &got));
+            CHECK(got == (uint16_t)(base | (1u << 13)), "the same notes on another channel go with it, a fifth above and a few don't (%x, want %x)", got, base | (1u << 13));
+            free(ev);
+        }
         if (m) {                                             /* the tune's channel gone: no other one passes for it */
             int lead = -1, hi = -1;
             for (int i = 0; i < m->n_ev; i++) if (m->ev[i].kind == MK_NOTE_ON && m->ev[i].ch != 9 && m->ev[i].a > hi) { hi = m->ev[i].a; lead = m->ev[i].ch; }
@@ -3037,16 +3106,17 @@ static void test_midi(void)
         ms_free(s);
         {   /* the tune's channel apart (the vocal cut on a MIDI song): the song as before, and less it, the song without it */
             static int16_t mel[2 * 44100 * 4], muted[2 * 44100 * 4];
-            int nn = 0, ch = -1;
+            int nn = 0;
+            uint16_t ch = 0;
             free(kn_from_midi(m, &nn, &ch));
-            CHECK(ch >= 0 && ch != 9, "the tune's channel (%d)", ch);
+            CHECK(ch && !(ch & (1u << 9)), "the tune's channel (mask %x)", ch);
             kar_dec d;
             CHECK(kar_dec_open(&d, b, len) && kar_dec_read(&d, 44100 * 4, first) == 44100 * 4, "the whole song");
             kar_dec_close(&d);
             CHECK(kar_dec_open(&d, b, len) && kar_dec_melody(&d, ch) && kar_dec_read_mel(&d, 44100 * 4, again, mel) == 44100 * 4, "the song, its tune apart");
             kar_dec_close(&d);
             ms_synth *w = ms_open(44100);
-            ms_mute(w, ch, 1);
+            for (int c = 0; c < 16; c++) if (ch & (1u << c)) ms_mute(w, c, 1);
             ms_start(w, m);
             CHECK(ms_render(w, muted, 44100 * 4) == 44100 * 4, "the song, its tune muted");
             ms_free(w);

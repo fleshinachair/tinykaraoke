@@ -200,8 +200,9 @@ const slots = [{}, {}, {}, { "synth:consumes_line_input": "1", "slot:muted": "0"
 let note_ = "";
 g.shadow_get_param = (i, k) => slots[i][k] ?? null;
 g.shadow_set_param_timeout = (i, k, v) => { slots[i][k] = v; return true; };
-g.host_write_file = (p, v) => { note_ = v; return true; };
-g.host_read_file = () => note_;
+const files = {};
+g.host_write_file = (p, v) => { if (p.endsWith("muted-slots.txt")) note_ = v; else files[p] = v; return true; };
+g.host_read_file = p => p.endsWith("muted-slots.txt") ? note_ : files[p] ?? null;
 g.host_module_get_param = plainGet;
 dspState = { ...dspState, clash: "0", clashMuted: "0", muteReq: "0" };
 tick(250);
@@ -226,6 +227,46 @@ assert.equal(note_, "0");
 slots[3]["slot:muted"] = "1"; note_ = "8";                      // as after a crash
 g.init();
 assert.equal(slots[3]["slot:muted"], "0", "next start restores a slot left muted");
+
+// settings kept between sessions: written once they have held still, only what is the voice's, and read back as the module opens
+{
+    const KNOBS = "/data/UserData/schwung/modules/overtake/tinykaraoke/knobs.json";
+    for (const k of Object.keys(files)) delete files[k];
+    const was = dspState;
+    g.init();
+    tick(70);
+    assert.equal(files[KNOBS], undefined, "nothing changed: no file written");
+    dspState = { ...was, polish: "80", echo: "33", key: "3", vocut: "40", mic_mute: "1", harmony: "+3rd", spkWhy: "0", speaker: "0" };
+    tick(70);
+    assert.equal(files[KNOBS], undefined, "not yet: it may still be moving");
+    tick(130);
+    const kept = JSON.parse(files[KNOBS]);
+    assert.deepEqual([kept.polish, kept.echo, kept.harmony], ["80", "33", "+3rd"], "the voice's settings are kept: " + files[KNOBS]);
+    assert.ok(!("key" in kept) && !("vocut" in kept) && !("mic_mute" in kept), "but not the song's key, the Vocal cut (a song setting) or the muted mic");
+    const writes = [];
+    const w = g.host_write_file;
+    g.host_write_file = (p, v) => { writes.push(p); return w(p, v); };
+    tick(400);
+    assert.equal(writes.length, 0, "the same settings are not written again");
+    g.host_write_file = w;
+    // a new session: they go back through the DSP's own restore, before anything else is sent
+    sets.length = 0;
+    g.init();
+    tick(1);
+    const sent = sets.find(([k]) => k === "state");
+    assert.ok(sent, "the saved settings are sent to the DSP");
+    const back = JSON.parse(sent[1]);
+    assert.deepEqual([back.polish, back.echo, back.harmony], ["80", "33", "+3rd"]);
+    assert.ok(!("key" in back) && !("vocut" in back), "nothing else comes back");
+    files[KNOBS] = "{ not json";
+    sets.length = 0;
+    g.init(); tick(1);
+    assert.ok(!sets.some(([k]) => k === "state"), "a broken file is ignored");
+    for (const k of Object.keys(files)) delete files[k];
+    dspState = was;
+    g.init();
+    tick(70);
+}
 
 // pads: presets on the bottom row, tuner, lyrics, mic meter; Shift + pad opens the song pads
 {

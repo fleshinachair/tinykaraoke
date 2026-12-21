@@ -46,6 +46,10 @@ static int by_time(const void *x, const void *y)
 #define LINE_MS    300u         /* around a lyric line, still the singer's */
 #define TUNE_SYLS  0.7f         /* of the syllables, at least, have to have their note */
 #define TUNE_MIN   0.5f
+#define DBL_MS         40       /* a channel plays the tune again: its notes start this close to the tune's... */
+#define DBL_OWN        75       /* ...at least this many percent of them do, */
+#define DBL_COVER      25       /* and they cover this many percent of the tune, */
+#define DBL_MIN_NOTES  20       /* in at least this many notes */
 
 /* the first index whose t0 is at or after t */
 static int from(const kar_note *a, int n, uint32_t t)
@@ -55,16 +59,65 @@ static int from(const kar_note *a, int n, uint32_t t)
     return lo;
 }
 
-kar_note *kn_from_midi(const mk_song *m, int *n_out, int *ch_out)
+typedef struct { uint32_t t; int p; } onset;
+static int by_onset(const void *a, const void *b)
+{
+    const onset *x = a, *y = b;
+    return x->t < y->t ? -1 : x->t > y->t;
+}
+static int onsets(const mk_song *m, int ch, onset *out)
+{
+    int n = 0;
+    for (int i = 0; i < m->n_ev; i++) {
+        const mk_ev *e = &m->ev[i];
+        if (e->ch == ch && e->kind == MK_NOTE_ON && e->b) out[n++] = (onset){ e->t_ms, e->a & 127 };
+    }
+    qsort(out, (size_t)n, sizeof(*out), by_onset);
+    return n;
+}
+/* how many of a's onsets have one in b within DBL_MS, the same note in any octave */
+static int onsets_in(const onset *a, int na, const onset *b, int nb)
+{
+    int hit = 0, j0 = 0;
+    for (int i = 0; i < na; i++) {
+        while (j0 < nb && b[j0].t + DBL_MS < a[i].t) j0++;
+        for (int j = j0; j < nb && b[j].t <= a[i].t + DBL_MS; j++)
+            if ((a[i].p - b[j].p) % 12 == 0) { hit++; break; }
+    }
+    return hit;
+}
+
+/* the channels that play the tune again, note for note (a brass section on top of the trumpet): almost all their notes are the
+ * tune's and they cover a good part of it. Accompaniment, harmonies and chords don't qualify. */
+static uint16_t doubles(const mk_song *m, int lead, int cap)
+{
+    uint16_t mask = 0;
+    onset *a = malloc((size_t)cap * sizeof(*a)), *b = malloc((size_t)cap * sizeof(*b));
+    if (a && b) {
+        const int na = onsets(m, lead, a);
+        for (int c = 0; na > 0 && c < 16; c++) {
+            if (c == lead || c == 9) continue;
+            const int nb = onsets(m, c, b);
+            if (nb < DBL_MIN_NOTES) continue;
+            if (onsets_in(b, nb, a, na) * 100 >= DBL_OWN * nb && onsets_in(a, na, b, nb) * 100 >= DBL_COVER * na) mask |= (uint16_t)(1u << c);
+        }
+    }
+    free(a);
+    free(b);
+    return mask;
+}
+
+kar_note *kn_from_midi(const mk_song *m, int *n_out, uint16_t *mel_mask)
 {
     *n_out = 0;
-    if (ch_out) *ch_out = -1;
+    if (mel_mask) *mel_mask = 0;
     const ustar_song *u = m->lyrics;
     if (!u || u->n_notes < 4) return NULL;
     int cap = 1;
     for (int i = 0; i < m->n_ev; i++) cap += m->ev[i].kind == MK_NOTE_ON;
     kar_note *a = malloc((size_t)cap * sizeof(*a)), *best = NULL;
     float best_fit = TUNE_MIN;
+    int lead = -1;
     for (int ch = 0; a && ch < 16; ch++) {
         if (ch == 9) continue;                                  /* drums */
         int n = 0, open[128], chords = 0;
@@ -110,9 +163,10 @@ kar_note *kn_from_midi(const mk_song *m, int *n_out, int *ch_out)
         best = c;
         best_fit = fit;
         *n_out = tidy(best, keep);
-        if (ch_out) *ch_out = ch;
+        lead = ch;
     }
     free(a);
+    if (best && mel_mask) *mel_mask = (uint16_t)((1u << lead) | doubles(m, lead, cap));
     return best;
 }
 

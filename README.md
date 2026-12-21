@@ -66,8 +66,10 @@ Import them from the browser remote, upload them in Schwung Manager (**Modules â
 | Knob 6 **Echo** | Stereo echo, its repeats on the song's beat |
 | Knob 7 **Reverb** | Plate |
 | Knob 8 **Mix** | Centre: both at full level. Left: track only. Right: mic only |
-| **Shift** + knob 8 **Vocal cut** | Turns the song's own singer down, for songs that aren't backing tracks: sound that is the same in both speakers goes down (up to 24 dB, between 150 Hz and 8 kHz), as lead vocals usually are. Anything else in the centre dips too, often the snare. Does nothing on a mono song. On a MIDI song it is the **Melody cut**: the instrument playing the tune goes down, and nothing else |
+| **Shift** + knob 8 **Vocal cut** | Turns the song's own singer down, for songs that aren't backing tracks: sound that is the same in both speakers goes down (up to 24 dB, between 150 Hz and 8 kHz), as lead vocals usually are. Anything else in the centre dips too, often the snare. Does nothing on a mono song. On a MIDI song it is the **Melody cut**: the instrument playing the tune goes down, and nothing else. Kept for each song, so a song you cut comes back cut |
 | Touch a knob | Shows its value. **Shift + tap**: reset it |
+
+Your voice settings (preset, the knobs, speaker mode, scoring level) are remembered between sessions and through updates; the song's key shift isn't, and the Vocal cut is kept per song.
 
 **Pads,** from the bottom row up:
 
