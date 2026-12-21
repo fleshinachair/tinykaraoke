@@ -3,11 +3,9 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log"
 	"os"
@@ -152,11 +150,12 @@ func (x *casting) airplay(ctx context.Context, a airplayer, ask, ready func()) e
 
 // ---------------------------------------------------------------- what it shows
 
-// feedTV sends what is on and where the song is, whenever that changes, until ctx ends.
+// feedTV tells the program what the TV page is told (state, pos, live, and the words the page fetches), whenever
+// it changes, until ctx ends. It counts as a TV page: the Move sends the meter while it runs.
 func (s *server) feedTV(ctx context.Context, send func(any) error) {
 	ch := make(chan struct{}, 1)
 	s.mu.Lock()
-	s.streams[ch] = true // a TV page like the others: it gets the score as it goes
+	s.streams[ch] = true
 	s.watching(1)
 	s.mu.Unlock()
 	defer func() {
@@ -165,25 +164,29 @@ func (s *server) feedTV(ctx context.Context, send func(any) error) {
 		s.watching(-1)
 		s.mu.Unlock()
 	}()
-	var last []byte
-	var pos uint64
+	var state, pos, meter, words uint64
+	first := true
 	for {
+		var out []msg
 		s.mu.Lock()
-		v := s.tvShow()
-		b, _ := json.Marshal(v)
-		news := !bytes.Equal(b, last) || s.posRev != pos
-		last, pos = b, s.posRev
-		v["pos_ms"], v["playing"] = int64(0), false
-		if s.pos.gen == s.now.Gen && s.conn != nil {
-			ms := s.pos.ms
-			if s.pos.playing {
-				ms += time.Since(s.pos.at).Milliseconds()
-			}
-			v["pos_ms"], v["playing"] = ms, s.pos.playing
+		if first || s.wordsRev != words { // before the state that names its song
+			out = append(out, msg{"words": msg{"gen": s.wordsGen, "lines": s.words, "notes": s.notes}})
 		}
+		if first || s.stateRev != state {
+			out = append(out, msg{"state": json.RawMessage(s.view(false, ""))})
+		}
+		if first || s.posRev != pos {
+			out = append(out, msg{"pos": json.RawMessage(s.viewPos())})
+		}
+		if s.live != nil && (first || s.liveRev != meter) {
+			out = append(out, msg{"live": s.live})
+		}
+		state, pos, meter, words, first = s.stateRev, s.posRev, s.liveRev, s.wordsRev, false
 		s.mu.Unlock()
-		if news && send(msg{"show": v}) != nil {
-			return
+		for _, m := range out {
+			if send(m) != nil {
+				return
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -191,40 +194,6 @@ func (s *server) feedTV(ctx context.Context, send func(any) error) {
 		case <-ch:
 		}
 	}
-}
-
-// tvShow is the picture in words, as the lyrics page has them. s.mu is held.
-func (s *server) tvShow() msg {
-	n := s.now
-	v := msg{"cdg": uint32(0), "who": "TinyKaraoke", "title": "", "next": "", "join": "", "score": -1, "breaks": append([][2]int64{}, n.Breaks...)}
-	if u := s.joinURL(); u != "" {
-		v["join"] = "Join: " + strings.TrimPrefix(u, "http://")
-	}
-	if s.conn == nil {
-		v["next"] = "Open TinyKaraoke on the Move"
-		return v
-	}
-	if len(n.Queue) == 0 {
-		v["next"] = "Nobody is waiting: pick a song!"
-	} else {
-		q, when := n.Queue[0], "Next"
-		if n.NextIn >= 0 {
-			when = fmt.Sprintf("Next in %d s", n.NextIn)
-		}
-		v["next"] = when + ": " + strings.Trim(q.Who+", "+q.Name, ", ")
-	}
-	if n.Name == "" {
-		return v
-	}
-	v["cdg"], v["who"] = n.Cdg, n.Name
-	if n.Who != "" {
-		v["who"], v["title"] = n.Who, n.Name
-	}
-	var l struct{ Score *int }
-	if json.Unmarshal(s.live, &l) == nil && l.Score != nil {
-		v["score"] = *l.Score
-	}
-	return v
 }
 
 // cleanCode is the four digits of a code as somebody typed it, or "".

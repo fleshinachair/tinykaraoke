@@ -3,7 +3,8 @@
 // tinykaraoke-airplay puts the lyrics on an Apple TV. The phone queue's service (sidecar/airplay.go) runs it while
 // the host casts to one, and talks to it in JSON, a line each:
 //
-//	in:  {"show":{..}} what to show (type show)   {"code":"1234"} what the TV's screen says
+//	in:  {"state":..} {"pos":..} {"live":..} {"words":..} what the TV page is told (tv.go)
+//	     {"code":"1234"} what the TV's screen says
 //	out: {"ev":"code"} it needs that code (again, if the last one was wrong)   {"ev":"on"} the picture is up
 //	     {"ev":"error","why":".."} it's over: connect, old, password, code, refused, lost
 //
@@ -34,56 +35,6 @@ const (
 	codeWait = 3 * time.Minute
 	codes    = 4 // tries at the code
 )
-
-type show struct {
-	Cdg     uint32     `json:"cdg"` // now-playing.cdg is this song's (0: no song)
-	Who     string     `json:"who"`
-	Title   string     `json:"title"`
-	Next    string     `json:"next"`
-	Join    string     `json:"join"`
-	Score   int        `json:"score"` // -1 none
-	PosMs   int64      `json:"pos_ms"`
-	Playing bool       `json:"playing"`
-	Breaks  [][2]int64 `json:"breaks"` // long gaps in the singing, ms
-}
-
-// player is what the service said last, and when.
-type player struct {
-	mu sync.Mutex
-	show
-	at time.Time
-}
-
-func (p *player) set(s show) {
-	p.mu.Lock()
-	p.show, p.at = s, time.Now()
-	p.mu.Unlock()
-}
-
-// now is what to show at a moment, with the playhead moved on to it.
-func (p *player) now(at time.Time) show {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	s := p.show
-	if s.Playing {
-		s.PosMs += at.Sub(p.at).Milliseconds()
-	}
-	return s
-}
-
-// sayBreak counts down to the next line in a long gap: not in its first second, nor the last word's tail.
-func (s show) sayBreak() string {
-	for _, b := range s.Breaks {
-		from := b[0]
-		if from > 0 {
-			from += 1000
-		}
-		if s.Playing && s.PosMs >= from && s.PosMs < b[1] {
-			return fmt.Sprint("Sing in ", (b[1]-s.PosMs+999)/1000)
-		}
-	}
-	return ""
-}
 
 // why is a failure the service has words for.
 type why struct {
@@ -149,29 +100,25 @@ func main() {
 	airplay.SetDebugMode(true)
 
 	ctx, stop := context.WithCancel(context.Background())
-	p := &player{show: show{Score: -1}, at: time.Now()}
+	p := newTV()
 	code := make(chan string, 1)
 	go func() {
 		defer stop() // the service is done with us, or gone
 		in := bufio.NewScanner(os.Stdin)
 		in.Buffer(nil, 1<<20)
 		for in.Scan() {
-			var m struct {
-				Show *show
-				Code string
-			}
+			var m map[string]json.RawMessage
 			if json.Unmarshal(in.Bytes(), &m) != nil {
 				continue
 			}
-			if m.Show != nil {
-				p.set(*m.Show)
-			}
-			if m.Code != "" {
+			var c string
+			if b := m["code"]; b != nil && json.Unmarshal(b, &c) == nil && c != "" {
 				select {
-				case code <- m.Code:
+				case code <- c:
 				default:
 				}
 			}
+			p.message(m, clock(time.Now()))
 		}
 	}()
 	err := cast(ctx, *target, *port, *creds, *disc, p, code)
@@ -273,7 +220,7 @@ func pair(ctx context.Context, target string, port int, creds string, code <-cha
 	}
 }
 
-func cast(ctx context.Context, target string, port int, creds, disc string, p *player, code <-chan string) error {
+func cast(ctx context.Context, target string, port int, creds, disc string, p *tv, code <-chan string) error {
 	c, err := pair(ctx, target, port, creds, code)
 	if err != nil {
 		return err
@@ -303,7 +250,7 @@ func cast(ctx context.Context, target string, port int, creds, disc string, p *p
 			return nil, at, ctx.Err()
 		case <-time.After(time.Until(at)):
 		}
-		sc.draw(p.now(at.Add(lead)))
+		sc.draw(p.frame(clock(at.Add(lead))))
 		au := st.E.Encode(sent == 0)
 		if sent++; sent == fps { // a second of it went well
 			say("on", "")
@@ -328,23 +275,28 @@ type scene struct {
 	retry time.Time
 }
 
-func (c *scene) draw(s show) {
-	if s.Cdg != c.cdg && time.Now().After(c.retry) {
+func (c *scene) draw(sc lyricvideo.Scene, cdg uint32, ms float64) {
+	if cdg != c.cdg && time.Now().After(c.retry) {
 		var b []byte
 		var err error
-		if s.Cdg != 0 {
+		if cdg != 0 {
 			b, err = os.ReadFile(c.disc)
 		}
 		if err != nil {
 			log.Printf("the disc: %v", err)
 			c.retry = time.Now().Add(time.Second)
 		} else {
-			c.cdg = s.Cdg
+			c.cdg = cdg
 			c.stage.SetSong(b)
 		}
 	}
-	c.stage.Draw(float64(s.PosMs)/1000, lyricvideo.Info{Who: s.Who, Title: s.Title, Say: s.sayBreak(), Next: s.Next, Join: s.Join, Score: s.Score})
+	c.stage.Draw(ms/1000, sc)
 }
+
+// clock is a moment in ms on this program's clock.
+func clock(t time.Time) float64 { return float64(t.Sub(started).Microseconds()) / 1000 }
+
+var started = time.Now()
 
 func timeIt(disc string, n int) {
 	b, err := os.ReadFile(disc)
@@ -358,7 +310,7 @@ func timeIt(disc string, n int) {
 	size := 0
 	for i := 0; i < n; i++ {
 		t := time.Now()
-		st.Draw(30+float64(i)/fps, lyricvideo.Info{Who: "Singer", Title: "Artist - Title", Next: "Next: somebody", Score: 70 + i/60%20})
+		st.Draw(30+float64(i)/fps, lyricvideo.Demo(i, true)) // the costliest: a tune's notes over the lyrics
 		size += len(st.E.Encode(i == 0))
 		d := time.Since(t)
 		if i == 0 {

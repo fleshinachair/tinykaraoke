@@ -29,7 +29,7 @@ func TestDump(t *testing.T) {
 	var work, worst time.Duration
 	for i := 0; i < n; i++ {
 		b := time.Now()
-		s.Draw(at+float64(i)/30, Info{Who: "Zoë", Title: "A Singer - A Song", Next: "Next: Bob, Another One", Join: "Join at 10.0.0.7:8088", Say: []string{"", "Sing in 3"}[i/30%2], Score: 70 + i/60})
+		s.Draw(at+float64(i)/30, Demo(i, false))
 		au := s.E.Encode(i == 0)
 		el := time.Since(b)
 		work += el
@@ -65,27 +65,27 @@ func TestStage(t *testing.T) {
 	pal[0], pal[1], pal[6], pal[7] = 9, 30, 63, 63 // colour 1 is white
 	disc := append(append(append([]byte{}, pal...), make([]byte, 24*299)...), tile...)
 	s := NewStage()
-	s.Draw(0, Info{Score: -1})
+	s.Draw(0, Scene{Score: -1})
 	first := s.E.Encode(true)
-	x, y := lyrX+(10*6-6)*4, lyrY+(5*12-12)*4
+	x, y := s.lyrX+(10*6-6)*4, s.lyrY+(5*12-12)*4
 	at := func(x, y int) uint8 { return s.E.Pic.Y[y*s.E.Pic.MW*16+x] }
 	s.SetSong(disc)
-	s.Draw(0.5, Info{Score: -1})
+	s.Draw(0.5, Scene{Score: -1})
 	s.E.Encode(false)
 	if at(x+8, y+8) > 60 {
 		t.Fatal("too early")
 	}
-	s.Draw(1.1, Info{Score: -1})
+	s.Draw(1.1, Scene{Score: -1})
 	s.E.Encode(false)
 	if at(x+8, y+8) != 235 || at(x-8, y+8) > 60 || s.E.Stats.PCM+s.E.Stats.Copy == 0 || s.E.Stats.Skip < 8000 {
 		t.Fatal(at(x+8, y+8), at(x-8, y+8), s.E.Stats)
 	}
-	s.Draw(1.2, Info{Score: -1})
+	s.Draw(1.2, Scene{Score: -1})
 	if still := s.E.Encode(false); s.E.Stats.Skip != s.E.Pic.MW*s.E.Pic.MH || len(still) > 40 || len(still) >= len(first) {
 		t.Fatal("a still picture costs", len(still), s.E.Stats)
 	}
 	s.SetSong(nil)
-	s.Draw(0, Info{Score: -1})
+	s.Draw(0, Scene{Score: -1})
 	if at(x+8, y+8) > 60 {
 		t.Fatal("the old song is still there")
 	}

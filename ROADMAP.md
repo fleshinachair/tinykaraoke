@@ -47,6 +47,8 @@ What TinyKaraoke can do so far, oldest first, and then ideas for later. The idea
   - MIDI karaoke plays straight away: a soundfont comes with TinyKaraoke. Your own `soundfont.sf2` still comes first.
   - Busy MIDI songs no longer distort, and use much less memory.
   - A shorter README, with a picture of the TV page.
+- **0.8.0** (2026-12-21)
+  - The Apple TV works (tried by a tester), and now shows what the TV page shows: the guests' QR code, stars, the in-key meter, note bars, duels, the time left, and the score card with the best so far. Only the moving background stays on the TV page.
 
 ## Ideas
 

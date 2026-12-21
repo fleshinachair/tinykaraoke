@@ -140,3 +140,49 @@ func scale2x(src []uint8, w, h int) []uint8 {
 	}
 	return out
 }
+
+// scale3x triples an index picture, as scale2x does (AdvMAME3x).
+func scale3x(src []uint8, w, h int) []uint8 {
+	out := make([]uint8, w*h*9)
+	g := func(x, y int) uint8 { return src[min(max(y, 0), h-1)*w+min(max(x, 0), w-1)] }
+	W := w * 3
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			a, b, c := g(x-1, y-1), g(x, y-1), g(x+1, y-1)
+			d, e, f := g(x-1, y), g(x, y), g(x+1, y)
+			gg, hh, i := g(x-1, y+1), g(x, y+1), g(x+1, y+1)
+			o := [9]uint8{e, e, e, e, e, e, e, e, e}
+			if b != hh && d != f {
+				if d == b {
+					o[0] = d
+				}
+				if (d == b && e != c) || (b == f && e != a) {
+					o[1] = b
+				}
+				if b == f {
+					o[2] = f
+				}
+				if (d == b && e != gg) || (d == hh && e != a) {
+					o[3] = d
+				}
+				if (b == f && e != i) || (hh == f && e != c) {
+					o[5] = f
+				}
+				if d == hh {
+					o[6] = d
+				}
+				if (d == hh && e != i) || (hh == f && e != gg) {
+					o[7] = hh
+				}
+				if hh == f {
+					o[8] = f
+				}
+			}
+			p := y*3*W + x*3
+			copy(out[p:p+3], o[0:3])
+			copy(out[p+W:p+W+3], o[3:6])
+			copy(out[p+2*W:p+2*W+3], o[6:9])
+		}
+	}
+	return out
+}

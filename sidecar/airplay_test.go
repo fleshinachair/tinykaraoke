@@ -114,20 +114,29 @@ func TestAirplay(t *testing.T) {
 	d.say(msg{"ev": "pos", "gen": 1, "pos_ms": 5000, "playing": 1})
 	d.say(msg{"ev": "live", "on": 1, "score": 77})
 	d.mu.Unlock()
-	until(t, "the song", func() bool {
-		l := strings.Split(strings.TrimSpace(seen()), "\n")
-		var m struct {
-			Show struct {
-				Who, Title, Next, Join string
-				Score                  int
-				PosMs                  int `json:"pos_ms"`
-				Playing                bool
+	until(t, "the song", func() bool { // as the TV page is told it
+		var state, pos, live, words bool
+		for _, l := range strings.Split(seen(), "\n") {
+			var m struct {
+				State *struct {
+					Connected bool
+					URL       string
+					Now       struct{ Who, Name string }
+				}
+				Pos *struct {
+					PosMs   int `json:"pos_ms"`
+					Playing bool
+				}
+				Live  *struct{ Score int }
+				Words *struct{ Gen uint32 }
 			}
+			json.Unmarshal([]byte(l), &m)
+			state = state || m.State != nil && m.State.Connected && m.State.Now.Who == "Zoë" && m.State.Now.Name == "Ann - A Song" && strings.HasPrefix(m.State.URL, "http://127.0.0.1:")
+			pos = pos || m.Pos != nil && m.Pos.Playing && m.Pos.PosMs == 5000
+			live = live || m.Live != nil && m.Live.Score == 77
+			words = words || m.Words != nil
 		}
-		json.Unmarshal([]byte(l[len(l)-1]), &m)
-		s := m.Show
-		return s.Who == "Zoë" && s.Title == "Ann - A Song" && s.Score == 77 && s.Playing && s.PosMs >= 5000 && s.PosMs < 15000 &&
-			s.Next == "Nobody is waiting: pick a song!" && strings.HasPrefix(s.Join, "Join: 127.0.0.1:")
+		return state && pos && live && words
 	})
 	h.want(200, "POST", "/api/cast/stop", "{}")
 	if h.cast() != "" || !strings.HasSuffix(seen(), "bye\n") {
