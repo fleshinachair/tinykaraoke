@@ -11,11 +11,13 @@
 <body>
 <canvas id="st_bg" aria-hidden="true"></canvas>
 <header>
-  <div id="st_id"><b id="st_who"></b><span id="st_title"></span>
-    <div id="st_prog"><div><i></i></div><span></span></div></div>
+  <div id="st_left"><img id="st_art" alt="" hidden>
+  <div id="st_id"><b id="st_who"></b><span id="st_title"></span><span id="st_artist"></span>
+    <div id="st_prog"><div><i></i></div><span></span></div></div></div>
   <div id="st_pass" hidden><b id="st_say"></b><div id="st_wait" hidden><i></i></div></div>
   <div id="st_duel" hidden><div><b></b><i></i></div><div><b></b><i></i></div></div>
   <div id="st_score" hidden><b id="st_pts"></b><div class="stars" id="st_stars" role="img"></div><span id="st_beat"></span></div>
+  <div id="st_join"><div><b id="j_say">Scan to join</b><span id="j_url"></span></div><canvas class="qr" id="j_qr" role="img" aria-label="QR code to join"></canvas></div>
 </header>
 <canvas id="st_lane" hidden></canvas>
 <main>
@@ -34,7 +36,6 @@
 </section>
 <footer id="st_next"></footer>
 </div>
-<div id="st_join"><canvas class="qr" id="j_qr" role="img" aria-label="QR code to join"></canvas><p id="j_say">Scan to join</p><p id="j_url"></p></div>
 <script src="/static/cdg.js"></script>
 <script src="/static/lyrics.js"></script>
 <script src="/static/notes.js"></script>

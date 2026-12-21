@@ -51,6 +51,13 @@ What TinyKaraoke can do so far, oldest first, and then ideas for later. The idea
   - The Apple TV works (tried by a tester), and now shows what the TV page shows: the guests' QR code, stars, the in-key meter, note bars, duels, the time left, and the score card with the best so far. Only the moving background stays on the TV page.
 - **0.8.1** (2026-12-21)
   - Phones keep their screen on while the Lyrics tab is open (tried on Android in Chrome).
+- **0.9.0** (2026-12-21)
+  - Lyrics for MP3s that have none: **Find lyrics online** looks them up on LRCLIB and saves them beside the song. The importer now takes a lone MP3.
+  - Song artwork on the TV page and the phones: from the song's own files or tags, or **Find artwork online** (iTunes search).
+  - **Vocal cut** (Shift + the Mix knob, a slider on the phones, a knob in the Remote UI) turns a song's own singer down. On MIDI songs it is a **Melody cut** that mutes the instrument playing the tune.
+  - The song title on one line with the artist small underneath, on every screen; the guests' QR code is now top right on the TV page, as big as the artwork.
+  - Song names are tidied: `Artist:` / `Title:` labels, years in brackets, key tags and underscores go.
+  - **Find lyrics online** and **Find artwork online** also in the Remote UI.
 
 ## Ideas
 
@@ -58,10 +65,11 @@ What TinyKaraoke can do so far, oldest first, and then ideas for later. The idea
 - **Screen reader:** speak what the Move's screen shows.
 - **Duets:** the two parts in UltraStar duet files. Two singers at once needs a second mic input, which needs an experiment first.
 - **Medley and shuffle:** song snippets one after another, or random songs as background music.
-- **Guide vocals:** on or off, for songs with a separate vocal track, and muting the melody in MIDI songs.
+- **Guide vocals:** on or off, for songs with a separate vocal track.
 - **Cleaner key and tempo changes for MIDI songs:** move the notes themselves instead of shifting the audio.
-- **Make karaoke from your own MP3s:** a tool for your computer that finds the timed lyrics (for example from [LRCLIB](https://lrclib.net)), takes the vocals out, and hands the Move an ordinary MP3+G zip. Separating vocals is too much work for the Move itself.
-- **Vocal reduce on the Move:** quickly dims a centred lead voice. Rougher than real separation.
+- **Cleaner vocal removal for your own MP3s:** the Vocal cut only dims a centred voice. A tool for your computer could take the vocals out properly and hand the Move an ordinary MP3+G zip; separating vocals is too much work for the Move itself.
+- **Note scoring for your own MP3s:** timed lyrics from LRCLIB carry no pitches, so an MP3 only scores on singing during the lines and staying in key. The idea: take the singer out of the original with the vocal cut, run the pitch tracker over what's left, and use that as the tune to score against. It should work on songs with a clear, centred lead vocal and go wrong with backing vocals, doubled leads or effects, so it would need trying on a few real songs first.
+- **Apple TV picture:** the guests' QR code in the top right, as on the TV page.
 - **Record your take,** saved with the backing track.
 - **Playlists, favourites and filters:** saved on the Move, by year, genre, artist, most played or never sung.
 

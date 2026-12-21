@@ -27,6 +27,11 @@ int  kar_dec_sniff(const uint8_t *buf, size_t len);
 int  kar_dec_open(kar_dec *d, const uint8_t *buf, size_t len);
 /* Read up to n frames (n * channels samples) into out; returns the frames read, 0 at the end. */
 uint64_t kar_dec_read(kar_dec *d, uint64_t n, int16_t *out);
+/* A MIDI file's melody channel (0-15) played apart: then kar_dec_read_mel gives it too. Right after
+ * kar_dec_open. Returns 1, or 0 (not MIDI, or no room: it plays as before). */
+int  kar_dec_melody(kar_dec *d, int channel);
+/* kar_dec_read, and the melody alone (as loud as it is in out) into mel, n frames of stereo room */
+uint64_t kar_dec_read_mel(kar_dec *d, uint64_t n, int16_t *out, int16_t *mel);
 void kar_dec_close(kar_dec *d);
 
 #endif

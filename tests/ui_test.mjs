@@ -132,6 +132,25 @@ note(6, 0); tick(100);
 assert.ok(!screen.includes("Reverb"), "overlay goes after release");
 cc(49, 127); note(0, 127); cc(49, 0); note(0, 0);
 assert.equal(last("reset"), "key");
+// Shift + the Mix knob: the vocal cut; turning it is no tap, so nothing is reset
+cc(49, 127); note(7, 127);
+for (let i = 0; i < 5; i++) cc(78, 1);
+note(7, 0); cc(49, 0); tick(1);
+assert.equal(last("vocut"), "5", "Shift + Mix turns the vocal cut");
+assert.equal(last("reset"), "key", "and doesn't reset the mix");
+assert.ok(screen.includes("Vocal cut") && screen.includes("Cut 5%"), "its overlay: " + screen.join(" / "));
+cc(78, 1); tick(1);
+assert.equal(sets[sets.length - 1][0], "mix", "without Shift the knob is Mix again");
+tick(100);
+dspState = { ...dspState, vocut: "5", vocutMono: "1" };
+tick(30);
+cc(49, 127); cc(78, 1); cc(49, 0); tick(1);
+assert.ok(screen.includes("Mono song: can't"), "a mono song says so: " + screen.join(" / "));
+dspState = { ...dspState, vocutMono: "0", vocutMel: "1" };
+tick(130);
+cc(49, 127); cc(78, 1); cc(49, 0); tick(1);
+assert.ok(screen.includes("Melody cut"), "a MIDI song's tune: " + screen.join(" / "));
+dspState = { ...dspState, vocutMel: "0" };
 
 // lyrics: shown once the DSP has ink, Menu flips to the HUD and back, Shift+Menu rescans
 lyrics = "7|1|0a05/" + "/".repeat(10) + "0010";

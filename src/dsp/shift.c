@@ -29,6 +29,8 @@
 
 struct ksh {
     int     st;
+    const int16_t *sub;               /* taken off the song as it's read (ksh_set_sub), or NULL */
+    float   sub_g;
     double  a;                        /* 2^(st/12) */
     int64_t m;                        /* the next synthesis frame (centred at m * HS on the stretched timeline) */
     int64_t j;                        /* the next song frame out */
@@ -97,6 +99,7 @@ void ksh_start(ksh_t *s, int st, uint32_t at)
     if (st < -KSH_ST_MAX) st = -KSH_ST_MAX;
     if (st > KSH_ST_MAX) st = KSH_ST_MAX;
     s->st = st;
+    s->sub = NULL;
     s->a = pow(2.0, st / 12.0);
     s->j = at;
     /* every frame that reaches the first sample the interpolator reads */
@@ -110,6 +113,12 @@ void ksh_start(ksh_t *s, int st, uint32_t at)
         const float d = kc - (float)k;
         s->aa[k] = d >= AA_TAPER ? 1.0f : d <= 0.0f ? 0.0f : 0.5f - 0.5f * cosf((float)M_PI * d / AA_TAPER);
     }
+}
+
+void ksh_set_sub(ksh_t *s, const int16_t *sub, float g)
+{
+    s->sub = g > 0.0f ? sub : NULL;
+    s->sub_g = g * (1.0f / 32768.0f);
 }
 
 int ksh_shift(const ksh_t *s) { return s->st; }
@@ -140,7 +149,11 @@ static void frame(ksh_t *s, const int16_t *src, uint32_t lim)
     for (int n = 0; n < N; n++) {
         const int64_t i = at + n;
         float l = 0.0f, r = 0.0f;
-        if (i >= 0 && i < (int64_t)lim) { l = src[2 * i] * (1.0f / 32768.0f); r = src[2 * i + 1] * (1.0f / 32768.0f); }
+        if (i >= 0 && i < (int64_t)lim) {
+            l = src[2 * i] * (1.0f / 32768.0f);
+            r = src[2 * i + 1] * (1.0f / 32768.0f);
+            if (s->sub) { l -= s->sub[2 * i] * s->sub_g; r -= s->sub[2 * i + 1] * s->sub_g; }
+        }
         s->re[s->br[n]] = l * s->win[n];                /* left + i right: one transform for both */
         s->im[s->br[n]] = r * s->win[n];
     }

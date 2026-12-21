@@ -48,6 +48,7 @@
 #define KAR_BESTS (1 + KN_LEVELS)      /* best scores kept: a song without notes, then one a level */
 typedef struct kar_song {
     int16_t *pcm;                      /* stereo interleaved, 44.1 kHz */
+    int16_t *mel;                      /* a MIDI song's tune alone, laid out as pcm (pcm - mel: the song without it), or NULL */
     uint32_t cap;                      /* frames allocated */
     _Atomic uint32_t frames_ready;     /* decoded so far (release-stored by the worker) */
     _Atomic uint32_t frames_total;     /* estimate until done, then exact */

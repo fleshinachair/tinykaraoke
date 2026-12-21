@@ -24,7 +24,7 @@ EXTRA=()
 [ "${SANITIZE:-0}" = 1 ] && EXTRA+=(-fsanitize=address,undefined -fno-omit-frame-pointer)
 
 INC=(-I"$ROOT/src/dsp" -I"$ROOT/src/tv" -I"$ROOT/src/third_party")
-SRC=("$ROOT"/src/dsp/{engine,vocal,limiter,resample,library,decoder,midikar,midisynth,ustar,ustar_cdg,notes,lines,lrc,duel,cdg,speaker,bleed,blend,keyfind,shift,viz,link}.c "$ROOT"/src/tv/{cher,psola,verb,daft}.c)
+SRC=("$ROOT"/src/dsp/{engine,vocal,limiter,resample,library,decoder,midikar,midisynth,ustar,ustar_cdg,notes,lines,lrc,duel,cdg,speaker,bleed,blend,vocut,keyfind,shift,viz,link}.c "$ROOT"/src/tv/{cher,psola,verb,daft}.c)
 
 LIBS=(-lm -lpthread)
 case "$(uname -s)" in MINGW*|MSYS*) LIBS+=(-lws2_32) ;; esac   # link.c's socket

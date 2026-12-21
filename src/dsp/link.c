@@ -323,6 +323,10 @@ void lk_set_library(lk_link *l, const kar_library *lib)
         snprintf(t, sizeof(t), "%s[\"%016llx\",", i ? "," : "", (unsigned long long)ids[i]);
         sb_str(&b, t);
         sb_json(&b, lib->e[i].name);
+        sb_str(&b, ",");                            /* its files, for the service's artwork (never sent on to phones) */
+        sb_json(&b, lib->e[i].path);
+        sb_str(&b, ",");
+        sb_json(&b, lib->e[i].cdg_path);
         sb_str(&b, "]");
     }
     sb_str(&b, "]}\n");
@@ -399,9 +403,9 @@ void lk_feed(lk_link *l, const char *line)
         { "param", LK_PARAM }, { "play", LK_PLAY }, { "pause", LK_PAUSE }, { "skip", LK_SKIP }, { "stop", LK_STOP },
         { "restart", LK_RESTART }, { "seek", LK_SEEK }, { "load", LK_LOAD }, { "queue_add", LK_QADD },
         { "queue_remove", LK_QREMOVE }, { "queue_move", LK_QMOVE }, { "queue_clear", LK_QCLEAR }, { "rescan", LK_RESCAN },
-        { "join", LK_JOIN }, { "tv", LK_TV }, { "cast", LK_CAST } };
+        { "join", LK_JOIN }, { "tv", LK_TV }, { "cast", LK_CAST }, { "find", LK_FIND } };
     /* the settings the phones may change; nothing else gets through */
-    static const char *const params[] = { "key", "preset", "polish", "tune", "harmony", "formant", "echo", "reverb", "mix",
+    static const char *const params[] = { "key", "preset", "polish", "tune", "harmony", "formant", "echo", "reverb", "mix", "vocut",
                                           "mic_mute", "mic_gain", "speaker", "blend", "autokey", "echosync", "level" };
     char t[40], line_cmd[16];
     lk_cmd c;
@@ -441,7 +445,7 @@ void lk_feed(lk_link *l, const char *line)
         js_get(line, "ms", t, sizeof(t));
         c.n = atoi(t);
         ok = t[0] != '\0' && c.n >= 0;
-    } else if (c.op == LK_TV || c.op == LK_CAST) {
+    } else if (c.op == LK_TV || c.op == LK_CAST || c.op == LK_FIND) {
         js_get(line, "n", t, sizeof(t));
         c.n = atoi(t);
         js_get(line, "val", c.val, sizeof(c.val));
@@ -503,7 +507,7 @@ static void say_state(sbuf *b, const lk_snap *s)
     sb_ks(b, "harmony", s->harmony);
     const struct { const char *k; int v; } p[] = {
         { "key", s->key }, { "polish", s->polish }, { "tune", s->tune }, { "formant", s->formant }, { "echo", s->echo },
-        { "reverb", s->reverb }, { "mix", s->mix }, { "mic_mute", s->mic_mute }, { "mic_gain", s->mic_gain },
+        { "reverb", s->reverb }, { "mix", s->mix }, { "vocut", s->vocut }, { "vocut_mel", s->vocut_mel }, { "mic_mute", s->mic_mute }, { "mic_gain", s->mic_gain },
         { "speaker", s->speaker }, { "blend", s->blend }, { "autokey", s->autokey }, { "echosync", s->echosync } };
     for (size_t i = 0; i < sizeof(p) / sizeof(p[0]); i++) sb_kv(b, p[i].k, p[i].v);
     sb_ks(b, "level", s->level);
@@ -610,7 +614,7 @@ const char *lk_collect(lk_link *l, double now, size_t *n)
     }
     const uint32_t ca = atomic_load_explicit(&l->cast, memory_order_relaxed);
     if (ca != l->cast_seen) {
-        static const char *const what[] = { "", "find", "start", "stop", "code", "", "", "" };
+        static const char *const what[] = { "", "find", "start", "stop", "code", "lyrics", "art", "" };
         l->cast_seen = ca;
         snprintf(t, sizeof(t), "{\"ev\":\"cast\",\"do\":\"%s\",\"n\":%u}\n", what[ca >> 14 & 7u], (unsigned)(ca & 16383u));
         sb_str(b, t);

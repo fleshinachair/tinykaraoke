@@ -40,6 +40,8 @@ TinyKaraoke is an overtake module for [Schwung](https://github.com/charlesvestal
 | **UltraStar** | A `.txt` chart and the audio it names, in one folder or one `.zip`. The free [UltraStar-Deluxe](https://github.com/UltraStar-Deluxe/songs) and [Performous](https://performous.org/songs) packs come this way; `python tools/zip_ustar.py <folders> <output>` makes one small zip per song |
 | **MIDI karaoke** | A `.kar`, or a `.mid` with lyrics in it, loose or zipped |
 
+**No lyrics file?** An audio file on its own (the importer takes one too) isn't in the list until it has words. On the host's page (`/host`) or the Remote UI's song book, **Find lyrics online** looks those songs up on [lrclib.net](https://lrclib.net), a free lyrics site, by their tags (else an "Artist - Title" file name) and length, and saves the timed words beside them as `.lrc`. Their names go to lrclib.net; nothing is sent until you press it. Turn on the **Vocal cut** to sing over the original singer.
+
 Import them from the browser remote, upload them in Schwung Manager (**Modules → TinyKaraoke → Assets**), or copy them into the module's `songs/` folder or `/data/UserData/UserLibrary/Karaoke/`; sub-folders are fine. **Shift + Menu** rescans. Updating keeps your songs; uninstalling deletes the `songs/` folder.
 
 - **UltraStar and MIDI** songs have the tune in the file, so they are [scored on the notes](#score) and show note bars on the TV. Not yet supported: `RELATIVE` charts, and the second part of duets.
@@ -64,7 +66,8 @@ Import them from the browser remote, upload them in Schwung Manager (**Modules �
 | Knob 6 **Echo** | Stereo echo, its repeats on the song's beat |
 | Knob 7 **Reverb** | Plate |
 | Knob 8 **Mix** | Centre: both at full level. Left: track only. Right: mic only |
-| Touch a knob | Shows its value. **Shift + touch**: reset it |
+| **Shift** + knob 8 **Vocal cut** | Turns the song's own singer down, for songs that aren't backing tracks: sound that is the same in both speakers goes down (up to 24 dB, between 150 Hz and 8 kHz), as lead vocals usually are. Anything else in the centre dips too, often the snare. Does nothing on a mono song. On a MIDI song it is the **Melody cut**: the instrument playing the tune goes down, and nothing else |
+| Touch a knob | Shows its value. **Shift + tap**: reset it |
 
 **Pads,** from the bottom row up:
 
@@ -94,6 +97,7 @@ Guests use their own phones on the same Wi-Fi, with nothing to install: press **
 - **Guests** search the songs, add one with their name, see who's next, and take their own songs off again.
 - **Lyrics** on a phone show the same as the TV: words, note bars, score, stars and the moving background.
 - **Controls** show the voice settings. Guests can only look until the host unticks **Lock controls to host**.
+- **Artwork:** the TV and the phones show each song's cover, from its own files (an UltraStar `#COVER`, a picture with the song's name beside it or in its zip, or the cover in its tags). **Find artwork online** on `/host` looks the rest up in Apple's iTunes search, a song every 3 seconds; their names go to Apple, only when you press it.
 - **The host** opens `/host` with the PIN (hold **Shift** on the QR code screen to see it): play, pause, skip, reorder, remove, the lock, and the TV background.
 - **The queue** starts the next song 10 seconds after one ends (**Play** starts it at once, **Stop** holds it), carries on with every browser closed, and comes back if you close and reopen TinyKaraoke.
 

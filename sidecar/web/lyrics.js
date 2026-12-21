@@ -61,6 +61,25 @@ function setStars(el, tenths) {
 }
 
 // clockText: a length of time as m:ss (h:mm:ss from an hour), rounded up so "0:00" only comes at the very end
+// "VSPH01-101 - 10CC - I'm Not in Love" -> { artist: "10CC", title: "I'm Not in Love" }: ui.js's splitName (a disc code
+// only counts with an artist and a title after it, as kar_sort_name in library.c); no " - ": all title
+function songParts(n) {
+  n = String(n || "").replace(/^[A-Z]{2,}[A-Z0-9]*[-_. ]?\d+[A-Z0-9]*\s*-\s+(?=.* - )/, "");
+  var i = n.indexOf(" - ");
+  return i > 0 ? { artist: n.slice(0, i), title: n.slice(i + 3) } : { artist: "", title: n };
+}
+
+// A title on one line: its font steps down (to `least` of the stylesheet's size) until it fits; past that the
+// stylesheet's ellipsis cuts it. Call again when the text or the width changes.
+function fitLine(e, least) {
+  e.style.fontSize = "";
+  var full = parseFloat(getComputedStyle(e).fontSize), size = full;
+  while (e.scrollWidth > e.clientWidth + 1 && size > full * (least || 0.6)) {
+    size = Math.max(full * (least || 0.6), size * 0.94);
+    e.style.fontSize = size + "px";
+  }
+}
+
 function clockText(ms) {
   var s = Math.max(0, Math.ceil(ms / 1000)), h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, r = s % 60;
   return (h ? h + ":" + (m < 10 ? "0" : "") : "") + m + ":" + (r < 10 ? "0" : "") + r;

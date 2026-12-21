@@ -23,7 +23,7 @@ typedef struct {
 
 kar_note *kn_from_ustar(const ustar_song *u, int *n);
 /* The channel carrying the tune, found by its notes starting with the syllables. NULL if none does. */
-kar_note *kn_from_midi(const mk_song *m, int *n);
+kar_note *kn_from_midi(const mk_song *m, int *n, int *ch);
 /* [[t0,t1,pitch,kind],..] for the TV page, malloc'd */
 char     *kn_json(const kar_note *a, int n);
 

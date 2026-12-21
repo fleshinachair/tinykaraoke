@@ -31,6 +31,7 @@ type fakeDSP struct {
 	session string
 	cast    string // the last state it was told
 	casts   []string
+	finds   map[string]string
 	tvs     []string
 }
 
@@ -46,7 +47,7 @@ func dialWith(t *testing.T, sock, session string, queue []queued, songs ...strin
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := &fakeDSP{t: t, c: c, params: map[string]any{"echo": 10, "preset": "Clean Studio"}, session: session, queue: queue}
+	d := &fakeDSP{t: t, c: c, params: map[string]any{"echo": 10, "preset": "Clean Studio"}, session: session, queue: queue, finds: map[string]string{}}
 	d.say(msg{"ev": "hello", "v": 1, "session": session, "presets": []string{"Clean Studio", "Vocoder"}, "harmonies": []string{"Off", "+3rd"}})
 	d.library(songs...)
 	d.state()
@@ -115,6 +116,8 @@ func (d *fakeDSP) run(m map[string]any) {
 		d.casts = append(d.casts, d.cast)
 	case "tv":
 		d.tvs = append(d.tvs, m["val"].(string))
+	case "find":
+		d.finds[fmt.Sprint(m["n"])] = fmt.Sprint(m["val"])
 	case "param":
 		d.params[m["key"].(string)] = m["val"]
 	case "skip":
@@ -122,12 +125,19 @@ func (d *fakeDSP) run(m map[string]any) {
 			d.now, d.queue = d.queue[0], slices.Clone(d.queue[1:])
 		}
 	}
-	if ok && m["cmd"] != "cast" && m["cmd"] != "tv" {
+	if ok && m["cmd"] != "cast" && m["cmd"] != "tv" && m["cmd"] != "find" {
 		d.state()
 	}
 	if s, has := m["seq"]; has {
 		d.say(msg{"ev": "ack", "seq": s, "ok": ok, "id": id})
 	}
+}
+
+// found is what the module was last told of a look-up (0 lyrics, 1 pictures)
+func (d *fakeDSP) found(n string) string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.finds[n]
 }
 
 func (d *fakeDSP) saw(cmd string) map[string]any {

@@ -10,7 +10,8 @@
  *   Back ............. close the song list   Menu ........... lyrics / song info / join (the phone queue's QR code)
  *   Shift + Menu ..... rescan the song folders  Shift + Back ... speaker mode on / off
  *   Encoders 1-8 ..... Key, Polish, Tune, Harmony, Formant, Echo, Reverb, Mix (presets: the bottom pads)
- *   touch an encoder . show its value        Shift + touch .. reset it
+ *   Shift + Mix ...... Vocal cut: the song's own singer turned down (a stereo song; a mono one can't be)
+ *   touch an encoder . show its value        Shift + tap .... reset it (on release, if it wasn't turned)
  *   Shift+Vol+Jog .... exit (the host's own escape)
  *
  * Pads, bottom row to top: the 8 vocal presets (tap one), a tuner (a needle:
@@ -67,7 +68,12 @@ const ENC = [
       fmt: v => "Mic " + Math.min(100, v * 2) + " Trk " + Math.min(100, (100 - v) * 2) }
 ];
 
-let vals = { key: 0, preset: "Clean Studio", polish: 50, tune: 20, harmony: "Off", formant: 0, echo: 10, reverb: 25, mix: 50 };
+let vals = { key: 0, preset: "Clean Studio", polish: 50, tune: 20, harmony: "Off", formant: 0, echo: 10, reverb: 25, mix: 50, vocut: 0 };
+/* Shift + the Mix knob: not one of ENC (its overlay is VOCUT_IDX) */
+const VOCUT_IDX = ENC.length + 1;
+const VOCUT = { key: "vocut", label: "Vocal cut", kind: "pct", fmt: v => v ? "Cut " + v + "%" : "Off" };
+let vocutMono = false, vocutMel = false;   /* vocutMel: a MIDI song, whose tune it takes off instead */
+const resetArm = new Set();                   /* knobs touched with Shift: reset on release unless turned (Shift + Mix turns) */
 let st = { rev: -1, playing: 0, pos: 0, dur: 0, buffering: 0, loading: 0, song: -1, count: 0, ended: 0, msg: "" };
 let shift = false;
 let tickN = 0;
@@ -314,6 +320,9 @@ function pollState() {
         const o = JSON.parse(s);
         for (const e of ENC) if (o[e.key] !== undefined) vals[e.key] = e.kind === "enum" ? o[e.key] : parseInt(o[e.key], 10);
         if (o.preset !== undefined) vals.preset = o.preset;
+        if (o.vocut !== undefined) vals.vocut = parseInt(o.vocut, 10);
+        if (o.vocutMono !== undefined) vocutMono = o.vocutMono === "1";
+        if (o.vocutMel !== undefined) vocutMel = o.vocutMel === "1";
         if (o.speaker !== undefined) speakerOn = o.speaker === "1";
         if (o.blend !== undefined) blendOn = o.blend === "1";
         if (o.echosync !== undefined) echoSync = o.echosync === "1";
@@ -593,6 +602,14 @@ function trackNames(mask) {
 
 /* ------------------------------------------------------------------ input */
 function turnEncoder(i, d) {
+    resetArm.delete(i);
+    if (shift && i === ENC.length - 1) {              /* Shift + Mix: the vocal cut */
+        lastEdit = tickN;
+        showOverlay(VOCUT_IDX);
+        vals.vocut = Math.max(0, Math.min(100, vals.vocut + (Math.abs(d) > 1 ? d * 2 : d)));
+        setp("vocut", vals.vocut);
+        return;
+    }
     const e = ENC[i];
     lastEdit = tickN;
     showOverlay(i);
@@ -707,10 +724,11 @@ globalThis.onMidiMessageInternal = function (data) {
         const i = d1 - MoveKnob1Touch, on = status === 0x90 && d2 > 63;
         if (on) {
             touched.add(i);
-            if (shift) { host_module_set_param("reset", ENC[i].key); lastEdit = tickN - 40; }
+            if (shift) resetArm.add(i);
             showOverlay(i);
         } else {
             touched.delete(i);
+            if (resetArm.delete(i)) { host_module_set_param("reset", ENC[i].key); lastEdit = tickN - 40; }
             overlayUntil = tickN + 30;
         }
     }
@@ -886,7 +904,7 @@ function drawBrowser() {
 
 const PRESET_SHOWN = { key: "preset", label: "Vocal preset", kind: "enum", options: PRESETS };
 function drawOverlay() {
-    const e = ENC[overlay] || PRESET_SHOWN;
+    const e = overlay === VOCUT_IDX ? VOCUT : ENC[overlay] || PRESET_SHOWN;
     const v = vals[e.key];
     fill_rect(4, 13, W - 8, 46, 0);
     draw_rect(4, 13, W - 8, 46, 1);
@@ -896,8 +914,9 @@ function drawOverlay() {
       if (blendCut <= -0.5) label += "  trk " + Math.round(blendCut);
     }
     if (e.key === "echo" && echoSync && songBpm) label = "Echo  in time " + songBpm;
+    if (e.key === "vocut" && vocutMel) label = "Melody cut";
     print(10, 17, clip(label, W - 20), 1);
-    const txt = e.fmt ? e.fmt(v) : e.kind === "pct" ? v + "%" : String(v);
+    const txt = e.key === "vocut" && v && vocutMono ? "Mono song: can't" : e.fmt ? e.fmt(v) : e.kind === "pct" ? v + "%" : String(v);
     print(10, 31, clip(txt, W - 20), 1);
     let frac;
     if (e.kind === "pct") frac = (v - (e.min ?? 0)) / ((e.max ?? 100) - (e.min ?? 0));

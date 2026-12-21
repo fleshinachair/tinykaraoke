@@ -53,6 +53,9 @@ typedef struct {
 /* What a song is sorted by: its name without a disc code ("VSPH01-101 - ", only when an artist and a title follow it,
  * so "UB40 - Kingston Town" keeps its own) and without a leading "The ". Points into name. */
 const char *kar_sort_name(const char *name);
+/* Tidy a song's name in place ("Artist - Title"): a leading "Artist:" / "Title:" label on a part goes, and so does a year in
+ * brackets at the end ("Hello(2015)", "Hello [1999]": 1900-2099 only). Nothing else is touched. */
+void kar_tidy_name(char *name);
 /* The first song of the next (dir > 0) letter after song i, or of i's own letter, then the one before (dir < 0).
  * i itself at either end. A binary search: fine on the audio thread. */
 int kar_letter_jump(const kar_library *lib, int i, int dir);
@@ -72,6 +75,7 @@ typedef struct {
     int       n_notes;
     uint32_t (*lines)[2];       /* when each line is sung, ms: from, to */
     int       n_lines;
+    int       melody_ch;        /* a MIDI file's channel that plays the tune (0-15), else -1 */
 } kar_extra;
 void kar_extra_free(kar_extra *x);
 /* The same, and those (x may be NULL; left empty when it fails) */

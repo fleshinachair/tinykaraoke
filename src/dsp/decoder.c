@@ -86,6 +86,22 @@ int kar_dec_open(kar_dec *d, const uint8_t *buf, size_t len)
     return 1;
 }
 
+int kar_dec_melody(kar_dec *d, int channel)
+{
+    if (d->kind != KAR_DEC_MIDI || !d->h) return 0;
+    midi_h *h = d->h;
+    if (!ms_split(h->s, channel)) return 0;
+    ms_start(h->s, h->m);                                       /* nothing has played yet: start again with it apart */
+    return 1;
+}
+
+uint64_t kar_dec_read_mel(kar_dec *d, uint64_t n, int16_t *out, int16_t *mel)
+{
+    if (d->kind != KAR_DEC_MIDI || !d->h || n > 0x3fffffffu) return kar_dec_read(d, n, out);
+    midi_h *h = d->h;
+    return (uint64_t)ms_render_mel(h->s, out, mel, (int)n);
+}
+
 uint64_t kar_dec_read(kar_dec *d, uint64_t n, int16_t *out)
 {
     if (!d->h) return 0;

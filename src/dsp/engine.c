@@ -11,6 +11,7 @@
 #include "speaker.h"
 #include "bleed.h"
 #include "blend.h"
+#include "vocut.h"
 #include "shift.h"
 #include "viz.h"
 #include "link.h"
@@ -27,6 +28,7 @@
 #endif
 
 #define DECODE_CHUNK   4096            /* source frames per dr_mp3 read */
+#define MEL_GLIDE_S    0.05f           /* a MIDI song's melody coming and going (the vocal cut) */
 #define DECODE_STEP    (KAR_SR)        /* source frames decoded per worker step (~1 s) */
 #define MAX_RETIRED    16
 #define FADE_FRAMES    441             /* 10 ms play / pause fade */
@@ -92,6 +94,7 @@ typedef struct {
     int16_t *pcm;                    /* SH_CAP frames, song frame f at f % SH_CAP */
     _Atomic uint32_t seq, gen, lo, hi;
     _Atomic int shift;
+    _Atomic int mc;                  /* the share of the song's melody taken off it first (%: kar_song.mel) */
 } sh_ring;
 
 struct kar {
@@ -118,6 +121,13 @@ struct kar {
     int   spk_user;                  /* the user set it since the socket last changed: leave it be */
     int   jack;                      /* -1 not told, 0 something in the output socket, 1 the Move's own speaker */
     blend_t blend;                   /* auto blend: the voice's level and room in the music */
+    vocut_t vc;                      /* the song's own singer turned down (Shift + Mix) */
+    float   vocut;                   /* how far, 0..1 */
+    const kar_song *vc_song;         /* the song vc has been listening to */
+    int     vc_mono_seen;            /* "a mono song: nothing to cut" as the state last said */
+    int     mel_want;                /* a MIDI song with its melody apart: the vocal cut takes that off instead (%) */
+    float   mel_c, mel_c0, mel_c1;   /* the share taken off now, and over this block (from, to) */
+    int     mel_n;                   /* the block's length */
     int   blend_on;
     int   blend_seen_db, blend_seen_cut;   /* the voice gain and the music's cut last put in "state" (whole dB) */
     float mic_lvl;                   /* pads: mic peak after the input gain, falling 300 ms */
@@ -178,6 +188,7 @@ struct kar {
     uint32_t snap_rev, snap_dur;         /* what the last one was made from */
     int   snap_secs, snap_buf, snap_on, snap_ahead;
     char  cast_text[LK_VAL], tv[LK_TVS][LK_VAL];   /* casting, as the sidecar tells it: for the Move's screen */
+    char  find_text[2][LK_VAL];                    /* looking up lyrics, pictures: in words, for the Remote UI */
     int   cast_state, tv_n;
     char  join_url[LK_VAL], join_pin[12];
     /* other Schwung slots on the mic: found and muted by ui.js, shown by the web page */
@@ -240,6 +251,7 @@ struct kar {
     _Atomic uint32_t keys_rev;           /* bumps when a song's key is found */
     sh_ring sh[2];                       /* the shifted track: one playing, one starting at a new shift or place */
     _Atomic int sh_want, sh_using;       /* RT -> worker: the shift wanted, and the source playing (as sh_src) */
+    _Atomic int mc_want;                 /* RT -> worker: and the melody taken off (%, mel_want) */
     kar_cmd cmds[KAR_CMD_RING];
     _Atomic uint32_t cmd_w, cmd_r;
     kar_status status;
@@ -280,6 +292,7 @@ struct kar {
     uint8_t *mp3_buf;
     resampler_t rs;
     int16_t dec_in[DECODE_CHUNK * 2];
+    int16_t dec_mel[DECODE_CHUNK * 2];   /* a MIDI song's melody alone (kar_song.mel) */
     int16_t *dec_out;                /* rs_max_out(DECODE_CHUNK) frames */
     int   dec_out_cap;
     /* song keys: what keys.txt holds (sorted by path hash), and the song being listened to */
@@ -343,6 +356,7 @@ static void song_free(kar_song *s)
 {
     if (!s) return;
     free(s->pcm);
+    free(s->mel);
     free(s->cdg);
     free(s->chords);
     free(s->notes);
@@ -669,12 +683,13 @@ static void queue_next(kar_t *k)
 
 /* ---------------------------------------------------------------- the track, shifted or not */
 /* up to n frames of ring r at p0, if it holds them for song gen: the count (shift in *st), or 0 */
-static int ring_get(kar_t *k, int r, uint32_t gen, uint32_t p0, int n, float *dl, float *dr, int *st)
+static int ring_get(kar_t *k, int r, uint32_t gen, uint32_t p0, int n, float *dl, float *dr, int *st, int *mc)
 {
     sh_ring *g = &k->sh[r];
     const uint32_t q = atomic_load_explicit(&g->seq, memory_order_acquire);
     if ((q & 1u) || atomic_load_explicit(&g->gen, memory_order_relaxed) != gen) return 0;
     *st = atomic_load_explicit(&g->shift, memory_order_relaxed);
+    *mc = atomic_load_explicit(&g->mc, memory_order_relaxed);
     const uint32_t lo = atomic_load_explicit(&g->lo, memory_order_acquire), hi = atomic_load_explicit(&g->hi, memory_order_acquire);
     if (p0 < lo || p0 >= hi) return 0;
     if ((uint32_t)n > hi - p0) n = (int)(hi - p0);
@@ -699,11 +714,19 @@ static int src_get(kar_t *k, int src, kar_song *s, uint32_t ready, uint32_t p0, 
             dl[i] = s->pcm[2 * ((size_t)p0 + i)] * (1.0f / 32768.0f);
             dr[i] = s->pcm[2 * ((size_t)p0 + i) + 1] * (1.0f / 32768.0f);
         }
+        if (s->mel && (k->mel_c0 > 0.0f || k->mel_c1 > 0.0f)) {   /* the melody off, gliding over the block */
+            const float d = (k->mel_c1 - k->mel_c0) / (float)(k->mel_n > 0 ? k->mel_n : 1);
+            for (int i = 0; i < n; i++) {
+                const float c = (k->mel_c0 + d * (float)i) * (1.0f / 32768.0f);
+                dl[i] -= c * s->mel[2 * ((size_t)p0 + i)];
+                dr[i] -= c * s->mel[2 * ((size_t)p0 + i) + 1];
+            }
+        }
         return n;
     }
-    int st = 0;
-    const int got = ring_get(k, src - 1, s->gen, p0, n, dl, dr, &st);
-    return got > 0 && (want < -KSH_ST_MAX || st == want) ? got : 0;
+    int st = 0, mc = 0;
+    const int got = ring_get(k, src - 1, s->gen, p0, n, dl, dr, &st, &mc);
+    return got > 0 && (want < -KSH_ST_MAX || (st == want && mc == k->mel_want)) ? got : 0;
 }
 
 /* the track's next n frames into trl/trr: the wanted key if it's ready, else what was playing (a key
@@ -864,6 +887,14 @@ void kar_render(kar_t *k, const int16_t *mic_in, int16_t *out, int frames)
         uint32_t total = s ? song_total(s) : 0;
         k->buffering = 0;
         const uint32_t p0 = k->pos;
+        k->mel_want = s && s->mel ? pct(k->vocut) : 0;
+        {   /* the melody's share taken off glides there in MEL_GLIDE_S */
+            const float to = (float)k->mel_want * 0.01f, step = (float)n / (MEL_GLIDE_S * k->sr);
+            k->mel_n = n;
+            k->mel_c0 = k->mel_c;
+            k->mel_c = fabsf(to - k->mel_c) <= step ? to : k->mel_c + (to > k->mel_c ? step : -step);
+            k->mel_c1 = k->mel_c;
+        }
         const int nv = s && (k->playing || k->play_gain > 0.0f) ? track_fetch(k, s, ready, n) : 0;
         for (int i = 0; i < n; i++) {
             float tl = 0.0f, tr = 0.0f;
@@ -888,6 +919,10 @@ void kar_render(kar_t *k, const int16_t *mic_in, int16_t *out, int frames)
             k->ol[i] = tl;                                 /* the music, for the blend */
             k->orr[i] = tr;
         }
+        /* the song's singer turned down (does nothing at 0, or on a mono song) */
+        if (s != k->vc_song) { k->vc_song = s; vc_new_song(&k->vc); }
+        vc_set(&k->vc, s && s->mel ? 0.0f : k->vocut);         /* a MIDI song's melody went above instead */
+        vc_process(&k->vc, k->ol, k->orr, n);
         if (k->sh_xf_left > 0 && k->pos >= p0) {
             k->sh_xf_left -= (int)(k->pos - p0);
             if (k->sh_xf_left < 0) k->sh_xf_left = 0;
@@ -954,6 +989,10 @@ void kar_render(kar_t *k, const int16_t *mic_in, int16_t *out, int frames)
         }
         done += n;
     }
+    {
+        const int vm = k->vocut > 0.0f && !(k->cur && k->cur->mel) && vc_mono_heard(&k->vc);
+        if (vm != k->vc_mono_seen) { k->vc_mono_seen = vm; k->rev++; }
+    }
     if (fin) {
         score_finish(k);
         if (k->q_n) k->q_wait = KAR_QUEUE_GAP_S * KAR_SR;
@@ -1002,6 +1041,7 @@ void kar_render(kar_t *k, const int16_t *mic_in, int16_t *out, int frames)
         atomic_store_explicit(&k->h_lim_milli, lm, memory_order_relaxed);
     k->lim.gr_min = 1.0f;
     atomic_store_explicit(&k->sh_want, k->key_shift, memory_order_relaxed);
+    atomic_store_explicit(&k->mc_want, k->mel_want, memory_order_relaxed);
     atomic_store_explicit(&k->sh_using, k->sh_src, memory_order_relaxed);
     atomic_store_explicit(&k->pub_pos, k->pos, memory_order_relaxed);
     atomic_store_explicit(&k->pub_gen, k->cur ? k->cur->gen : 0u, memory_order_release);
@@ -1053,6 +1093,7 @@ static int set_param_rt(kar_t *k, const char *key, const char *val)
     else if (!strcmp(key, "echo"))     { if (set_pct(&k->vp.echo, val)) return -1; }
     else if (!strcmp(key, "reverb"))   { if (set_pct(&k->vp.reverb, val)) return -1; }
     else if (!strcmp(key, "mix"))      { if (set_pct(&k->mix, val)) return -1; }
+    else if (!strcmp(key, "vocut"))    { if (set_pct(&k->vocut, val)) return -1; }
     else if (!strcmp(key, "harmony")) {
         /* "Formant -" / "Formant +" were Harmony options before the Formant knob (a saved state may hold them) */
         if (!kar_strcasecmp(val, "Formant -") || !kar_strcasecmp(val, "Formant +")) {
@@ -1174,6 +1215,8 @@ static int set_param_rt(kar_t *k, const char *key, const char *val)
         else if (!strcmp(val, "stop")) lk_cast(k->link, LK_DO_STOP, 0);
         else if (!strncmp(val, "start:", 6) && val[6] >= '0' && val[6] < '0' + LK_TVS && !val[7]) lk_cast(k->link, LK_DO_START, val[6] - '0');
         else if (!strncmp(val, "code:", 5) && strlen(val) == 9 && strspn(val + 5, "0123456789") == 4) lk_cast(k->link, LK_DO_CODE, atoi(val + 5));
+        else if (!strcmp(val, "lyrics")) lk_cast(k->link, LK_DO_LYRICS, 0);
+        else if (!strcmp(val, "art")) lk_cast(k->link, LK_DO_ART, 0);
         else return -1;
         return 0;
     } else if (!strcmp(key, "watch")) {
@@ -1185,6 +1228,7 @@ static int set_param_rt(kar_t *k, const char *key, const char *val)
         const kar_preset *p = &kar_presets[k->preset];
         if (!strcmp(val, "key")) k->key_shift = 0;
         else if (!strcmp(val, "mix")) k->mix = 0.5f;
+        else if (!strcmp(val, "vocut")) k->vocut = 0.0f;
         else if (!strcmp(val, "polish")) k->vp.polish = p->polish;
         else if (!strcmp(val, "tune")) k->vp.tune = p->tune;
         else if (!strcmp(val, "harmony")) k->vp.harmony = p->harmony;
@@ -1260,7 +1304,7 @@ static int set_param_rt(kar_t *k, const char *key, const char *val)
             if (!ve || ve - c >= (long)sizeof(vv)) break;
             memcpy(vv, c, (size_t)(ve - c));
             vv[ve - c] = '\0';
-            static const char *const restorable[] = { "key", "polish", "tune", "harmony", "formant", "echo", "reverb", "mix",
+            static const char *const restorable[] = { "key", "polish", "tune", "harmony", "formant", "echo", "reverb", "mix", "vocut",
                                                       "mic_mute", "mic_gain", "vkey", "vscale", "speaker", "blend", "autokey",
                                                       "echosync", "level", "spkauto" };
             for (size_t j = 0; j < sizeof(restorable) / sizeof(restorable[0]); j++)
@@ -1343,6 +1387,11 @@ static int link_cmd(kar_t *k, const lk_cmd *c, uint32_t *id)
         k->cast_state = c->n;
         memcpy(k->cast_text, c->val, sizeof(k->cast_text));
         break;
+    case LK_FIND:
+        if (c->n < 0 || c->n > 1) return 0;
+        if (!strcmp(k->find_text[c->n], c->val)) return 1;          /* nothing new: no rev */
+        memcpy(k->find_text[c->n], c->val, sizeof(k->find_text[0]));
+        break;
     default: return 0;
     }
     k->rev++;
@@ -1422,6 +1471,8 @@ static void link_out(kar_t *k)
     o->echo = pct(k->vp.echo);
     o->reverb = pct(k->vp.reverb);
     o->mix = pct(k->mix);
+    o->vocut = pct(k->vocut);
+    o->vocut_mel = k->cur && k->cur->mel;
     o->mic_mute = k->mic_mute;
     o->mic_gain = (int)lrintf(k->vp.mic_gain_db);
     o->speaker = k->vp.speaker;
@@ -1534,6 +1585,7 @@ static int get_param_rt(kar_t *k, const char *key, char *buf, int len)
     else if (!strcmp(key, "echo")) n = snprintf(buf, (size_t)len, "%d", pct(k->vp.echo));
     else if (!strcmp(key, "reverb")) n = snprintf(buf, (size_t)len, "%d", pct(k->vp.reverb));
     else if (!strcmp(key, "mix")) n = snprintf(buf, (size_t)len, "%d", pct(k->mix));
+    else if (!strcmp(key, "vocut")) n = snprintf(buf, (size_t)len, "%d", pct(k->vocut));
     else if (!strcmp(key, "mic_mute")) n = snprintf(buf, (size_t)len, "%d", k->mic_mute);
     else if (!strcmp(key, "mic_gain")) n = snprintf(buf, (size_t)len, "%.0f", k->vp.mic_gain_db);
     else if (!strcmp(key, "speaker")) n = snprintf(buf, (size_t)len, "%d", k->vp.speaker);
@@ -1611,20 +1663,28 @@ static int get_param_rt(kar_t *k, const char *key, char *buf, int len)
         singers(k, who, (int)sizeof(who), "\\n");
         n = snprintf(buf, (size_t)len,
                      "{\"rev\":\"%u\",\"key\":\"%d\",\"preset\":\"%s\",\"polish\":\"%d\",\"tune\":\"%d\","
-                     "\"harmony\":\"%s\",\"formant\":\"%d\",\"echo\":\"%d\",\"reverb\":\"%d\",\"mix\":\"%d\",\"mic_mute\":\"%d\","
+                     "\"harmony\":\"%s\",\"formant\":\"%d\",\"echo\":\"%d\",\"reverb\":\"%d\",\"mix\":\"%d\",\"vocut\":\"%d\",\"vocutMono\":\"%d\",\"vocutMel\":\"%d\",\"mic_mute\":\"%d\","
                      "\"mic_gain\":\"%.0f\",\"speaker\":\"%d\",\"spkauto\":\"%d\",\"spkWhy\":\"%d\",\"blend\":\"%d\",\"blendDb\":\"%d\",\"blendCut\":\"%d\",\"autokey\":\"%d\",\"songKey\":\"%s\",\"echosync\":\"%d\",\"songBpm\":\"%s\",\"notches\":\"%d\",\"howl\":\"%u\",\"vkey\":\"%s\",\"vscale\":\"%s\",\"playing\":\"%d\",\"pos\":\"%.2f\","
                      "\"dur\":\"%.2f\",\"song\":\"%d\",\"songs\":\"%d\",\"loading\":\"%d\",\"clash\":\"%d\",\"clashMuted\":\"%d\",\"muteReq\":\"%u\","
                      "\"cdg\":\"%u\",\"scoreId\":\"%d\",\"score\":\"%d\",\"scoreTune\":\"%d\",\"scoreWords\":\"%d\",\"scoreBest\":\"%d\",\"scoreNew\":\"%d\",\"scoreBonus\":\"%d\",\"scoreStars\":\"%d\",\"scoreA\":\"%d\",\"scoreB\":\"%d\",\"duel\":\"%d\",\"side\":\"%d\","
                      "\"scoreNotes\":\"%d\",\"scoreLevel\":\"%s\",\"level\":\"%s\",\"hasNotes\":\"%d\",\"scoreWho\":\"%s\","
                      "\"name\":\"%s\",\"msg\":\"%s\",\"joinUrl\":\"%s\",\"joinPin\":\"%s\",\"queue\":\"%s\",\"queueIn\":\"%d\",\"singers\":\"%s\"",
                      k->rev, k->key_shift, kar_presets[k->preset].name, pct(k->vp.polish), pct(k->vp.tune),
-                     kar_harmony_names[k->vp.harmony], pct(k->vp.formant), pct(k->vp.echo), pct(k->vp.reverb), pct(k->mix), k->mic_mute,
+                     kar_harmony_names[k->vp.harmony], pct(k->vp.formant), pct(k->vp.echo), pct(k->vp.reverb), pct(k->mix), pct(k->vocut), k->vc_mono_seen, s && s->mel, k->mic_mute,
                      k->vp.mic_gain_db, k->vp.speaker, k->spk_auto, k->spk_why, k->blend_on, k->blend_seen_db, k->blend_seen_cut, k->autokey, skey, k->echosync, sbpm, spk_notches(&k->spk), k->spk.warns, k_root_names[k->vp.root], k_scale_names[k->vp.scale], k->playing, pos_s,
                      dur_s, s ? s->lib_index : -1, k->lib ? k->lib->count : 0, k->status_loading, k->mic_clash,
                      k->mic_clash_muted, k->mute_req, k->web_cdg_seen, k->score_id, k->score, k->score_tune, k->score_words,
                      k->score_best, k->score_new, k->score_bonus, kl_stars10((float)k->score) / 10, k->score_a, k->score_b, k->duel, k->side, k->score_notes, kn_level_names[k->score_level], kn_level_names[k->level],
                      s && s->n_notes, k->score_who, name, msg, k->join_url, k->join_pin, queue, queue_secs(k), who);
         if (n < 0 || n >= len) return -1;
+        {   /* how the Remote UI's look-ups stand */
+            char fl[2 * LK_VAL + 2], fa[2 * LK_VAL + 2];
+            if (kar_json_escape(fl, (int)sizeof(fl), k->find_text[0]) < 0) fl[0] = '\0';
+            if (kar_json_escape(fa, (int)sizeof(fa), k->find_text[1]) < 0) fa[0] = '\0';
+            const int m = snprintf(buf + n, (size_t)(len - n), ",\"findLyrics\":\"%s\",\"findArt\":\"%s\"", fl, fa);
+            if (m < 0 || m >= len - n) return -1;
+            n += m;
+        }
         /* the song list goes last (restore stops at long values) and only if it fits */
         int ll = k->lib && k->lib->list ? k->lib->list_len : 0;
         if (ll && n + ll + 12 < len) {
@@ -2181,6 +2241,10 @@ static void do_load(kar_t *k, int idx, int autoplay)
         return;
     }
     s->cap = cap;
+    if (x.melody_ch >= 0 && k->mp3.kind == KAR_DEC_MIDI && k->mp3.rate == KAR_SR) {   /* the tune apart, for the vocal cut */
+        s->mel = malloc((size_t)cap * 2 * sizeof(int16_t));
+        if (s->mel && !kar_dec_melody(&k->mp3, x.melody_ch)) { free(s->mel); s->mel = NULL; }
+    }
     s->cdg = cdg;
     s->cdg_len = (uint32_t)cdg_len;
     s->lib_index = idx;
@@ -2239,7 +2303,8 @@ static void dec_step(kar_t *k)
     uint32_t ready = atomic_load_explicit(&s->frames_ready, memory_order_relaxed);
     int budget = DECODE_STEP;
     while (budget > 0) {
-        const uint64_t got = kar_dec_read(&k->mp3, DECODE_CHUNK, k->dec_in);
+        const uint64_t got = s->mel ? kar_dec_read_mel(&k->mp3, DECODE_CHUNK, k->dec_in, k->dec_mel)
+                                    : kar_dec_read(&k->mp3, DECODE_CHUNK, k->dec_in);
         int n = (int)got;
         if (n <= 0) {
             int w = rs_finish(&k->rs, k->dec_out, k->dec_out_cap);
@@ -2252,13 +2317,13 @@ static void dec_step(kar_t *k)
         if (s->src_channels == 1)
             for (int i = n - 1; i >= 0; i--) { k->dec_in[2 * i] = k->dec_in[i]; k->dec_in[2 * i + 1] = k->dec_in[i]; }
         int w = rs_push(&k->rs, k->dec_in, n, k->dec_out, k->dec_out_cap);
-        if ((uint32_t)w > s->cap - ready) {                      /* longer than the estimate: keep what fits */
-            w = (int)(s->cap - ready);
-            memcpy(s->pcm + 2 * (size_t)ready, k->dec_out, (size_t)w * 2 * sizeof(int16_t));
+        if ((uint32_t)w > s->cap - ready) w = (int)(s->cap - ready);   /* longer than the estimate: keep what fits */
+        memcpy(s->pcm + 2 * (size_t)ready, k->dec_out, (size_t)w * 2 * sizeof(int16_t));
+        if (s->mel) memcpy(s->mel + 2 * (size_t)ready, k->dec_mel, (size_t)(w < n ? w : n) * 2 * sizeof(int16_t));   /* 44.1 kHz: no resampling */
+        if (ready + (uint32_t)w >= s->cap) {
             dec_finish(k, s, ready + (uint32_t)w);
             return;
         }
-        memcpy(s->pcm + 2 * (size_t)ready, k->dec_out, (size_t)w * 2 * sizeof(int16_t));
         ready += (uint32_t)w;
         atomic_store_explicit(&s->frames_ready, ready, memory_order_release);
         budget -= n;
@@ -2274,6 +2339,7 @@ static int shift_step(kar_t *k, int urgent)
     kar_song *s = k->w_song;
     const int want = atomic_load_explicit(&k->sh_want, memory_order_relaxed);
     if (!s || !k->ksh || want == 0) return 0;
+    const int mc = s->mel ? atomic_load_explicit(&k->mc_want, memory_order_relaxed) : 0;
     const uint32_t gen = atomic_load_explicit(&k->pub_gen, memory_order_acquire);
     if (gen != s->gen) return 0;                               /* the audio thread isn't on this song yet */
     const uint32_t pos = atomic_load_explicit(&k->pub_pos, memory_order_relaxed);
@@ -2283,7 +2349,7 @@ static int shift_step(kar_t *k, int urgent)
     sh_ring *g = k->sh_w >= 0 ? &k->sh[k->sh_w] : NULL;
     uint32_t lo = g ? atomic_load_explicit(&g->lo, memory_order_relaxed) : 0, hi = g ? atomic_load_explicit(&g->hi, memory_order_relaxed) : 0;
     if (!g || atomic_load_explicit(&g->gen, memory_order_relaxed) != gen || ksh_shift(k->ksh) != want ||
-        pos < lo || pos > hi + KAR_SR / 2) {
+        atomic_load_explicit(&g->mc, memory_order_relaxed) != mc || pos < lo || pos > hi + KAR_SR / 2) {
         if (pos >= total) return 0;
         const int using = atomic_load_explicit(&k->sh_using, memory_order_relaxed);
         const int r = using == 1 ? 1 : using == 2 ? 0 : (k->sh_w >= 0 ? k->sh_w : 0);
@@ -2293,10 +2359,12 @@ static int shift_step(kar_t *k, int urgent)
         atomic_thread_fence(memory_order_release);
         atomic_store_explicit(&g->gen, gen, memory_order_relaxed);
         atomic_store_explicit(&g->shift, want, memory_order_relaxed);
+        atomic_store_explicit(&g->mc, mc, memory_order_relaxed);
         atomic_store_explicit(&g->lo, pos, memory_order_relaxed);
         atomic_store_explicit(&g->hi, pos, memory_order_relaxed);
         atomic_store_explicit(&g->seq, q + 2u, memory_order_release);
         ksh_start(k->ksh, want, pos);
+        ksh_set_sub(k->ksh, s->mel, (float)mc * 0.01f);
         k->sh_w = r;
         lo = hi = pos;
     }
@@ -2729,6 +2797,7 @@ kar_t *kar_create(const char *module_dir, const char *extra_dir, int start_threa
     k->spk_auto = 1;
     k->jack = -1;
     blend_init(&k->blend, k->sr);
+    vc_init(&k->vc, k->sr);
     k->blend_on = 1;
     k->autokey = 1;
     k->level = k->sc_level = KN_MEDIUM;

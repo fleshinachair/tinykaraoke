@@ -36,7 +36,7 @@ mkdir -p "$OUT" "$OBJ"
 "$ZIG" cc -target "$TARGET" $OPT -shared -fPIC -fvisibility=hidden \
     -std=c11 -Wall -Wextra -Werror -pedantic \
     -I"$ROOT/src/host" -I"$ROOT/src/dsp" -I"$ROOT/src/tv" -I"$ROOT/src/third_party" \
-    "$ROOT"/src/dsp/{plugin,engine,vocal,limiter,resample,library,decoder,midikar,midisynth,ustar,ustar_cdg,notes,lines,lrc,duel,cdg,speaker,bleed,blend,keyfind,shift,viz,link}.c "$ROOT"/src/tv/{cher,psola,verb,daft}.c \
+    "$ROOT"/src/dsp/{plugin,engine,vocal,limiter,resample,library,decoder,midikar,midisynth,ustar,ustar_cdg,notes,lines,lrc,duel,cdg,speaker,bleed,blend,vocut,keyfind,shift,viz,link}.c "$ROOT"/src/tv/{cher,psola,verb,daft}.c \
     "$OBJ/third_party.o" "$OBJ/third_party_tsf.o" \
     -o "$OUT/$MODULE_ID.so" -lm -lpthread
 chmod 755 "$OUT/$MODULE_ID.so"

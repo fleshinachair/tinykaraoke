@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"regexp"
 	"strings"
 	"sync"
 
@@ -556,17 +557,21 @@ func (v *tv) frame(t float64) (sc lyricvideo.Scene, cdg uint32, ms float64) {
 	name := s.Connected && n.Name != ""
 	playing := name && n.Playing
 
-	// who sings, and how far through
+	// who sings (else the song's title), then the title and the artist, as stage.js
+	artist, title := songParts(n.Name)
 	if v.duel != nil {
 		sc.Who = ""
 	} else if name {
-		sc.Who = n.Name
+		sc.Who = title
 		if n.Who != "" {
 			sc.Who = n.Who
 		}
 	}
-	if name && n.Who != "" {
-		sc.Title = n.Name
+	if name {
+		sc.Title = artist
+		if n.Who != "" {
+			sc.Title = join(title, artist)
+		}
 	}
 	if name && n.DurMs > 0 && !n.Loading {
 		sc.Prog = math.Min(1, ms/n.DurMs)
@@ -731,7 +736,8 @@ func (v *tv) frame(t float64) (sc lyricvideo.Scene, cdg uint32, ms float64) {
 		}
 		if mine && len(s.Tops) >= 2 || !mine && len(s.Tops) > 0 {
 			for _, x := range s.Tops {
-				k.Tops = append(k.Tops, lyricvideo.Top{Who: x.Who, Song: x.Name, Score: x.Score})
+				a, t := songParts(x.Name)
+				k.Tops = append(k.Tops, lyricvideo.Top{Who: x.Who, Song: join(t, a), Score: x.Score})
 			}
 		}
 		sc.Card = k
@@ -761,8 +767,9 @@ func (v *tv) frame(t float64) (sc lyricvideo.Scene, cdg uint32, ms float64) {
 		if len(s.Queue) > 1 {
 			more = fmt.Sprintf("+ %d more", len(s.Queue)-1)
 		}
+		a, t := songParts(s.Queue[0].Name)
 		sc.Next = []lyricvideo.Seg{{Text: when, Col: lyricvideo.Dim}, {Text: s.Queue[0].Who, Col: lyricvideo.Cyan, Bold: true},
-			{Text: s.Queue[0].Name, Col: lyricvideo.Ink}, {Text: more, Col: lyricvideo.Dim}}
+			{Text: t, Col: lyricvideo.Ink}, {Text: a, Col: lyricvideo.Dim}, {Text: more, Col: lyricvideo.Dim}}
 	default:
 		sc.Next = []lyricvideo.Seg{{Text: "Nobody is waiting: pick a song!", Col: lyricvideo.Dim}}
 	}
@@ -770,4 +777,19 @@ func (v *tv) frame(t float64) (sc lyricvideo.Scene, cdg uint32, ms float64) {
 		cdg = n.Cdg
 	}
 	return sc, cdg, ms
+}
+
+// discCode is a karaoke disc's code before "Artist - Title" ("VSPH01-102 - "), as lyrics.js's songParts and
+// ui.js's splitName drop it: only with an artist and a title after it.
+var discCode = regexp.MustCompile(`^[A-Z]{2,}[A-Z0-9]*[-_. ]?\d+[A-Z0-9]*\s*-\s+`)
+
+// songParts splits a song's name into its artist and title, as lyrics.js does.
+func songParts(n string) (artist, title string) {
+	if m := discCode.FindString(n); m != "" && strings.Contains(n[len(m):], " - ") {
+		n = n[len(m):]
+	}
+	if i := strings.Index(n, " - "); i > 0 {
+		return n[:i], n[i+3:]
+	}
+	return "", n
 }

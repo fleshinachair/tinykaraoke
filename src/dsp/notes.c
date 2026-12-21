@@ -55,9 +55,10 @@ static int from(const kar_note *a, int n, uint32_t t)
     return lo;
 }
 
-kar_note *kn_from_midi(const mk_song *m, int *n_out)
+kar_note *kn_from_midi(const mk_song *m, int *n_out, int *ch_out)
 {
     *n_out = 0;
+    if (ch_out) *ch_out = -1;
     const ustar_song *u = m->lyrics;
     if (!u || u->n_notes < 4) return NULL;
     int cap = 1;
@@ -109,6 +110,7 @@ kar_note *kn_from_midi(const mk_song *m, int *n_out)
         best = c;
         best_fit = fit;
         *n_out = tidy(best, keep);
+        if (ch_out) *ch_out = ch;
     }
     free(a);
     return best;

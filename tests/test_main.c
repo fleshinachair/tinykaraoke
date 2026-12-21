@@ -31,6 +31,7 @@
 #include "speaker.h"
 #include "bleed.h"
 #include "blend.h"
+#include "vocut.h"
 #include "keyfind.h"
 #include "shift.h"
 #include "viz.h"
@@ -1461,6 +1462,90 @@ static int kf_run(int sr, kf_prog p, float secs, int transpose, float cents, key
     return m->main;
 }
 
+/* power at frequency f over [a, b) of x */
+static double vc_tone(const float *x, int a, int b, double f)
+{
+    double c = 0.0, s = 0.0;
+    for (int i = a; i < b; i++) { c += x[i] * cos(2.0 * M_PI * f * i / SR); s += x[i] * sin(2.0 * M_PI * f * i / SR); }
+    return (c * c + s * s) / ((double)(b - a) * (b - a));
+}
+static double vc_part(const float *l, const float *r, int a, int b, const double *fs, int nf)
+{
+    double p = 0.0;
+    for (int j = 0; j < nf; j++) p += vc_tone(l, a, b, fs[j]) + vc_tone(r, a, b, fs[j]);
+    return p;
+}
+
+static void test_vocut(void)
+{
+    printf("vocal cut\n");
+    enum { LEN = 44100 * 4 };
+    static float L[LEN], R[LEN], L0[LEN], R0[LEN];
+    static vocut_t v;
+    double voice[6], gtr[6], pad[6], bass[1] = { 55.0 };
+    for (int h = 0; h < 6; h++) { voice[h] = 220.0 * (h + 1); gtr[h] = 330.0 * (h + 1) * 1.003; pad[h] = 523.25 * (h + 1) * 0.997; }
+    /* a song: the singer in the centre, a guitar mostly left, a pad in stereo (other phases each side), the bass in the centre */
+    for (int i = 0; i < LEN; i++) {
+        const double t = i / (double)SR;
+        double vo = 0.0, g = 0.0, pl = 0.0, pr = 0.0;
+        for (int h = 0; h < 6; h++) {
+            vo += 0.08 / (h + 1) * sin(2.0 * M_PI * voice[h] * t);
+            g += 0.06 / (h + 1) * sin(2.0 * M_PI * gtr[h] * t + h);
+            pl += 0.05 / (h + 1) * sin(2.0 * M_PI * pad[h] * t);
+            pr += 0.05 / (h + 1) * sin(2.0 * M_PI * pad[h] * t + 1.3 + h);
+        }
+        const double b = 0.15 * sin(2.0 * M_PI * 55.0 * t);
+        L0[i] = (float)(vo + 0.9 * g + pl + b);
+        R0[i] = (float)(vo + 0.2 * g + pr + b);
+    }
+    /* at 0: straight through, not a sample late */
+    vc_init(&v, SR);
+    memcpy(L, L0, sizeof(L)); memcpy(R, R0, sizeof(R));
+    for (int i = 0; i < LEN; i += 128) vc_process(&v, L + i, R + i, 128);
+    CHECK(!memcmp(L, L0, sizeof(L)) && !memcmp(R, R0, sizeof(R)), "at 0 the music is untouched");
+    /* all the way */
+    vc_init(&v, SR);
+    vc_set(&v, 1.0f);
+    memcpy(L, L0, sizeof(L)); memcpy(R, R0, sizeof(R));
+    for (int i = 0; i < LEN; i += 128) vc_process(&v, L + i, R + i, 128);
+    const int a = 44100 * 2, b = LEN, d = VC_N;         /* out[i] is in[i - VC_N] */
+    const double *fs[4] = { voice, gtr, pad, bass };
+    const int nf[4] = { 6, 6, 6, 1 };
+    double db[4];
+    for (int c = 0; c < 4; c++) db[c] = 10.0 * log10(vc_part(L, R, a, b, fs[c], nf[c]) / vc_part(L0, R0, a - d, b - d, fs[c], nf[c]));
+    CHECK(!v.mono && v.amt == 1.0f, "a stereo song: cut (mono %d, amount %.2f)", v.mono, v.amt);
+    CHECK(db[0] < -10.0, "the singer in the centre goes down: %.1f dB", db[0]);
+    CHECK(db[1] > -1.5 && db[2] > -1.0 && db[3] > -1.0, "the rest stays: guitar %.1f, pad %.1f, bass %.1f dB", db[1], db[2], db[3]);
+    /* off again: back to the music as it comes, through a crossfade */
+    vc_set(&v, 0.0f);
+    memcpy(L, L0, sizeof(L)); memcpy(R, R0, sizeof(R));
+    for (int i = 0; i < LEN; i += 128) vc_process(&v, L + i, R + i, 128);
+    CHECK(!v.on && !memcmp(L + 44100, L0 + 44100, sizeof(float) * (LEN - 44100)), "turned off: the music is as it was again");
+    /* a mono song: nothing to cut, and it isn't touched */
+    vc_init(&v, SR);
+    vc_set(&v, 1.0f);
+    for (int i = 0; i < LEN; i++) L[i] = R[i] = 0.5f * (L0[i] + R0[i]);
+    for (int i = 0; i < LEN; i += 128) vc_process(&v, L + i, R + i, 128);
+    double e0 = 0.0, e1 = 0.0;
+    for (int i = a; i < b; i++) { const double x = 0.5 * (L0[i - d] + R0[i - d]); e0 += x * x; e1 += (double)L[i] * L[i]; }
+    CHECK(vc_mono_heard(&v) && fabs(10.0 * log10(e1 / e0)) < 0.1, "a mono song is left whole (%.2f dB), and said to be mono", 10.0 * log10(e1 / e0));
+
+    /* the setting: kept, in the state, reset by Shift + touch; a mono song is reported */
+    kar_t *k = kar_create("tests/fixtures", NULL, 0);
+    CHECK(k != NULL, "create");
+    if (!k) return;
+    drain(k);
+    char s[8192];
+    CHECK(rt_set(k, "vocut", "80") == 0 && rt_get(k, "vocut", s, sizeof(s)) > 0 && atoi(s) == 80, "vocut 80: %s", s);
+    CHECK(rt_set(k, "play_song", "1") == 0, "play the tone (mono)");
+    drain(k);
+    int16_t out[2 * 128];
+    for (int blk = 0; blk < 344 * 3; blk++) { rt_render(k, NULL, out, 128); if (blk % 64 == 0) drain(k); }
+    CHECK(rt_get(k, "state", s, sizeof(s)) > 0 && strstr(s, "\"vocut\":\"80\",\"vocutMono\":\"1\""), "state says vocut 80 and a mono song");
+    CHECK(rt_set(k, "reset", "vocut") == 0 && rt_get(k, "vocut", s, sizeof(s)) > 0 && atoi(s) == 0, "reset: %s", s);
+    kar_destroy(k);
+}
+
 static void test_keyfind(void)
 {
     printf("key finder\n");
@@ -2581,6 +2666,52 @@ static void test_lrc(void)
     kar_destroy(k);
 }
 
+/* a song's name, tidied: labels and a year in brackets go, nothing else */
+static void test_tidy(void)
+{
+    static const char *const t[][2] = {
+        { "Artist: Gerry Rafferty - Title: Baker Street", "Gerry Rafferty - Baker Street" },
+        { "Adele - Hello(2015)", "Adele - Hello" },
+        { "Adele - Hello (2015)", "Adele - Hello" },
+        { "Adele - Hello [1999]", "Adele - Hello" },
+        { "VSPH01-102 - Abba - Dancing Queen", "VSPH01-102 - Abba - Dancing Queen" },
+        { "artist:Abba - title:  Waterloo (1974)", "Abba - Waterloo" },
+        { "Prince - 1999", "Prince - 1999" },
+        { "Hello (2015)", "Hello" },
+        { "(2015)", "(2015)" },
+        { "Abba - (1974)", "Abba - (1974)" },
+        { "Song (1873)", "Song (1873)" },
+        { "Song (21st Century)", "Song (21st Century)" },
+        { "Title:", "Title:" },
+        { "Artist: Sting - Fields of Gold (Live 1994)", "Sting - Fields of Gold (Live 1994)" },
+        { "Caf\xC3\xA9 - Na\xC3\xAFve (2007)", "Caf\xC3\xA9 - Na\xC3\xAFve" },
+        /* names as real files have them */
+        { "Chic - Le Freak(1978) Am", "Chic - Le Freak" },
+        { "Coldplay - Higher Power(2021) F", "Coldplay - Higher Power" },
+        { "The Weeknd - Save Your Tears(2020)C", "The Weeknd - Save Your Tears" },
+        { "Elton John & Dua Lipa - Cold Heart(PNAU Remix)2021 Bm", "Elton John & Dua Lipa - Cold Heart(PNAU Remix)" },
+        { "Roxette - Listen To Your Heart(Acoustic)1988", "Roxette - Listen To Your Heart(Acoustic)" },
+        { "Crowded House - Don't Dream It's Over (Monsters Movie) 2024", "Crowded House - Don't Dream It's Over (Monsters Movie)" },
+        { "The Pogues - Fairytale of New York(1987) C", "The Pogues - Fairytale of New York" },
+        { "UB40_Many_Rivers_To_Cross_1983_Db_1_", "UB40 Many Rivers To Cross" },
+        { "Roy_Orbison_Candy_Man_1961_K2_", "Roy Orbison Candy Man" },
+        { "Tones & I ft Major Lazer- Dance Monkey", "Tones & I ft Major Lazer - Dance Monkey" },
+        { "Vitamin C", "Vitamin C" },
+        { "Plan B - Stay Too Long", "Plan B - Stay Too Long" },
+        { "Pink - Try (Live) F", "Pink - Try (Live) F" },
+        { "Hip-Hop Hooray", "Hip-Hop Hooray" },
+        { "Wham - Last Christmas  1984", "Wham - Last Christmas" },
+        { "Van Halen - 1984", "Van Halen - 1984" },
+    };
+    printf("tidy names\n");
+    for (size_t i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+        char b[128];
+        snprintf(b, sizeof(b), "%s", t[i][0]);
+        kar_tidy_name(b);
+        CHECK(strcmp(b, t[i][1]) == 0, "\"%s\" -> \"%s\" (want \"%s\")", t[i][0], b, t[i][1]);
+    }
+}
+
 static void test_notes(void)
 {
     printf("notes\n");
@@ -2612,7 +2743,7 @@ static void test_notes(void)
     if (kar_read_file("tests/fixtures/midi/Twinkle Test.kar", &b, &len, 1u << 22) == 0) {
         mk_song *m = mk_parse(b, len, err, sizeof(err));
         int n = 0, same = 0;
-        kar_note *t = m ? kn_from_midi(m, &n) : NULL;
+        kar_note *t = m ? kn_from_midi(m, &n, NULL) : NULL;
         for (int i = 0; i < 14 && i < n; i++) same += ((t[i].pitch - twinkle[i]) % 12 + 12) % 12 == 0;
         CHECK(n == 42 || n == 43, "Twinkle's tune has its notes (%d)", n);
         CHECK(same == 14, "and they're the tune (%d of 14)", same);
@@ -2621,7 +2752,7 @@ static void test_notes(void)
             int lead = -1, hi = -1;
             for (int i = 0; i < m->n_ev; i++) if (m->ev[i].kind == MK_NOTE_ON && m->ev[i].ch != 9 && m->ev[i].a > hi) { hi = m->ev[i].a; lead = m->ev[i].ch; }
             for (int i = 0; i < m->n_ev; i++) if (m->ev[i].ch == lead) m->ev[i].ch = 9;
-            t = kn_from_midi(m, &n);
+            t = kn_from_midi(m, &n, NULL);
             CHECK(!t && n == 0, "without it: none (%d)", n);
             free(t);
         }
@@ -2904,6 +3035,35 @@ static void test_midi(void)
         for (int i = 2 * 4410; i < 2 * n; i++) { full += abs(first[i]) >= 32700; hot += abs(first[i]) > 20000; }
         CHECK(n == 44100 && !full && hot > 500, "a loud chord is limited, not cut off (%d at full scale, %d loud)", full, hot);
         ms_free(s);
+        {   /* the tune's channel apart (the vocal cut on a MIDI song): the song as before, and less it, the song without it */
+            static int16_t mel[2 * 44100 * 4], muted[2 * 44100 * 4];
+            int nn = 0, ch = -1;
+            free(kn_from_midi(m, &nn, &ch));
+            CHECK(ch >= 0 && ch != 9, "the tune's channel (%d)", ch);
+            kar_dec d;
+            CHECK(kar_dec_open(&d, b, len) && kar_dec_read(&d, 44100 * 4, first) == 44100 * 4, "the whole song");
+            kar_dec_close(&d);
+            CHECK(kar_dec_open(&d, b, len) && kar_dec_melody(&d, ch) && kar_dec_read_mel(&d, 44100 * 4, again, mel) == 44100 * 4, "the song, its tune apart");
+            kar_dec_close(&d);
+            ms_synth *w = ms_open(44100);
+            ms_mute(w, ch, 1);
+            ms_start(w, m);
+            CHECK(ms_render(w, muted, 44100 * 4) == 44100 * 4, "the song, its tune muted");
+            ms_free(w);
+            int most = 0;
+            double em = 0, all = 0, left = 0;
+            for (int i = 0; i < 2 * 44100 * 4; i++) {
+                most = abs(first[i] - again[i]) > most ? abs(first[i] - again[i]) : most;
+                em += (double)mel[i] * mel[i];
+                all += (double)first[i] * first[i];
+                const double r = (double)(again[i] - mel[i]) - muted[i];
+                left += r * r;
+            }
+            CHECK(most <= 2, "the song sounds as it did (%d at most)", most);
+            CHECK(em > 0.1 * all, "the tune is a good part of it (%.0f%%)", 100.0 * em / all);
+            printf("  the tune: %.0f%% of the power; left %.1f dB under it\n", 100.0 * em / all, 10.0 * log10(left / em + 1e-30));
+            CHECK(left < 1e-4 * em, "less the tune: the song without it (what's left %.1f dB under the tune)", 10.0 * log10(left / em + 1e-30));
+        }
         ms_unload();
         CHECK(ms_unpacked() == 0, "unloaded");
         mk_free(m);
@@ -2927,6 +3087,27 @@ static void test_midi(void)
     CHECK(peak > 2000, "it makes sound through the bundled soundfont (peak %ld)", peak);
     static char lyr[LYR_TEST_MAX];
     CHECK(rt_get(k, "lyrics", lyr, sizeof(lyr)) > 0 && strstr(lyr, "|1|"), "the lyrics are drawn (%.20s)", lyr);
+    {   /* the vocal cut takes the tune off a MIDI song, in its key or shifted */
+        static char st[16384];
+        CHECK(rt_get(k, "state", st, sizeof(st)) > 0 && strstr(st, "\"vocutMel\":\"1\""), "the vocal cut is the tune's here");
+        double e[4];
+        const char *cut[4] = { "0", "100", "0", "100" }, *key[4] = { "0", "0", "2", "2" };
+        for (int c = 0; c < 4; c++) {
+            rt_set(k, "vocut", cut[c]);
+            rt_set(k, "key", key[c]);
+            rt_set(k, "seek", "4");
+            e[c] = 0;
+            for (int j = 0; j < 1400; j++) {
+                rt_render(k, NULL, out, 128);
+                kar_worker_step(k);
+                if (j >= 400) for (int q = 0; q < 256; q++) e[c] += (double)out[q] * out[q];
+            }
+        }
+        CHECK(e[1] < 0.7 * e[0] && e[1] > 0.3 * e[0], "the tune off: %.0f%% of the song's power left", 100.0 * e[1] / e[0]);
+        CHECK(fabs(e[3] / e[2] - e[1] / e[0]) < 0.05, "shifted too: %.0f%% left", 100.0 * e[3] / e[2]);
+        rt_set(k, "vocut", "0");
+        rt_set(k, "key", "0");
+    }
     rt_set(k, "transport", "stop");
     kar_destroy(k);
 }
@@ -3160,7 +3341,7 @@ static const char *link_do(kar_t *k, const char *line)
 static void link_song(const char *lib, const char *name, char id[17])
 {
     char pat[160];
-    snprintf(pat, sizeof(pat), "\",\"%s\"]", name);
+    snprintf(pat, sizeof(pat), "\",\"%s\",\"", name);
     const char *p = strstr(lib, pat);
     id[0] = '\0';
     if (p && p - lib >= 16) { memcpy(id, p - 16, 16); id[16] = '\0'; }
@@ -3188,7 +3369,7 @@ static void test_link(void)
     char ia[17], ib[17], ic[17], line[512], v[4096];
     const char *o = link_says(k);
     CHECK(strncmp(o, "{\"ev\":\"hello\",\"v\":1,\"session\":\"", 30) == 0 && has(o, "\"presets\":[\"Clean Studio\"") && has(o, "\"harmonies\":[\"Off\""), "hello first: %.120s", o);
-    CHECK(has(o, "{\"ev\":\"library\",\"songs\":[[\"") && has(o, "\"aa\"]"), "then the library");
+    CHECK(has(o, "{\"ev\":\"library\",\"songs\":[[\"") && has(o, "\"aa\",\"build/link/songs/aa.mp3\",\"build/link/songs/aa.cdg\"]"), "then the library, with its files");
     link_song(o, "aa", ia); link_song(o, "bb", ib); link_song(o, "cc", ic);
     CHECK(strlen(ia) == 16 && strlen(ib) == 16 && strcmp(ia, ib) != 0, "songs have ids: %s %s", ia, ib);
     CHECK(has(o, "{\"ev\":\"state\"") && has(o, "\"queue\":[]") && has(o, "\"params\":{\"preset\":\"Clean Studio\",\"harmony\":\"Off\",\"key\":0"), "and the state");
@@ -3251,6 +3432,24 @@ static void test_link(void)
         CHECK(has(link_says(k), "\"do\":\"stop\""), "stop: %s", g_link_out);
         link_do(k, "{\"cmd\":\"join\",\"url\":\"\"}");
         CHECK(rt_get(k, "cast", v, sizeof(v)) > 0 && v[0] == '0', "the service went away: %s", v);
+    }
+
+    /* the Remote UI's look-ups: asked once, and what the service says is in the state */
+    {
+        static char st[16384];
+        rt_set(k, "cast", "lyrics");
+        CHECK(strcmp(link_says(k), "{\"ev\":\"cast\",\"do\":\"lyrics\",\"n\":0}\n") == 0, "lyrics: %s", g_link_out);
+        rt_set(k, "cast", "art");
+        CHECK(strcmp(link_says(k), "{\"ev\":\"cast\",\"do\":\"art\",\"n\":0}\n") == 0, "art: %s", g_link_out);
+        CHECK(rt_get(k, "state", st, sizeof(st)) > 0 && strstr(st, "\"findLyrics\":\"\",\"findArt\":\"\""), "nothing said yet");
+        link_do(k, "{\"cmd\":\"find\",\"n\":0,\"val\":\"Looking up lyrics: 2 of 9\"}");
+        link_do(k, "{\"cmd\":\"find\",\"n\":1,\"val\":\"4 songs have no picture.\"}");
+        link_do(k, "{\"cmd\":\"find\",\"n\":2,\"val\":\"no such look-up\"}");
+        CHECK(rt_get(k, "state", st, sizeof(st)) > 0 && strstr(st, "\"findLyrics\":\"Looking up lyrics: 2 of 9\"") &&
+              strstr(st, "\"findArt\":\"4 songs have no picture.\""), "what the service said is in the state");
+        const int ok = rt_set(k, "cast", "nonsense");
+        (void)ok;
+        CHECK(link_says(k)[0] == '\0', "nothing else goes out: %s", g_link_out);
     }
 
     /* adding, with who sings; names are cleaned and cut to fit */
@@ -3372,7 +3571,7 @@ static void test_link(void)
     blocks(k, NULL, 1);
     drain(k);                                              /* the new list is out; the audio thread hasn't run yet */
     o = link_do(k, line);
-    CHECK(has(o, "\"ev\":\"library\"") && !has(o, "\"aa\"]"), "a rescan sends the new list");
+    CHECK(has(o, "\"ev\":\"library\"") && !has(o, "\"aa\","), "a rescan sends the new list");
     CHECK(has(o, "\"seq\":12,\"ok\":true") && rt_get(k, "queue", v, sizeof(v)) > 0 && has(v, "|bb"), "and the id still finds the song: %s", v);
 
     /* full */
@@ -3461,6 +3660,7 @@ int main(int argc, char **argv)
         test_vocoder();
         test_speaker();
         test_blend();
+        test_vocut();
         test_shift();
         test_keyfind();
         test_viz();
@@ -3486,6 +3686,7 @@ int main(int argc, char **argv)
         test_lrc();
     }
     GROUP("notes") {
+        test_tidy();
         test_duel();
         test_lines();
         test_notes();

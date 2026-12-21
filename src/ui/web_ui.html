@@ -117,6 +117,8 @@
   #search { flex:1 1 180px; min-width:0; }
   #import_log { margin:0 0 8px; font-size:13px; white-space:pre-line; overflow-wrap:anywhere; }
   #import_log:empty { display:none; }
+  #find_log { margin:6px 0 8px; font-size:13px; white-space:pre-line; overflow-wrap:anywhere; opacity:.85; }
+  #find_log:empty { display:none; }
   #songs { list-style:none; margin:0; padding:0; max-height:340px; overflow-y:auto; color:var(--dim); }
   #songs li { display:flex; align-items:center; gap:8px; border-bottom:1px solid var(--line); color:var(--ink); }
   #songs li::before { content:attr(data-no); font:12px/1 ui-monospace, Consolas, monospace; color:var(--cyan); }
@@ -230,6 +232,7 @@
       <div class="ctl"><div class="knob" id="formant" role="slider" tabindex="0" aria-label="Formant"><svg viewBox="0 0 64 64"><path class="trk" d="M12.2 51.8A28 28 0 1 1 51.8 51.8"/><path class="val" id="formant_arc" pathLength="100" d="M12.2 51.8A28 28 0 1 1 51.8 51.8"/><circle class="cap" cx="32" cy="32" r="21"/><line class="ptr" id="formant_ptr" x1="32" y1="14" x2="32" y2="22"/></svg></div><div class="label">Formant</div><output id="formant_v"></output></div>
       <div class="ctl"><div class="knob cool" id="mic_gain" role="slider" tabindex="0" aria-label="Mic gain"><svg viewBox="0 0 64 64"><path class="trk" d="M12.2 51.8A28 28 0 1 1 51.8 51.8"/><path class="val" id="mic_gain_arc" pathLength="100" d="M12.2 51.8A28 28 0 1 1 51.8 51.8"/><circle class="cap" cx="32" cy="32" r="21"/><line class="ptr" id="mic_gain_ptr" x1="32" y1="14" x2="32" y2="22"/></svg></div><div class="label">Mic gain</div><output id="mic_gain_v"></output></div>
       <div class="ctl"><div class="knob cool" id="mix" role="slider" tabindex="0" aria-label="Mic / track mix"><svg viewBox="0 0 64 64"><path class="trk" d="M12.2 51.8A28 28 0 1 1 51.8 51.8"/><path class="val" id="mix_arc" pathLength="100" d="M12.2 51.8A28 28 0 1 1 51.8 51.8"/><circle class="cap" cx="32" cy="32" r="21"/><line class="ptr" id="mix_ptr" x1="32" y1="14" x2="32" y2="22"/></svg></div><div class="label">Mic / track</div><output id="mix_v"></output></div>
+      <div class="ctl"><div class="knob cool" id="vocut" role="slider" tabindex="0" aria-label="Vocal cut: the song's own singer turned down"><svg viewBox="0 0 64 64"><path class="trk" d="M12.2 51.8A28 28 0 1 1 51.8 51.8"/><path class="val" id="vocut_arc" pathLength="100" d="M12.2 51.8A28 28 0 1 1 51.8 51.8"/><circle class="cap" cx="32" cy="32" r="21"/><line class="ptr" id="vocut_ptr" x1="32" y1="14" x2="32" y2="22"/></svg></div><div class="label">Vocal cut</div><output id="vocut_v"></output></div>
       <div class="ctl"><div class="knob cool" id="key" role="slider" tabindex="0" aria-label="Track key"><svg viewBox="0 0 64 64"><path class="trk" d="M12.2 51.8A28 28 0 1 1 51.8 51.8"/><path class="val" id="key_arc" pathLength="100" d="M12.2 51.8A28 28 0 1 1 51.8 51.8"/><circle class="cap" cx="32" cy="32" r="21"/><line class="ptr" id="key_ptr" x1="32" y1="14" x2="32" y2="22"/></svg></div><div class="label">Track key</div><output id="key_v"></output></div>
     </div>
 
@@ -293,8 +296,13 @@
       <input id="files" type="file" multiple accept=".zip,.mp3,.ogg,.flac,.wav,.cdg,.lrc,.kar,.mid,.midi,.sf2" hidden>
     </div>
     <p id="import_log" role="status"></p>
+    <div class="tools">
+      <button id="find_lyrics" type="button">Find lyrics online</button>
+      <button id="find_art" type="button">Find artwork online</button>
+    </div>
+    <p id="find_log" role="status"></p>
     <ul id="songs"></ul>
-    <p class="hint">Import or drop .zip files (MP3+G, or UltraStar: one song each), an audio file (.mp3, .ogg, .flac, .wav) and its .cdg or timed .lrc with the same name together, or MIDI karaoke .kar / .mid files. The MIDI songs play through the soundfont that comes with TinyKaraoke; a .sf2 you import is saved as soundfont.sf2 and used instead.</p>
+    <p class="hint">Import or drop .zip files (MP3+G, or UltraStar: one song each), an audio file (.mp3, .ogg, .flac, .wav) and its .cdg or timed .lrc with the same name together, or MIDI karaoke .kar / .mid files. An audio file on its own waits for its words: "Find lyrics online" looks them up on lrclib.net, and "Find artwork online" looks up covers in the iTunes search, for the songs that have none (song names go out when you press them; nothing before). The MIDI songs play through the soundfont that comes with TinyKaraoke; a .sf2 you import is saved as soundfont.sf2 and used instead.</p>
   </section>
 </main>
 
@@ -304,7 +312,7 @@
 "use strict";
 var R = window.schwungRemote;
 var P = "overtake_dsp:";
-var KNOBS = { key: [-6, 6], echo: [0, 100], reverb: [0, 100], polish: [0, 100], tune: [0, 100], mic_gain: [-12, 24], mix: [0, 100], formant: [-100, 100] };
+var KNOBS = { key: [-6, 6], echo: [0, 100], reverb: [0, 100], polish: [0, 100], tune: [0, 100], mic_gain: [-12, 24], mix: [0, 100], formant: [-100, 100], vocut: [0, 100] };
 var SELECTS = ["harmony", "vkey", "vscale", "level"];
 var PRESETS = ["Clean Studio", "Classic Pub K", "Arena Ballad", "Pop Polish", "90s Hard Tune", "Octave Duet", "Vocoder", "Monster/Chipmunk"];
 var $ = function (id) { return document.getElementById(id); };
@@ -345,6 +353,7 @@ function valueText(key, v) {
   if (key === "key") return v === 0 ? "original" : (v > 0 ? "+" : "") + v + " st";
   if (key === "formant") return v === 0 ? "natural" : (curPreset === "Monster/Chipmunk" ? (v < 0 ? "monster " : "chipmunk ") : "") + (v > 0 ? "+" : "") + v + "%";
   if (key === "mix") return v === 50 ? "both full" : v < 50 ? "mic " + (v * 2) + "%" : "track " + ((100 - v) * 2) + "%";
+  if (key === "vocut") return !v ? "off" : vocutMono ? "mono song" : "cut " + v + "%";   /* a mono song: nothing to cut */
   return v + "%";
 }
 function setKnob(key, v) {
@@ -421,7 +430,7 @@ function drawTransport() {
   $("lamp").textContent = playing ? "On air" : dur > 0 ? "Paused" : "Ready";
   $("lamp").className = playing ? "lamp on" : "lamp";
 }
-var curPreset = "";
+var curPreset = "", vocutMono = false, vocutMel = false;
 function drawPreset(name) {
   curPreset = name;
   if (knobValue.formant !== undefined) setKnob("formant", knobValue.formant);   /* Monster / Chipmunk name its ends */
@@ -612,7 +621,8 @@ function noWords(song) {
 }
 
 /* Which of the chosen files to send: every .zip and MIDI karaoke file (.kar, .mid, .midi), each audio file and the .cdg (or .lrc) that
- * share a name, and a .sf2 soundfont (saved as soundfont.sf2, which is the name the module looks for). */
+ * share a name, an audio file on its own (`bare`: listed once the phone queue's "Find lyrics online" gets its words), and a .sf2
+ * soundfont (saved as soundfont.sf2, which is the name the module looks for). */
 function plan(files) {
   var send_ = [], skipped = [], pairs = {};
   files.forEach(function (f) {
@@ -631,7 +641,8 @@ function plan(files) {
     var p = pairs[k];
     var audio = p.mp3 || p.ogg || p.flac || p.wav, words = p.cdg || p.lrc;      /* the order the Move picks in */
     if (audio && words) send_.push({ title: p.title, files: [audio, words] });
-    else skipped.push((audio || words).name + ": needs its " + (audio ? ".cdg or .lrc" : "audio file") + " (same name, picked together)");
+    else if (audio) send_.push({ title: p.title, files: [audio], bare: true });
+    else skipped.push(words.name + ": needs its audio file (same name, picked together)");
   });
   return { songs: send_, skipped: skipped };
 }
@@ -649,7 +660,7 @@ function upload(file, as) {
 
 function importFiles(files) {
   if (importing || !files.length) return Promise.resolve();
-  var todo = plan(files), done = 0, fonts = 0, notes = todo.skipped.slice(), bare = [];
+  var todo = plan(files), done = 0, fonts = 0, notes = todo.skipped.slice(), bare = [], lone = [];
   var log = $("import_log");
   importing = true;
   $("import").disabled = true;
@@ -660,7 +671,7 @@ function importFiles(files) {
       return noWords(song).then(function (none) {
         if (none) { bare.push(song.files[0].name); return; }
         return song.files.reduce(function (p, f) { return p.then(function () { return upload(f, song.as); }); }, Promise.resolve())
-          .then(function () { if (song.as) fonts++; else done++; }, function (e) { notes.push(song.title + ": upload failed (" + e.message + ")"); });
+          .then(function () { if (song.as) fonts++; else if (song.bare) lone.push(song.files[0].name); else done++; }, function (e) { notes.push(song.title + ": upload failed (" + e.message + ")"); });
       });
     });
   });
@@ -669,10 +680,12 @@ function importFiles(files) {
     $("import").disabled = false;
     var said = [];
     if (bare.length) notes.unshift("Ignored " + (bare.length === 1 ? "1 MIDI file" : bare.length + " MIDI files") + " with no lyrics: " + bare.join(", "));
-    if (done || (!fonts && !notes.length)) said.push("Imported " + done + (done === 1 ? " song." : " songs."));
+    if (done || (!fonts && !lone.length && !notes.length)) said.push("Imported " + done + (done === 1 ? " song." : " songs."));
+    if (lone.length) said.push("Saved without lyrics: " + lone.join(", ") + ". They join the song list once the phone queue's host page has " +
+                               "found their words (Find lyrics online), or once you add a .cdg or .lrc of the same name.");
     if (fonts) said.push("Soundfont saved as soundfont.sf2.");
     log.textContent = said.concat(notes).join("\n");
-    if (done) send("rescan", "1");
+    if (done || lone.length) send("rescan", "1");
   });
 }
 
@@ -830,6 +843,14 @@ function onParams(params) {
   });
   SELECTS.forEach(function (key) { if (s[key] !== undefined && !isHeld(key)) $(key).value = s[key]; });
   if (s.preset !== undefined && !isHeld("preset")) drawPreset(s.preset);
+  if (s.vocutMono !== undefined && (s.vocutMono === "1") !== vocutMono) {
+    vocutMono = s.vocutMono === "1";
+    if (knobValue.vocut !== undefined) setKnob("vocut", knobValue.vocut);
+  }
+  if (s.vocutMel !== undefined && (s.vocutMel === "1") !== vocutMel) {   /* a MIDI song: it takes the tune off */
+    vocutMel = s.vocutMel === "1";
+    $("vocut").parentNode.querySelector(".label").textContent = vocutMel ? "Melody cut" : "Vocal cut";
+  }
 
   if (s.mic_mute !== undefined) {
     muted = s.mic_mute === "1";
@@ -884,6 +905,10 @@ function onParams(params) {
   }
   if (s.clash !== undefined) { clash = Number(s.clash); clashMuted = Number(s.clashMuted); drawClash(); }
   if (s.msg !== undefined) $("msg").textContent = s.msg === s.name ? "" : s.msg;
+  if (s.findLyrics !== undefined || s.findArt !== undefined) {
+    var said = [s.findLyrics, s.findArt].filter(Boolean);
+    $("find_log").textContent = said.join("\n");
+  }
 
   var redraw = false;
   if (s.song !== undefined && Number(s.song) !== song) { song = Number(s.song); redraw = true; $("scorecard").hidden = true; }
@@ -978,6 +1003,9 @@ $("seek").addEventListener("change", function () {
 });
 $("search").addEventListener("input", drawSongs);
 $("import").addEventListener("click", function () { $("files").click(); });
+/* looking songs up online: the module asks its phone-queue service, which says how it goes (state.findLyrics / findArt) */
+$("find_lyrics").addEventListener("click", function () { send("cast", "lyrics"); $("find_log").textContent = "Looking up lyrics…"; });
+$("find_art").addEventListener("click", function () { send("cast", "art"); $("find_log").textContent = "Looking up artwork…"; });
 $("files").addEventListener("change", function () {
   var picked = Array.prototype.slice.call($("files").files);
   $("files").value = "";

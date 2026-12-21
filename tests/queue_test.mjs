@@ -15,7 +15,17 @@ assert.equal(qr.slice(qr.indexOf("/* A QR code"), qr.indexOf("// drawQR")).trim(
 
 const ctx = {};
 vm.createContext(ctx);
-vm.runInContext(read("sidecar/web/lyrics.js") + read("sidecar/web/notes.js").replace(/"use strict";/, "") + "\nthis.NoteLane = NoteLane; this.Playhead = Playhead; this.lineAt = lineAt; this.KeyGauge = KeyGauge; this.cheerOf = cheerOf; this.praise = praise; this.setStars = setStars; this.duelOf = duelOf; this.duelAt = duelAt; this.breakAt = breakAt; this.clearBackdrop = clearBackdrop; this.clockText = clockText;", ctx);
+vm.runInContext(read("sidecar/web/lyrics.js") + read("sidecar/web/notes.js").replace(/"use strict";/, "") + "\nthis.NoteLane = NoteLane; this.Playhead = Playhead; this.lineAt = lineAt; this.KeyGauge = KeyGauge; this.cheerOf = cheerOf; this.praise = praise; this.setStars = setStars; this.duelOf = duelOf; this.duelAt = duelAt; this.breakAt = breakAt; this.clearBackdrop = clearBackdrop; this.clockText = clockText; this.songParts = songParts;", ctx);
+{
+  const re = s => s.slice(s.indexOf(".replace(/^[A-Z]"), s.indexOf(", \"\")", s.indexOf(".replace(/^[A-Z]")));
+  assert.equal(re(read("sidecar/web/lyrics.js")), re(ui), "songParts drops a disc code as ui.js's splitName does");
+  for (const [n, artist, title] of [["VSPH01-101 - 10CC - I'm Not in Love", "10CC", "I'm Not in Love"], ["UB40 - Kingston Town", "UB40", "Kingston Town"],
+                                     ["Daft Punk ft Pharrell Williams - Get Lucky", "Daft Punk ft Pharrell Williams", "Get Lucky"], ["Twinkle Test", "", "Twinkle Test"],
+                                     ["SF001-01 - Abba - Waterloo", "Abba", "Waterloo"]]) {
+    const p = ctx.songParts(n);
+    assert.equal(p.artist + "|" + p.title, artist + "|" + title, "songParts " + n);
+  }
+}
 const near = (a, b, why) => assert.ok(Math.abs(a - b) < 1, `${why}: ${a}, want ${b}`);
 
 // the playhead runs between reports, and never jumps for a small difference

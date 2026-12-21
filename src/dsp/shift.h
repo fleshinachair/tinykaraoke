@@ -28,6 +28,8 @@ ksh_t   *ksh_new(void);
 void     ksh_free(ksh_t *s);
 /* begin again at song frame `at`, shifted by st semitones (-KSH_ST_MAX..KSH_ST_MAX) */
 void     ksh_start(ksh_t *s, int st, uint32_t at);
+/* after ksh_start: shift src - g x sub instead (sub laid out as src and decoded as far; g 0 = none) */
+void     ksh_set_sub(ksh_t *s, const int16_t *sub, float g);
 int      ksh_shift(const ksh_t *s);
 /* the next song frame ksh_render writes */
 uint32_t ksh_pos(const ksh_t *s);

@@ -18,6 +18,10 @@ struct ms_synth {
     uint64_t pos, total;        /* frames rendered, frames in the song */
     uint16_t muted;             /* bit per channel */
     limiter_t lim;
+    tsf *mf;                    /* the melody channel's own synth (ms_split), or NULL */
+    int mel_ch;
+    float md[2][LIM_LOOK];      /* the melody, delayed as the limiter delays the mix */
+    int mw;
 };
 
 /* A full band peaks up to 7 dB over full scale at -3 dB (measured), which used to be cut off flat: a little less
@@ -89,6 +93,7 @@ void ms_free(ms_synth *s)
 {
     if (!s) return;
     tsf_close(s->f);
+    tsf_close(s->mf);
     free(s);
     g_users--;
 }
@@ -108,10 +113,23 @@ void ms_mute(ms_synth *s, int channel, int muted)
     if (muted) s->muted |= (uint16_t)(1u << channel); else s->muted &= (uint16_t)~(1u << channel);
 }
 
+int ms_split(ms_synth *s, int channel)
+{
+    if (channel < 0 || channel > 15 || channel == 9 || s->mf) return 0;
+    s->mf = tsf_copy(s->f);                                          /* shares the samples */
+    if (!s->mf) return 0;
+    tsf_set_output(s->mf, TSF_STEREO_INTERLEAVED, s->rate, MS_GAIN_DB);
+    s->mel_ch = channel;
+    return 1;
+}
+
 void ms_start(ms_synth *s, const mk_song *m)
 {
     tsf_reset(s->f);
     tsf_channel_set_presetnumber(s->f, 9, 0, 1);                     /* channel 10: the drum kit */
+    if (s->mf) tsf_reset(s->mf);
+    memset(s->md, 0, sizeof(s->md));
+    s->mw = 0;
     lim_init(&s->lim, (float)s->rate, MS_CEIL_DB);
     s->song = m;
     s->idx = 0;
@@ -121,7 +139,7 @@ void ms_start(ms_synth *s, const mk_song *m)
 
 static void apply(ms_synth *s, const mk_ev *e)
 {
-    tsf *f = s->f;
+    tsf *f = s->mf && e->ch == s->mel_ch ? s->mf : s->f;               /* the melody to its own synth */
     switch (e->kind) {
     case MK_NOTE_ON:
         if (!(s->muted & (1u << e->ch))) tsf_channel_note_on(f, e->ch, e->a, (float)e->b / 127.0f);
@@ -137,22 +155,41 @@ static void apply(ms_synth *s, const mk_ev *e)
     }
 }
 
-/* n frames with no event in them, through the limiter (1.4 ms late) */
-static void play(ms_synth *s, int16_t *out, int n)
+static int16_t s16(float v) { return (int16_t)lrintf(v * 32767.0f); }
+
+/* n frames with no event in them, through the limiter (1.4 ms late). With a melody synth: the two added up
+ * go through the limiter, and the melody alone, as late and at the same gain, into mel (if not NULL). */
+static void play(ms_synth *s, int16_t *out, int16_t *mel, int n)
 {
-    float x[2 * MS_BLOCK], l[MS_BLOCK], r[MS_BLOCK];
+    float x[2 * MS_BLOCK], y[2 * MS_BLOCK], l[MS_BLOCK], r[MS_BLOCK];
     while (n > 0) {
         const int m = n < MS_BLOCK ? n : MS_BLOCK;
         tsf_render_float(s->f, x, m, 0);
-        for (int i = 0; i < m; i++) { l[i] = x[2 * i]; r[i] = x[2 * i + 1]; }
-        lim_process(&s->lim, l, r, m);
-        for (int i = 0; i < m; i++) { out[2 * i] = (int16_t)lrintf(l[i] * 32767.0f); out[2 * i + 1] = (int16_t)lrintf(r[i] * 32767.0f); }
+        if (s->mf) {
+            tsf_render_float(s->mf, y, m, 0);
+            for (int i = 0; i < m; i++) {
+                l[i] = x[2 * i] + y[2 * i];
+                r[i] = x[2 * i + 1] + y[2 * i + 1];
+                lim_process(&s->lim, l + i, r + i, 1);               /* a sample at a time, for its gain */
+                s->md[0][s->mw] = y[2 * i];
+                s->md[1][s->mw] = y[2 * i + 1];
+                s->mw = (s->mw + 1) & (LIM_LOOK - 1);                 /* the limiter reads one on from where it wrote */
+                if (mel) { mel[2 * i] = s16(s->md[0][s->mw] * s->lim.g); mel[2 * i + 1] = s16(s->md[1][s->mw] * s->lim.g); }
+            }
+            if (mel) mel += 2 * m;
+        } else {
+            for (int i = 0; i < m; i++) { l[i] = x[2 * i]; r[i] = x[2 * i + 1]; }
+            lim_process(&s->lim, l, r, m);
+        }
+        for (int i = 0; i < m; i++) { out[2 * i] = s16(l[i]); out[2 * i + 1] = s16(r[i]); }
         out += 2 * m;
         n -= m;
     }
 }
 
-int ms_render(ms_synth *s, int16_t *out, int frames)
+int ms_render(ms_synth *s, int16_t *out, int frames) { return ms_render_mel(s, out, NULL, frames); }
+
+int ms_render_mel(ms_synth *s, int16_t *out, int16_t *mel, int frames)
 {
     int done = 0;
     while (done < frames && s->pos < s->total) {
@@ -163,7 +200,7 @@ int ms_render(ms_synth *s, int16_t *out, int frames)
             if (at - s->pos < n) n = at - s->pos;
         }
         if (n > (uint64_t)(frames - done)) n = (uint64_t)(frames - done);
-        play(s, out + 2 * done, (int)n);
+        play(s, out + 2 * done, mel ? mel + 2 * done : NULL, (int)n);
         done += (int)n;
         s->pos += n;
     }

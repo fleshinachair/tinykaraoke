@@ -180,6 +180,8 @@ static void scan_midi(scan_t *s, const char *path, const char *file, off_t size)
             char stem[KAR_NAME_MAX];
             stem_of(file, stem, sizeof(stem));
             mk_name(m, stem);
+            kar_tidy_name(m->lyrics->hdr.artist);
+            kar_tidy_name(m->lyrics->hdr.title);
             const ustar_hdr *h = &m->lyrics->hdr;
             if (h->artist[0] && h->title[0]) snprintf(e->name, sizeof(e->name), "%s - %s", h->artist, h->title);
             else snprintf(e->name, sizeof(e->name), "%s", h->title[0] ? h->title : stem);
@@ -266,6 +268,88 @@ static void scan_dir(scan_t *s, const char *dir, int depth)
     for (int i = 0; i < nn; i++) free(names[i]);
     free(names);
     free(claimed);
+}
+
+/* s starts with label (case aside), then a colon: how many bytes to drop with the spaces after it, else 0 */
+static size_t label_len(const char *s, const char *label)
+{
+    size_t n = 0;
+    while (label[n] && (s[n] | 32) == label[n]) n++;
+    if (label[n] || s[n] != ':') return 0;
+    n++;
+    while (s[n] == ' ') n++;
+    return s[n] ? n : 0;                                          /* a label with nothing after it stays */
+}
+
+static size_t rtrim_to(const char *s, size_t n) { while (n && s[n - 1] == ' ') n--; return n; }
+static int is_year(const char *p)
+{
+    return ((p[0] == '1' && p[1] == '9') || (p[0] == '2' && p[1] == '0')) && isdigit((unsigned char)p[2]) && isdigit((unsigned char)p[3]);
+}
+/* where the last word starts: after a space or a closing bracket */
+static size_t word_start(const char *s, size_t n)
+{
+    while (n && s[n - 1] != ' ' && s[n - 1] != ')' && s[n - 1] != ']') n--;
+    return n;
+}
+/* a key as a tune's tag gives it ("C", "Am", "F#", "Db") or a karaoke tag ("K1") */
+static int is_tag(const char *p, size_t len)
+{
+    if (len == 2 && p[0] == 'K' && isdigit((unsigned char)p[1])) return 1;
+    if (len < 1 || len > 3 || p[0] < 'A' || p[0] > 'G') return 0;
+    size_t i = 1;
+    if (i < len && (p[i] == '#' || p[i] == 'b')) i++;
+    if (i < len && p[i] == 'm') i++;
+    return i == len;
+}
+/* the text before a year that ends at n (in brackets, or bare after a space or a bracket): its length, or SIZE_MAX */
+static size_t before_year(const char *s, size_t n)
+{
+    n = rtrim_to(s, n);
+    if (n >= 6 && ((s[n - 1] == ')' && s[n - 6] == '(') || (s[n - 1] == ']' && s[n - 6] == '[')) && is_year(s + n - 5)) return rtrim_to(s, n - 6);
+    if (n >= 5 && is_year(s + n - 4) && (s[n - 5] == ' ' || s[n - 5] == ')' || s[n - 5] == ']')) return s[n - 5] == ' ' ? rtrim_to(s, n - 5) : n - 4;
+    return SIZE_MAX;
+}
+
+void kar_tidy_name(char *name)
+{
+    /* underscores are spaces, spaces are single and not at the ends; "Artist- Title" is "Artist - Title" when nothing else splits it */
+    {
+        char *w = name;
+        int sp = 1;
+        for (const char *r = name; *r; r++) {
+            const char c = *r == '_' ? ' ' : *r;
+            if (c == ' ') { if (!sp) *w++ = ' '; sp = 1; } else { *w++ = c; sp = 0; }
+        }
+        while (w > name && w[-1] == ' ') w--;
+        *w = '\0';
+    }
+    if (!strstr(name, " - ")) {
+        char *d = strstr(name, "- ");
+        if (d && d > name && isalnum((unsigned char)d[-1]) && strlen(name) < 90) {                 /* every buffer given is 96 or more */
+            memmove(d + 2, d + 1, strlen(d + 1) + 1);
+            d[0] = ' ';
+            d[1] = '-';
+        }
+    }
+    char *part = name;
+    for (;;) {                                                    /* "Artist:" and "Title:" labels */
+        char *dash = strstr(part, " - ");
+        size_t drop = label_len(part, "artist") + label_len(part, "title");
+        if (drop) memmove(part, part + drop, strlen(part + drop) + 1);
+        if (dash) dash = strstr(part, " - ");
+        if (!dash) break;
+        part = dash + 3;
+    }
+    /* a year at the very end, in brackets or bare, with a key or karaoke tag after it ("(1978) Am", "2021 F", "(2020)C", "1983 Db 1") */
+    size_t n = rtrim_to(name, strlen(name)), cut = n;
+    size_t t = word_start(name, n);
+    if (n - t == 1 && isdigit((unsigned char)name[t])) {
+        const size_t m = rtrim_to(name, t), u = word_start(name, m);
+        if (is_tag(name + u, m - u)) cut = u;
+    } else if (is_tag(name + t, n - t)) cut = t;
+    const size_t y = before_year(name, cut);
+    if (y != SIZE_MAX && y && name[y - 1] != '-') name[y] = '\0';  /* "Abba - (1974)": the year is the title */
 }
 
 static int up(char c) { return c >= 'A' && c <= 'Z'; }
@@ -357,6 +441,7 @@ kar_library *kar_library_scan(const char *const *dirs, int ndirs)
 {
     scan_t s = {0};
     for (int i = 0; i < ndirs; i++) if (dirs[i] && dirs[i][0]) scan_dir(&s, dirs[i], 1);
+    for (int i = 0; i < s.n; i++) kar_tidy_name(s.e[i].name);
     if (s.n > 1) qsort(s.e, (size_t)s.n, sizeof(kar_entry), cmp_entry);
     kar_library *lib = calloc(1, sizeof(*lib));
     if (!lib) { free(s.e); return NULL; }
@@ -428,6 +513,7 @@ void kar_extra_free(kar_extra *x)
     free(x->notes);
     free(x->lines);
     memset(x, 0, sizeof(*x));
+    x->melody_ch = -1;
 }
 
 /* The CD+G for a .lrc; path: the song's, whose name says what the text doesn't. */
@@ -531,10 +617,12 @@ static int midi_cdg_of(const char *path, const uint8_t *buf, size_t len, uint8_t
         char stem[KAR_NAME_MAX];
         stem_of(f ? f + 1 : path, stem, sizeof(stem));
         mk_name(m, stem);
+        kar_tidy_name(m->lyrics->hdr.artist);
+        kar_tidy_name(m->lyrics->hdr.title);
         if (!m->lyrics->hdr.title[0]) snprintf(m->lyrics->hdr.title, sizeof(m->lyrics->hdr.title), "%.95s", stem);
     }
     *cdg = ustar_make_cdg(m->lyrics, cdg_len);
-    if (*cdg && x) { take_words(x, m->lyrics); x->notes = kn_from_midi(m, &x->n_notes); }
+    if (*cdg && x) { take_words(x, m->lyrics); x->notes = kn_from_midi(m, &x->n_notes, &x->melody_ch); }
     mk_free(m);
     if (!*cdg) { set_err(err, errlen, "can't make lyrics from the MIDI file"); return -1; }
     return 0;
@@ -709,7 +797,7 @@ static int song_files(const kar_entry *e, uint8_t **mp3, size_t *mp3_len, uint8_
 int kar_song_files_words(const kar_entry *e, uint8_t **mp3, size_t *mp3_len, uint8_t **cdg, size_t *cdg_len,
                          kar_extra *x, char *err, int errlen)
 {
-    if (x) memset(x, 0, sizeof(*x));
+    if (x) { memset(x, 0, sizeof(*x)); x->melody_ch = -1; }
     const int rc = song_files(e, mp3, mp3_len, cdg, cdg_len, x, err, errlen);
     if (rc != 0 && x) kar_extra_free(x);
     return rc;

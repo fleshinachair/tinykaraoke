@@ -32,11 +32,11 @@ func TestTVSong(t *testing.T) {
 	send(v, 0, `{"pos":{"gen":3,"pos_ms":10000,"playing":true,"age_ms":0}}`)
 	send(v, 0, `{"live":{"on":1,"cents":5,"keyed":1,"score":77,"tune":80,"words":90,"notes":-1,"a":-1,"b":-1,"line":1,"q":0,"run":0,"stars":35}}`)
 	sc, cdg, ms := v.frame(100)
-	if sc.Who != "Zoë" || sc.Title != "Ann - A Song" || cdg != 7 || ms != 10100 || sc.Score != 77 || sc.Stars != 35 || sc.Beat != "best 80" ||
+	if sc.Who != "Zoë" || sc.Title != "A Song  ·  Ann" || cdg != 7 || ms != 10100 || sc.Score != 77 || sc.Stars != 35 || sc.Beat != "best 80" ||
 		!sc.Meter || !sc.Bar || sc.Label != "In key" || sc.Stats != "In tune 80%  ·  Words 90%" || sc.Join != url || sc.Card != nil || sc.Lane != nil {
 		t.Fatalf("%+v", sc)
 	}
-	if sc.Left != "-3:10" || sc.Prog < 0.05 || sc.Prog > 0.051 || len(sc.Next) != 4 || sc.Next[1].Text != "Bob" || sc.Next[3].Text != "+ 1 more" || sc.Say != "" {
+	if sc.Left != "-3:10" || sc.Prog < 0.05 || sc.Prog > 0.051 || len(sc.Next) != 5 || sc.Next[1].Text != "Bob" || sc.Next[2].Text != "Other" || sc.Next[3].Text != "B" || sc.Next[4].Text != "+ 1 more" || sc.Say != "" {
 		t.Fatalf("%+v", sc)
 	}
 	send(v, 500, `{"live":{"on":1,"cents":5,"keyed":1,"score":79,"tune":80,"words":90,"notes":-1,"line":1,"stars":35}}`)
@@ -114,5 +114,20 @@ func TestTVLane(t *testing.T) {
 	send(v, 4000, stateJSON(`"gen":6,"cdg":1,"dur_ms":60000,"playing":false,"song":"a","name":"A"`, ""))
 	if sc, _, _ = v.frame(4000); sc.Lane == nil || sc.Lane.On || sc.Meter {
 		t.Fatalf("paused: %+v", sc)
+	}
+}
+
+// songParts is lyrics.js's: a disc code goes only with an artist and a title after it.
+func TestSongParts(t *testing.T) {
+	for _, c := range [][3]string{
+		{"VSPH01-102 - Abba - Dancing Queen", "Abba", "Dancing Queen"},
+		{"UB40 - Red Red Wine", "UB40", "Red Red Wine"},
+		{"SF001-01 - Abba - Waterloo", "Abba", "Waterloo"},
+		{"Daft Punk ft. Pharrell - Get Lucky - Radio Edit", "Daft Punk ft. Pharrell", "Get Lucky - Radio Edit"},
+		{"Twinkle Test", "", "Twinkle Test"},
+	} {
+		if a, ti := songParts(c[0]); a != c[1] || ti != c[2] {
+			t.Errorf("%q: %q / %q", c[0], a, ti)
+		}
 	}
 }

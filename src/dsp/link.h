@@ -15,12 +15,14 @@
  * TO US      {"seq":7,"cmd":"queue_add","song":"<id>","who":"Sam"}   also: queue_remove {id}, queue_move {id,to},
  *            queue_clear, load {song,who}, play, pause, skip, stop, restart, seek {ms}, rescan,
  *            param {key,val}, join {url,pin}, live {on},
- *            tv {n,val} (a TV found: its place and name), cast {n,val} (LK_CAST_*, with a name or what went wrong)
+ *            tv {n,val} (a TV found: its place and name), cast {n,val} (LK_CAST_*, with a name or what went wrong),
+ *            find {n,val} (how looking up lyrics (n 0) or pictures (n 1) stands, in words for the Remote UI)
  * FROM US    hello {session,presets,harmonies} / library {songs:[[id,name],..]} / words {gen,lines,notes} /
  *            state {...} on any change (breaks: [[from,to],..] ms, the long gaps in the singing; a duel has turns: [ms,..], and score a and b) / pos {gen,pos_ms,playing} every second, and on play, pause and a seek /
  *            live {cents,on,keyed,score,tune,words,notes,sung,hit,since,a,b,line,q,run,stars} ten times a second at most, between live {on:1} and {on:0} /
  *            viz {gen,hz,d}: the song's loudness, 3 bytes (bass, middle, top) 25 times a second, base64; no d = none (yet) /
- *            cast {do,n}: find, start (the nth TV of the last list), code (n is the four digits an Apple TV shows) or stop, from the Move's screen /
+ *            cast {do,n}: find, start (the nth TV of the last list), code (n is the four digits an Apple TV shows) or stop, from the Move's screen;
+ *            also lyrics / art: look the songs without them up online (the Remote UI's buttons; the answer comes as find) /
  *            track_ended {gen,song,who} / ack {seq,ok,id}
  */
 #ifndef TINYKARAOKE_LINK_H
@@ -41,10 +43,10 @@
 #define LK_OUT_MAX (16u << 20)                /* this much unsent: the other end is stuck, hang up */
 
 enum { LK_NONE = 0, LK_PARAM, LK_PLAY, LK_PAUSE, LK_SKIP, LK_STOP, LK_RESTART, LK_SEEK, LK_LOAD, LK_QADD, LK_QREMOVE,
-       LK_QMOVE, LK_QCLEAR, LK_RESCAN, LK_JOIN, LK_TV, LK_CAST };
+       LK_QMOVE, LK_QCLEAR, LK_RESCAN, LK_JOIN, LK_TV, LK_CAST, LK_FIND };
 enum { LK_CAST_OFF = 0, LK_CAST_FINDING, LK_CAST_LIST, LK_CAST_STARTING, LK_CAST_ON, LK_CAST_FAILED,
        LK_CAST_CODE };                                                                                           /* what the sidecar says */
-enum { LK_DO_FIND = 1, LK_DO_START, LK_DO_STOP, LK_DO_CODE };                                              /* what the Move asks */
+enum { LK_DO_FIND = 1, LK_DO_START, LK_DO_STOP, LK_DO_CODE, LK_DO_LYRICS, LK_DO_ART };                                              /* what the Move asks */
 #define LK_TVS     8                          /* listed on the Move */
 
 typedef struct {
@@ -64,7 +66,7 @@ typedef struct {
     int      playing, buffering, loading, ended, q_n, q_secs;
     uint64_t song;
     const char *preset, *harmony;
-    int      key, polish, tune, formant, echo, reverb, mix, mic_mute, mic_gain, speaker, blend, autokey, echosync;
+    int      key, polish, tune, formant, echo, reverb, mix, vocut, vocut_mel, mic_mute, mic_gain, speaker, blend, autokey, echosync;
     const char *level, *score_level;  /* how far off a note still counts */
     int      score_id, score, score_tune, score_words, score_notes, score_best, score_new;
     int      score_a, score_b;       /* a duel's two (-1: no duel, or that one didn't sing) */

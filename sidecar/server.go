@@ -98,6 +98,10 @@ type server struct {
 	now                dspState
 	pos                position
 	words, notes       json.RawMessage
+	lyr                lyricsJob // words looked up on lrclib.net (lyrics.go)
+	findTold           [2]string // what the module has been told of the look-ups (finds.go)
+	findTimer          *time.Timer
+	art                *artStore // the songs' pictures (art.go)
 	wordsGen           uint32
 	viz                string // the song's loudness profile, base64 (viz.h), "" not ready
 	vizGen             uint32
@@ -125,6 +129,8 @@ func newServer(cfg config, dir, savePath string) *server {
 		s.changed()
 		s.mu.Unlock()
 	}, air: airplayer{prog: findAirplay(dir), dir: dir, feed: s.feedTV}}
+	s.art = newArtStore(dir)
+	go s.art.run(context.Background(), s.artChanged)
 	s.setLibrary(nil)
 	s.saved.Lock = true
 	s.saved.Bg = bgBokeh
@@ -199,17 +205,25 @@ func (s *server) changed() {
 	s.wake()
 }
 
-func (s *server) setLibrary(songs [][2]string) {
-	if songs == nil {
-		songs = [][2]string{}
-	}
+// artChanged: a song's picture came; the pages look again
+func (s *server) artChanged() {
+	s.mu.Lock()
+	s.changed()
+	s.mu.Unlock()
+}
+
+// setLibrary: [id, name, its file, its other file]; the phones get only [id, name].
+func (s *server) setLibrary(songs [][4]string) {
 	m := make(map[string]string, len(songs))
+	list := make([][2]string, 0, len(songs))
 	for _, x := range songs {
 		m[x[0]] = x[1]
+		list = append(list, [2]string{x[0], x[1]})
 	}
+	s.art.setSongs(songs)
 	var gz bytes.Buffer
 	w := gzip.NewWriter(&gz)
-	json.NewEncoder(w).Encode(songs) // to memory: can't fail
+	json.NewEncoder(w).Encode(list) // to memory: can't fail
 	w.Close()
 	s.songs, s.songsGz = m, gz.Bytes()
 	s.songsRev++
@@ -426,21 +440,22 @@ type viewItem struct {
 	Name string `json:"name"`
 	Who  string `json:"who"`
 	Mine bool   `json:"mine"`
+	Art  bool   `json:"art"` // /api/art/<song> has its picture
 }
 
 // view is the "state" event. s.mu is held.
 func (s *server) view(host bool, me string) []byte {
 	q := make([]viewItem, 0, len(s.now.Queue))
 	for _, x := range s.now.Queue {
-		q = append(q, viewItem{x.ID, x.Song, x.Name, x.Who, me != "" && x.Owner == me})
+		q = append(q, viewItem{x.ID, x.Song, x.Name, x.Who, me != "" && x.Owner == me, s.art.has(x.Song)})
 	}
 	n := s.now
 	v := msg{
 		"connected": s.conn != nil, "host": host, "lock": s.saved.Lock, "url": s.joinURL(),
 		"now": msg{"gen": n.Gen, "cdg": n.Cdg, "dur_ms": n.DurMs, "playing": n.Playing == 1, "buffering": n.Buffering == 1,
-			"loading": n.Loading == 1, "ended": n.Ended == 1, "next_in": n.NextIn, "best": n.Best, "song": n.Song, "name": n.Name, "who": n.Who, "msg": n.Msg},
+			"loading": n.Loading == 1, "ended": n.Ended == 1, "next_in": n.NextIn, "best": n.Best, "song": n.Song, "name": n.Name, "who": n.Who, "msg": n.Msg, "art": n.Song != "" && s.art.has(n.Song)},
 		"queue": q, "params": n.Params, "score": n.Score, "turns": append([]int64{}, n.Turns...), "breaks": append([][2]int64{}, n.Breaks...), "tops": s.saved.Tops, "presets": s.presets, "harmonies": s.harmonies,
-		"songs_rev": s.songsRev, "words_rev": s.wordsRev, "viz_rev": s.vizRev, "bg": s.saved.Bg,
+		"songs_rev": s.songsRev, "words_rev": s.wordsRev, "viz_rev": s.vizRev, "bg": s.saved.Bg, "art_rev": s.art.revision(),
 	}
 	if host {
 		v["cast"] = s.cast.view()
@@ -689,6 +704,44 @@ func (s *server) handler() http.Handler {
 	m.HandleFunc("POST /api/rescan", s.hostOnly(func(w http.ResponseWriter, r *http.Request) {
 		a, err := s.ask(msg{"cmd": "rescan"}, "")
 		did(w, a, err, "Can't rescan now")
+	}))
+	// the songs' pictures (art.go): anyone may see one; looking them up online is the host's (it sends the names out)
+	m.HandleFunc("GET /api/art/{id}", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		if len(id) != 16 || strings.Trim(id, "0123456789abcdef") != "" || !s.art.has(id) {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Cache-Control", "max-age=86400") // the pages ask with ?r=<art_rev>
+		http.ServeFile(w, r, filepath.Join(s.art.dir, id+".jpg"))
+	})
+	m.HandleFunc("GET /api/art/find", s.hostOnly(func(w http.ResponseWriter, r *http.Request) {
+		reply(w, s.art.job.view(len(s.art.missing())))
+	}))
+	m.HandleFunc("POST /api/art/find", s.hostOnly(func(w http.ResponseWriter, r *http.Request) {
+		if !s.art.find(context.WithoutCancel(r.Context()), s.agent(), s.artChanged) {
+			fail(w, http.StatusConflict, "Already looking")
+			return
+		}
+		reply(w, s.art.job.view(-1))
+	}))
+	// songs without words: how many, and looking them up on lrclib.net (the host's, as it sends the names out)
+	m.HandleFunc("GET /api/lyrics/find", s.hostOnly(func(w http.ResponseWriter, r *http.Request) {
+		s.lyr.mu.Lock()
+		busy := s.lyr.Running
+		s.lyr.mu.Unlock()
+		bare := -1
+		if !busy {
+			bare = len(findBare(s.songDirs()))
+		}
+		reply(w, s.lyr.view(bare))
+	}))
+	m.HandleFunc("POST /api/lyrics/find", s.hostOnly(func(w http.ResponseWriter, r *http.Request) {
+		if !s.findLyrics(context.WithoutCancel(r.Context())) {
+			fail(w, http.StatusConflict, "Already looking")
+			return
+		}
+		reply(w, s.lyr.view(-1))
 	}))
 	m.HandleFunc("POST /api/param", func(w http.ResponseWriter, r *http.Request) {
 		var q struct {

@@ -60,8 +60,9 @@ function drawSongs() {
   var ul = $("songs"), hits = matches($("search").value);
   ul.textContent = "";
   hits.slice(0, SHOW).forEach(function (s) {
-    var li = el("li");
-    li.appendChild(button(s.name, "", function () { pick(s); }));
+    var li = el("li"), p = songParts(s.name), b = button(p.title, "", function () { pick(s); });
+    if (p.artist) b.appendChild(el("small", "", p.artist));
+    li.appendChild(b);
     ul.appendChild(li);
   });
   $("s_count").textContent = !songs.length ? (st && st.connected ? "No songs on the Move yet." : "")
@@ -70,7 +71,9 @@ function drawSongs() {
 }
 function pick(s) {
   picked = s;
-  $("a_song").textContent = s.name;
+  var p = songParts(s.name);
+  $("a_song").textContent = p.title;
+  if (p.artist) $("a_song").appendChild(el("small", "", p.artist));
   $("a_rival").value = "";
   try { $("a_who").value = hostPage ? "" : localStorage.getItem("singer") || ""; } catch (e) { /* private browsing */ }
   $("add").showModal();
@@ -82,7 +85,7 @@ $("add").addEventListener("submit", function (e) {
   if (!who) { $("a_who").focus(); return; }
   if (!hostPage) try { localStorage.setItem("singer", who); } catch (x) { /* private browsing */ }
   $("add").close();
-  act("POST", "/api/queue", { song: picked.id, singer: who, rival: $("a_rival").value.trim() }, "Added: " + picked.name);
+  act("POST", "/api/queue", { song: picked.id, singer: who, rival: $("a_rival").value.trim() }, "Added: " + songParts(picked.name).title);
 });
 $("a_cancel").addEventListener("click", function () { $("add").close(); });
 $("search").addEventListener("input", drawSongs);
@@ -93,7 +96,10 @@ function drawQueue() {
   ol.textContent = "";
   q.forEach(function (x, i) {
     var li = el("li", x.mine ? "mine" : ""), d = el("div", "what");
-    d.append(el("b", "", x.who || "Anyone"), el("span", "", x.name));
+    var p = songParts(x.name);
+    d.append(el("b", "", x.who || "Anyone"), el("span", "", p.title));
+    if (p.artist) d.appendChild(el("small", "", p.artist));
+    if (x.art) { var im = el("img"); im.alt = ""; im.src = artOf(x.song); li.appendChild(im); }
     li.appendChild(d);
     if (st.host) {
       var up = button("\u2191", "Move " + x.name + " up", function () { act("POST", "/api/queue/" + x.id + "/move", { to: i - 1 }); });
@@ -112,13 +118,22 @@ function drawQueue() {
 $("q_clear").addEventListener("click", function () { if (confirm("Take every song off the queue?")) control("clear"); });
 
 // ---------------------------------------------------------------- now playing
+// a song's picture (art.go); the revision makes a picture that came later show
+function artOf(song) { return "/api/art/" + song + "?r=" + st.art_rev; }
 function drawNow() {
   var n = st.now, on = st.connected && n.name, sc = st.score;
   var duel = sc && sc.id && duelOf(sc.who);
   var scored = duel ? duel[0] + " " + duelPts(sc.a) + ", " + duel[1] + " " + duelPts(sc.b) : sc && sc.id && sc.score >= 0 ? "Scored " + sc.score + (sc.stars ? " (" + sc.stars + (sc.stars > 1 ? " stars)" : " star)") : "") + (sc["new"] ? ", a new best" : "") : "Finished";
   $("n_label").textContent = !on ? "Nothing playing" : n.loading ? "Loading" : n.ended ? scored : n.playing ? "Now playing" : "Paused";
-  $("n_title").textContent = on ? n.name : st.queue.length ? (st.host ? "Press Play to start" : "Waiting for the host to press Play") : "Pick the first song";
+  var parts = songParts(on ? n.name : "");
+  $("n_artist").textContent = parts.artist;
+  $("n_title").textContent = on ? parts.title : st.queue.length ? (st.host ? "Press Play to start" : "Waiting for the host to press Play") : "Pick the first song";
+  fitLine($("n_title"), 0.62);
   $("n_who").textContent = on ? n.who : "";
+  var art = on && n.art ? artOf(n.song) : "", img = $("n_art");
+  if (img.getAttribute("src") !== art) { if (art) img.src = art; else img.removeAttribute("src"); }
+  img.hidden = !art;
+  $("now").classList.toggle("art", !!art);
   $("n_bar").hidden = !on;
   $("q_wait").textContent = st.connected && n.next_in >= 0 && st.queue.length ? "Next song in " + n.next_in + " s" : "";
   $("h_play").textContent = n.playing ? "Pause" : "Play";
@@ -139,6 +154,7 @@ function signed(v, unit) { return (v > 0 ? "+" : "") + v + unit; }
 var CONTROLS = [
   { key: "preset", kind: "pads", label: "Voice" },
   { key: "mix", label: "Balance", min: 0, max: 100, text: function (v) { return "Mic " + Math.min(100, v * 2) + " / Track " + Math.min(100, (100 - v) * 2); } },
+  { key: "vocut", label: "Vocal cut (the song's own singer)", min: 0, max: 100, text: function (v) { return v ? "Cut " + v + "%" : "Off"; } },
   { key: "key", label: "Song key", min: -6, max: 6, text: function (v) { return v ? signed(v, Math.abs(v) === 1 ? " semitone" : " semitones") : "Original"; } },
   { key: "echo", label: "Echo", min: 0, max: 100 },
   { key: "reverb", label: "Reverb", min: 0, max: 100 },
@@ -195,7 +211,7 @@ function buildControls() {
       d.appendChild(l);
       c.set = function (v) { i.checked = Number(v) === 1; };
     } else {
-      var lab = el("label", "", c.label), out = el("output"), r = el("input");
+      var lab = c.lab = el("label", "", c.label), out = el("output"), r = el("input");
       lab.htmlFor = r.id = "c_" + c.key;
       r.type = "range"; r.min = c.min; r.max = c.max; r.step = 1;
       var say = function (v) { out.textContent = c.text ? c.text(v) : v + "%"; };
@@ -214,6 +230,7 @@ function drawControls() {
   CONTROLS.forEach(function (c) {
     if (!c.set || (c.host && !st.host) || Date.now() < (held[c.key] || 0)) return;
     if (st.params[c.key] !== undefined) c.set(st.params[c.key]);
+    if (c.key === "vocut" && c.lab) c.lab.textContent = Number(st.params.vocut_mel) === 1 ? "Melody cut (the tune's instrument)" : c.label;
   });
 }
 
@@ -222,7 +239,38 @@ $("h_play").addEventListener("click", function () { control(st && st.now.playing
 $("h_skip").addEventListener("click", function () { control("skip"); });
 $("h_restart").addEventListener("click", function () { control("restart"); });
 $("h_stop").addEventListener("click", function () { control("stop"); });
-$("h_rescan").addEventListener("click", function () { act("POST", "/api/rescan", {}, "Looking for new songs"); });
+$("h_rescan").addEventListener("click", function () { act("POST", "/api/rescan", {}, "Looking for new songs"); lyricsLook(); });
+
+// ---------------------------------------------------------------- looked up online for the songs that lack them
+// (lyrics.go: words from lrclib.net; art.go: pictures from the iTunes search). The host presses; the names go out then.
+function finder(name, path, say) {
+  var timer = null, btn = $("h_" + name), out = $("h_" + name + "_s");
+  function show(v) {
+    btn.hidden = !v.running && !(v.bare > 0);
+    btn.disabled = v.running;
+    if (v.bare > 0) btn.textContent = say.button + " (" + v.bare + (v.bare === 1 ? " song has" : " songs have") + " none)";
+    var t = "";
+    if (v.running) t = say.going + ": " + v.done + " of " + v.total + ", found " + v.found.length + "\u2026";
+    else if (v.total) {
+      t = say.found + " " + v.found.length + " of " + v.total + (v.total === 1 ? " song" : " songs") + (v.found.length ? say.after : ".");
+      if (v.missed.length) t += " None for: " + v.missed.slice(0, 8).join(", ") + (v.missed.length > 8 ? " and " + (v.missed.length - 8) + " more" : "") + ".";
+      if (v.error) t += " (" + v.error + ")";
+    } else if (v.bare > 0) t = say.what;
+    out.textContent = t;
+    out.hidden = !t;
+    clearTimeout(timer);
+    if (v.running) timer = setTimeout(look, 1500);
+  }
+  function look() { call("GET", path).then(show, function () {}); }
+  btn.addEventListener("click", function () { act("POST", path, {}).then(function (v) { if (v) show(v); }); });
+  return look;
+}
+var lyricsLook = finder("lyrics", "/api/lyrics/find", {
+  button: "Find lyrics online", going: "Looking on lrclib.net", found: "Found words for", after: ": they're in the list now.",
+  what: "Songs with no .cdg or .lrc beside them aren't in the list. This looks their names up on lrclib.net, a free lyrics site, and saves the timed words beside them." });
+var artLook = finder("art", "/api/art/find", {
+  button: "Find artwork online", going: "Looking on iTunes, a song every 3 s", found: "Found pictures for", after: ".",
+  what: "Pictures come from the songs' own files when they have one. This looks the rest up by name in the iTunes search (Apple), a song every 3 seconds." });
 $("h_bg").addEventListener("change", function () { act("POST", "/api/bg", { mode: $("h_bg").value }); });
 $("h_lock").addEventListener("change", function () { act("POST", "/api/lock", { on: $("h_lock").checked }); });
 // the lyrics on a TV: find the Chromecasts and Apple TVs, pick one; the same button stops it again
@@ -314,6 +362,7 @@ function onState(s) {
   if (!hostPage) s.host = false;                      // the guests' page is the same for everyone, the host's phone too
   st = s;
   offline(s.connected ? "" : "TinyKaraoke isn't open on the Move. Open it to add songs.");
+  if ($("hostbar").hidden && hostPage && s.host) { lyricsLook(); artLook(); }   // signed in: how many songs have no words, no picture
   $("hostbar").hidden = !(hostPage && s.host);
   $("signin").hidden = !(hostPage && !s.host);
   $("h_lock").checked = s.lock;

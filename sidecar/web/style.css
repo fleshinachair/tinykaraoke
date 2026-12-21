@@ -19,8 +19,21 @@ a { color:var(--cyan); }
 .banner { margin:0 -14px; padding:10px 14px; background:#4a2a05; color:#ffe3bd; text-align:center; font-size:15px; }
 
 #now { padding:18px 0 14px; }
+#now.art { display:grid; grid-template-columns:auto minmax(0, 1fr); column-gap:14px; }
+#now > * { min-width:0; }
+#now.art > :not(#n_art) { grid-column:2; }
+#n_art { grid-row:1 / span 5; align-self:center; width:96px; height:96px; border-radius:10px; object-fit:cover; }
+#queue img { flex:none; width:44px; height:44px; border-radius:6px; object-fit:cover; }
 #n_label { color:var(--pink); font-size:14px; font-weight:600; }
-#n_title { font-size:clamp(21px, 6.2vw, 30px); line-height:1.2; overflow-wrap:anywhere; }
+#n_title { font-size:clamp(21px, 6.2vw, 30px); line-height:1.2; }
+/* titles keep to one line: the big ones shrink to fit first (fitLine in lyrics.js) */
+#n_title, #songs button, #queue .what span, #queue .what b, #a_song, #st_who, #st_title, #st_artist, #n_artist { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+#songs button small, #queue .what small, #a_song small { overflow:hidden; text-overflow:ellipsis; }
+#n_artist { color:var(--dim); font-size:15px; }
+#n_artist:empty { display:none; }
+/* a song: its title, the artist small under it (songParts in lyrics.js) */
+#songs button small, #queue .what small, #a_song small { display:block; color:var(--dim); font-size:13px; font-weight:400; }
+#a_song small { font-size:15px; margin-top:2px; }
 #n_who { font-size:18px; color:var(--cyan); }
 #n_bar { height:4px; margin-top:12px; border-radius:2px; background:var(--line); overflow:hidden; }
 #n_bar i { display:block; height:100%; width:0; background:var(--pink); }
@@ -42,7 +55,7 @@ main > section { padding-top:14px; }
 #s_count { margin:8px 2px; color:var(--dim); font-size:14px; }
 #songs, #queue { margin:0; padding:0; list-style:none; }
 #songs li { border-bottom:1px solid var(--line); }
-#songs button { width:100%; min-height:52px; padding:10px 2px; border:0; border-radius:0; background:none; text-align:left; overflow-wrap:anywhere; }
+#songs button { width:100%; min-height:52px; padding:10px 2px; border:0; border-radius:0; background:none; text-align:left; }
 #songs button:active { background:var(--raise); }
 #q_wait { color:var(--cyan); }
 #q_empty { padding:20px 0; color:var(--dim); }
@@ -50,9 +63,9 @@ main > section { padding-top:14px; }
 #queue { counter-reset:q; }
 #queue li { counter-increment:q; display:flex; align-items:center; gap:8px; padding:10px 0; border-bottom:1px solid var(--line); }
 #queue li::before { content:counter(q); min-width:1.5em; color:var(--dim); font-variant-numeric:tabular-nums; }
-#queue .what { flex:1; min-width:0; overflow-wrap:anywhere; }
+#queue .what { flex:1; min-width:0; }
 #queue .what b { display:block; }
-#queue .what span { color:var(--dim); font-size:15px; }
+#queue .what span { display:block; font-size:15px; }
 #queue li.mine .what b { color:var(--pink); }
 #queue button { min-width:44px; padding:0; }
 
@@ -101,17 +114,22 @@ dialog .row button { flex:1; }
 .stage body { position:relative; max-width:none; height:100vh; height:100dvh; padding:0; display:flex; flex-direction:column; overflow:hidden; font-size:clamp(14px, 2.6vh, 34px); }
 .stage main { position:relative; flex:1; min-height:0; }
 .stage #lyricbox { height:100%; border-radius:0; background:none; }
-/* the QR code floats in the corner (--qr: its room): the lyrics keep clear of it on both sides, so they stay centred */
-.stage { --qr:23vh; }
+/* the QR code is the header's last thing, the size of the artwork (--qr: room to keep clear of it, none now) */
+.stage { --qr:0px; }
 .stage .phone { --qr:0px; }
 .stage .phone #st_join { display:none; }
 .stage .ly_roll { padding:0 max(16px, var(--qr)); }
 .stage .ly_roll p { font-size:clamp(28px, min(5.4vw, 9.6vh), 110px); line-height:1.15; padding:.2em 0; }
 .stage header { display:flex; gap:1em; align-items:center; justify-content:space-between; padding:.6em 1.2em; }
 #st_lane { flex:0 0 auto; width:100%; height:24vh; }
-#st_id { min-width:0; overflow-wrap:anywhere; line-height:1.2; }
+#st_left { display:flex; align-items:center; gap:.9em; min-width:0; }
+#st_art { flex:none; width:4.6em; height:4.6em; border-radius:.35em; object-fit:cover; box-shadow:0 .2em 1em #0008; }
+#st_next img { height:1.3em; width:1.3em; border-radius:.2em; object-fit:cover; vertical-align:-.3em; margin-right:.5em; }
+#st_id { min-width:0; line-height:1.2; }
 #st_who { display:block; color:var(--cyan); font-size:1.9em; }
-#st_title { color:var(--dim); }
+#st_title { display:block; color:var(--ink); }
+#st_title:empty { display:none; }
+#st_artist { display:block; color:var(--dim); font-size:.75em; }
 #st_prog { display:flex; align-items:center; gap:.7em; margin-top:.4em; color:var(--dim); font-size:.8em; font-variant-numeric:tabular-nums; visibility:hidden; }
 #st_prog div { width:min(12em, 40vw); height:.32em; border-radius:1em; background:#fff2; overflow:hidden; }
 #st_prog i { display:block; height:100%; background:var(--cyan); opacity:.75; transform-origin:left; transform:scaleX(0); }
@@ -155,12 +173,14 @@ dialog .row button { flex:1; }
 #st_next span:not(:empty) { margin-right:.6em; }
 #st_next .who { color:var(--cyan); font-weight:700; }
 #st_next .song { color:var(--ink); }
-#st_join { position:absolute; right:1.2em; bottom:.8em; text-align:center; line-height:1.2; }
-#j_say { margin-top:.3em; font-size:.8em; font-weight:700; }
+#st_next .artist { font-size:.75em; }
+#st_join { flex:none; display:flex; align-items:center; gap:.7em; text-align:right; line-height:1.25; }
+#st_join div { display:flex; flex-direction:column; font-size:.8em; }
+#j_say { font-weight:700; }
 #j_url, #i_url { color:var(--dim); }
-#j_url { font-size:.6em; }
+#j_url { font-size:.75em; }
 .qr { display:block; margin:0 auto; border-radius:.4em; image-rendering:pixelated; }
-#j_qr { width:17vh; height:17vh; }
+#j_qr { width:4.6em; height:4.6em; margin:0; border-radius:.35em; }
 #i_qr { width:44vh; height:44vh; margin-bottom:.6em; }
 #k_invite { text-align:center; font-size:1.3em; font-weight:700; }
 #i_url { font-weight:400; }
@@ -175,7 +195,7 @@ dialog .row button { flex:1; }
 #k_list li { display:grid; grid-template-columns:1fr auto; column-gap:1.5em; max-width:22em; line-height:1.25; }
 #k_list .who { font-weight:700; }
 #k_list .pts { color:var(--pink); font-weight:700; font-variant-numeric:tabular-nums; }
-#k_list .song { grid-column:1 / -1; color:var(--dim); font-size:.85em; overflow-wrap:anywhere; }
+#k_list .song { grid-column:1 / -1; color:var(--dim); font-size:.85em; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 @media (max-width:700px) { #st_card { flex-direction:column; gap:1.5em; } #k_pts { font-size:5em; } #k_who, #k_list li:nth-child(n+4) { display:none; } #k_stars { font-size:2em; } #m_stats, #st_join { display:none; } .stage { --qr:0px; } .stage .ly_roll { padding:0 16px; } #i_qr { width:60vw; height:60vw; } #st_lane { height:18vh; } }
 @media (max-width:900px) { .stage header { flex-wrap:wrap; row-gap:.3em; } #st_id { flex:1 1 8em; } #st_pass { order:1; flex:1 0 100%; font-size:1.5em; } #st_duel:not([hidden]) { max-width:100%; } #st_duel b { max-width:6em; font-size:1em; } #st_duel i { font-size:1.2em; } }
 @media (min-width:701px) and (max-aspect-ratio:8/5) { .stage #lyricbox canvas { width:calc(100% - var(--qr)); } }      /* no room beside a disc's picture */

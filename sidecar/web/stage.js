@@ -31,6 +31,13 @@
   function part(n, label) { return n >= 0 ? label + " " + n + "%" : ""; }
   function join(a) { return a.filter(Boolean).join("  \u00b7  "); }
   function row(cls, text) { var e = document.createElement("span"); e.className = cls; e.textContent = text; return e; }
+  // a song's picture (art.go), or "" when it has none
+  function artOf(s, song, has) { return has && song ? "/api/art/" + song + "?r=" + s.art_rev : ""; }
+  function setArt(img, src) {
+    if (img.getAttribute("src") !== src) { if (src) img.src = src; else img.removeAttribute("src"); }
+    img.hidden = !src;
+  }
+  function artImg(src) { var e = document.createElement("img"); e.alt = ""; e.src = src; return e; }
 
   function drawCard(s) {
     var c = s.score, n = s.now, mine = card && card === n.gen && !n.playing, idle = !s.connected || !n.name;
@@ -56,7 +63,8 @@
     $("k_list").textContent = "";
     tops.forEach(function (t) {
       var li = document.createElement("li");
-      li.append(row("who", t.who), row("pts", t.score), row("song", t.name));
+      var p = songParts(t.name);
+      li.append(row("who", t.who), row("pts", t.score), row("song", p.title + (p.artist ? " \u00b7 " + p.artist : "")));
       $("k_list").appendChild(li);
     });
   }
@@ -147,11 +155,17 @@
         $("st_duel").hidden = !duel;
         if (duel) duel.forEach(function (w, i) { var e = $("st_duel").children[i]; e.firstChild.textContent = w; e.lastChild.textContent = "\u2013"; });
       }
-      $("st_who").textContent = duel ? "" : on ? n.who || n.name : "TinyKaraoke";
-      $("st_title").textContent = on && n.who ? n.name : "";
+      var song = songParts(on ? n.name : ""), nx = q.length ? songParts(q[0].name) : null;
+      $("st_who").textContent = duel ? "" : on ? n.who || song.title : "TinyKaraoke";   // the singer, else the song's title
+      $("st_title").textContent = on && (n.who || duel) ? song.title : "";
+      $("st_artist").textContent = song.artist;
+      fitLine($("st_who"), 0.5);
+      fitLine($("st_title"), 0.7);
+      setArt($("st_art"), on ? artOf(s, n.song, n.art) : "");
       $("st_next").textContent = "";
       if (!s.connected) $("st_next").textContent = "Open TinyKaraoke on the Move";
-      else if (q.length) $("st_next").append(row("when", n.next_in >= 0 ? "Next in " + n.next_in + " s" : "Next"), row("who", q[0].who), row("song", q[0].name),
+      else if (q.length) $("st_next").append(row("when", n.next_in >= 0 ? "Next in " + n.next_in + " s" : "Next"), row("who", q[0].who),
+        q[0].art ? artImg(artOf(s, q[0].song, true)) : "", row("song", nx.title), row("artist", nx.artist),
         row("more", q.length > 1 ? "+ " + (q.length - 1) + " more" : ""));
       else $("st_next").textContent = "Nobody is waiting: pick a song!";
       if (!phone && s.url !== shown) {
@@ -192,7 +206,7 @@
       v.play().catch(function () {});
     } catch (e) {}
   })();
-  addEventListener("resize", function () { view.line = -2; amb.fit(); });
+  addEventListener("resize", function () { view.line = -2; amb.fit(); fitLine($("st_who"), 0.5); fitLine($("st_title"), 0.7); });
   document.addEventListener("click", function () {
     if (document.fullscreenElement) document.exitFullscreen();
     else if (document.documentElement.requestFullscreen) document.documentElement.requestFullscreen().catch(function () {});

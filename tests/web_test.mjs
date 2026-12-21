@@ -60,12 +60,12 @@ const names = () => posts.map(p => p.o.body.d.file.name);
 
 await drop([file("Abba - SOS.MP3"), file("Zip Song.zip"), file("abba - sos.cdg"), file("Lonely.mp3"),
             file("notes.txt"), file("._Hidden.mp3"), file("Huge.zip", 65 * 1024 * 1024), file("constructor.mp3")]);
-assert.deepEqual(names(), ["Zip Song.zip", "Abba - SOS.MP3", "abba - sos.cdg"], "zips and same-name pairs only");
+assert.deepEqual(names(), ["Zip Song.zip", "Abba - SOS.MP3", "abba - sos.cdg", "Lonely.mp3", "constructor.mp3"], "zips, pairs, then lone audio");
 assert.equal(posts[0].url, "/modules/tinykaraoke/assets/upload");
 assert.equal(posts[0].o.headers["X-CSRF-Token"], "tok123");
 assert.equal(posts[0].o.body.d.path, "/data/UserData/schwung/modules/overtake/tinykaraoke/songs");
 const log = els.import_log.textContent;
-for (const part of ["Imported 2 songs.", "Lonely.mp3: needs its .cdg or .lrc", "notes.txt: not a", "Huge.zip: larger than 64 MB", "constructor.mp3: needs"])
+for (const part of ["Imported 2 songs.", "Saved without lyrics: Lonely.mp3, constructor.mp3.", "Find lyrics online", "notes.txt: not a", "Huge.zip: larger than 64 MB"])
     assert.ok(log.includes(part), "log mentions " + part + ": " + log);
 assert.deepEqual(sent, [["overtake_dsp:rescan", "1"]], "rescans once after importing");
 
@@ -93,6 +93,13 @@ assert.equal(els.import.disabled, false);
 onParams({ "overtake_dsp:song": "-1", "overtake_dsp:songs": "2", "overtake_dsp:list": "A - One\nB | Two" });
 const row = i => els.songs.children[i].children;
 const press = b => b.handlers.click();
+sent.length = 0;
+// the look-up buttons go through the module, and what it says shows
+els.find_lyrics.handlers.click();
+els.find_art.handlers.click();
+assert.deepEqual(sent, [["overtake_dsp:cast", "lyrics"], ["overtake_dsp:cast", "art"]], "the look-up buttons");
+onParams({ "overtake_dsp:findLyrics": "Found 2 of 3.", "overtake_dsp:findArt": "4 songs have no picture." });
+assert.equal(els.find_log.textContent, "Found 2 of 3.\n4 songs have no picture.", "and what it says");
 sent.length = 0;
 press(row(1)[1]);
 assert.deepEqual(sent, [], "the first click only asks");

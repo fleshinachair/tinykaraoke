@@ -83,7 +83,7 @@ type dspEvent struct {
 	Presets   []string `json:"presets"`
 	Harmonies []string `json:"harmonies"`
 	// library: [id, name] each
-	Songs [][2]string `json:"songs"`
+	Songs [][4]string `json:"songs"` // id, name, its file, its other file (art.go); an older module sends the first two
 	// words
 	Lines json.RawMessage `json:"lines"`
 	Notes json.RawMessage `json:"notes"`
@@ -212,11 +212,14 @@ func (s *server) onLine(c net.Conn, line []byte) {
 		s.scoreSeen = -1
 		s.sendJoin()
 		s.tellCast()
+		s.findTold = [2]string{} // a new session knows nothing of them
+		go s.tellFinds()
 		if s.watchers > 0 {
 			s.tell(msg{"cmd": "live", "on": 1})
 		}
 	case "library":
 		s.setLibrary(e.Songs)
+		go s.findSoon()
 		for i, q := range s.now.Queue {
 			if n, ok := s.songs[q.Song]; ok {
 				s.now.Queue[i].Name = n
@@ -251,8 +254,12 @@ func (s *server) onLine(c net.Conn, line []byte) {
 			}
 		}
 		return
-	case "cast": // from the Move's own screen
-		go s.moveCast(e.Do, e.N)
+	case "cast": // from the Move's own screen, or the Remote UI's look-up buttons
+		if e.Do == "lyrics" || e.Do == "art" {
+			go s.moveFind(e.Do)
+		} else {
+			go s.moveCast(e.Do, e.N)
+		}
 		return
 	case "track_ended": // the module starts the next singer itself, after its 10 s: nothing to do but tell
 		s.endedRev++

@@ -12,8 +12,10 @@
 <p id="offline" class="banner" role="status" hidden></p>
 
 <header id="now" aria-label="Now playing">
+  <img id="n_art" alt="" hidden>
   <p id="n_label">Nothing playing</p>
   <h1 id="n_title">Pick the first song</h1>
+  <p id="n_artist"></p>
   <p id="n_who"></p>
   <div id="n_bar" hidden><i></i></div>
   <p id="n_time"></p>
@@ -31,8 +33,12 @@
     <button id="h_cast" type="button">Cast lyrics to TV</button>
     <label class="switch">Lyrics background <select id="h_bg"><option value="bokeh">Bokeh</option><option value="aurora">Aurora</option><option value="swirl">Swirl</option><option value="off">Off</option></select></label>
     <button id="h_rescan" type="button">Rescan library</button>
+    <button id="h_lyrics" type="button" hidden>Find lyrics online</button>
+    <button id="h_art" type="button" hidden>Find artwork online</button>
     <button id="h_out" type="button">Sign out</button>
   </div>
+  <p id="h_lyrics_s" class="hint" hidden></p>
+  <p id="h_art_s" class="hint" hidden></p>
 </section>
 
 <form id="signin" hidden>
