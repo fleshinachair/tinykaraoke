@@ -49,6 +49,8 @@ What TinyKaraoke can do so far, oldest first, and then ideas for later. The idea
   - A shorter README, with a picture of the TV page.
 - **0.8.0** (2026-12-21)
   - The Apple TV works (tried by a tester), and now shows what the TV page shows: the guests' QR code, stars, the in-key meter, note bars, duels, the time left, and the score card with the best so far. Only the moving background stays on the TV page.
+- **0.8.1** (2026-12-21)
+  - Phones keep their screen on while the Lyrics tab is open (tried on Android in Chrome).
 
 ## Ideas
 
