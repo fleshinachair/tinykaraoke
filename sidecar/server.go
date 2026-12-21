@@ -13,6 +13,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"mime"
 	"net"
 	"net/http"
 	"net/netip"
@@ -30,6 +31,13 @@ import (
 
 //go:embed web
 var webFiles embed.FS
+
+// the clips that keep a phone awake (web/awake.js): the Move has no mime.types to name them, and a phone may not play a
+// video served as something else
+func init() {
+	mime.AddExtensionType(".webm", "video/webm")
+	mime.AddExtensionType(".mp4", "video/mp4")
+}
 
 const (
 	maxWho     = 31     // bytes: DUEL_NAME in src/dsp/duel.h, less its NUL

@@ -296,6 +296,7 @@ function show(name) {
   document.body.classList.toggle("on_lyrics", name === "lyrics");
   // the lyrics are the TV's page without its QR code; there only while they are looked at, as it has the Move send the singer's meter
   var f = $("t_lyrics").querySelector("iframe");
+  Awake.on(name === "lyrics");                        // the screen stays on while the words are up (awake.js); the tab's tap starts it
   if (name !== "lyrics") { if (f) f.remove(); return; }
   if (f) return;
   f = document.createElement("iframe");

@@ -28,6 +28,8 @@ TinyKaraoke is (c) 2026 Mathew Taylor, GPL-3.0-only (see LICENSE).
   `tinykaraoke-airplay`. Not in this repository: `scripts/build_airplay.sh` fetches it, removes its FairPlay code and its
   receiving half, and adds `airplay/lib/`. The licences of everything in that program are in the package's
   `LICENSE-AIRPLAY.txt`, and its whole source is `TinyKaraoke-airplay-source.tar.gz` on the releases page.
+- **NoSleep.js** (c) Rich Tibbett, MIT (https://github.com/richtr/NoSleep.js, 0.12.0): the two one-second silent
+  clips `sidecar/web/awake.webm` and `awake.mp4` that keep a phone's screen on while the lyrics are up, and the way to play them.
 - **Go** standard library and runtime (c) The Go Authors, BSD 3-clause (`sidecar/LICENSE-GO.txt`): built into
   `tinykaraoke-queue`, the phone queue's service. https://go.dev
 - **Schwung plugin API** (`src/host/plugin_api_v1.h`) (c) 2025-2026 Charles Vestal, MIT:

@@ -492,6 +492,24 @@ func TestLyricsInFrame(t *testing.T) {
 	}
 }
 
+// awake.js's clips, as phones want them: named as video, and in pieces (Safari asks for a range first)
+func TestAwakeClips(t *testing.T) {
+	r := start(t, tempDir(t))
+	for _, c := range []struct{ file, ctype string }{{"awake.webm", "video/webm"}, {"awake.mp4", "video/mp4"}} {
+		q, _ := http.NewRequest("GET", r.web.URL+"/static/"+c.file, nil)
+		q.Header.Set("Range", "bytes=0-1")
+		a, err := http.DefaultClient.Do(q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(a.Body)
+		a.Body.Close()
+		if a.StatusCode != http.StatusPartialContent || a.Header.Get("Content-Type") != c.ctype || len(b) != 2 {
+			t.Errorf("%s: %d %q %d bytes", c.file, a.StatusCode, a.Header.Get("Content-Type"), len(b))
+		}
+	}
+}
+
 func TestEvents(t *testing.T) {
 	r := start(t, tempDir(t))
 	p := r.phone()

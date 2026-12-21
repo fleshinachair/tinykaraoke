@@ -174,6 +174,7 @@
   });
   // A Chromecast starts its screensaver when it thinks nothing is playing, and a web page plays nothing. The cast
   // address has ?tv=, and there a 2 px video of a canvas, muted and looping on its own, is something playing (and a screen wake lock where the TV has one).
+  if (phone && window.top === window) Awake.on(true);  // "Just the lyrics" opened on its own (in the queue page's tab, that page keeps it awake)
   if (/[?&]tv=/.test(location.search)) (function keepAwake() {
     try { if (navigator.wakeLock) navigator.wakeLock.request("screen").catch(function () {}); } catch (e) {}
     try {
